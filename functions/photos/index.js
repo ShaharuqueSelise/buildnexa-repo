@@ -573,6 +573,10 @@ const PROJECT_PERMISSIONS = {
   "drawing.pin": [PM, SUPT, DC, SUB], // DC added 2026-11-25 (P8, client agreed)
   "drawing.upload": [PM, DC, DESIGN], // design: revisions of their own discipline
   "drawing.manage_versions": [PM, DC], // supersede, void, register
+  // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
+  // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
+  "drawing.follow_up_revision": [PM, SUPT, DC],
+  "drawing.confirm_revision": [SUB],
   // Documents and photos
   "document.view": [PM, SUPT, DC, OWNER],
   "document.view_relevant": [SUB, DESIGN],
@@ -588,7 +592,10 @@ const PROJECT_PERMISSIONS = {
   "submittal.view_own": [SUB],
   "submittal.manage": [PM, DC],
   "submittal.upload_own": [SUB],
-  "submittal.review": [PM, DESIGN],
+  "submittal.review": [PM, DESIGN], // design: when assigned; the PM may decide for the design team
+  "submittal.void": [PM],
+  "submittal.comment": [PM, SUPT, DC, DESIGN, SUB], // subcontractors on their company's; the owner reads only
+  "submittal.see_internal": [PM, SUPT, DC], // internal notes
   // Daily logs
   "daily_log.view": [PM, SUPT, DC], // every section, drafts included
   "daily_log.view_submitted": [OWNER], // submitted logs only; designers get none (decided 2026-11-26)

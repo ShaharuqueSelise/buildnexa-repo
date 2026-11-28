@@ -63,6 +63,9 @@ const dtos = {
     ...id("thumbnailFileId", "uploadedBy"),
     ...date("uploadedAt")
   ],
+  // Revision impact (docs/architecture/02-drawings.md §4.7): one area of a sheet that changed
+  // between two revisions, as fractions 0..1 of the page (origin top left, like pins).
+  ChangeArea: [f("x", "Float"), f("y", "Float"), f("w", "Float"), f("h", "Float")],
   // One version of a document (newest last). A restored version points at the same file.
   DocVersion: [
     ...int("versionNo"),
@@ -296,7 +299,13 @@ const entities = {
     ...id("voidedByUserId"),
     f("lastChange", "LastChange"),
     ...bool("isVoided"),
-    ...str("voidReason")
+    ...str("voidReason"),
+    // Revision impact: the browser compares this revision with the previous one and saves where
+    // the drawing changed. changesStatus: first | pending | compared | redrawn | notComparable | failed
+    ...str("changesStatus"),
+    f("changeAreas", "ChangeArea", true),
+    ...date("changesComparedAt"),
+    ...id("changesComparedByUserId")
   ],
   // A pin belongs to the sheet and shows on every revision from fromRevisionIndex up to
   // toRevisionIndex (0 = still open). Moving a pin on a newer revision closes the old row.
@@ -312,7 +321,24 @@ const entities = {
     ...date("createdAt", "voidedAt"),
     ...id("voidedByUserId"),
     f("lastChange", "LastChange"),
-    ...bool("isVoided")
+    ...bool("isVoided"),
+    // Revision impact: someone checked that the pin still fits the revision with this index.
+    ...int("checkedRevisionIndex"),
+    ...id("checkedByUserId"),
+    ...str("checkedByName"),
+    ...date("checkedAt")
+  ],
+  // Revision impact: one row per subcontractor company and revision. "opened" when someone of the
+  // company first opens the revision, "confirmed" when they confirm they build to it.
+  RevisionAck: [
+    ...PROJECT,
+    ...id("sheetId", "revisionId", "companyId"),
+    ...int("revisionIndex", "version"),
+    ...str("sheetNumber", "revisionLabel", "companyName", "status"), // status: opened | confirmed
+    ...date("openedAt", "confirmedAt", "remindedAt"),
+    ...id("openedByUserId", "confirmedByUserId"),
+    ...str("confirmedByName"),
+    f("lastChange", "LastChange")
   ],
   Photo: [
     ...PROJECT,
@@ -366,6 +392,52 @@ const entities = {
     ...date("voidedAt"),
     ...id("voidedByUserId"),
     ...str("voidReason", "searchText")
+  ],
+  // Submittals (docs/architecture/04-submittals.md, changed like the other modules: written and
+  // read only by the submittals Function, which checks the caller's role and company itself, so no
+  // responsibleCompanyUserIds copy). One row per number; the current revision's package and the last
+  // decision's markups live on the row, every finished step is a SubmittalReview row.
+  Submittal: [
+    ...PROJECT,
+    ...str("number"), // SUB-014
+    ...int("seq", "version", "revision"), // version: compare-and-set guard; revision: 0, then +1 per resubmission
+    ...str("clientRequestId", "title", "specSection", "specSectionTitle", "type"), // type: shopDrawing | productData | sample | mockup | calculation | certificate | warranty | other
+    ...str("status", "decision"), // status: draft | awaitingSubmission | inGcReview | inDesignReview | closed | void; decision: approved | approvedAsNoted | reviseResubmit | rejected
+    ...id("responsibleCompanyId", "responsibleUserId", "gcReviewerUserId", "designReviewerUserId"),
+    ...str("responsibleCompanyName", "responsibleName", "gcReviewerName", "designReviewerName"),
+    ...str("requiredOnSiteDate", "submitByDate", "dueDate"), // yyyy-MM-dd in the project's timezone; dueDate: the current step's
+    ...int("leadTimeDays", "gcReviewDays", "designReviewDays"), // lead time in calendar days, review in working days
+    ...id("ballInCourtUserId"),
+    ...str("ballInCourtName", "ballInCourtRole"), // role: gc | sub | reviewer | none
+    f("files", "Attachment", true), // the current revision's package, from the submit step
+    f("decisionFiles", "Attachment", true), // the last decision's marked-up files
+    ...str("decisionComment", "description", "internalNotes"),
+    ...id("createdByUserId", "createdByCompanyId"),
+    ...str("createdByName"),
+    ...date("createdAt", "sentAt", "submittedAt", "forwardedAt", "decidedAt", "stepStartedAt"),
+    ...id("decidedByUserId"),
+    ...str("decidedByName"),
+    ...str("dueSoonNotifiedFor", "overdueNoticeLastDate", "submitByNotifiedFor"), // reminder markers (Part 4)
+    f("lastChange", "LastChange"),
+    ...bool("isVoided"),
+    ...date("voidedAt"),
+    ...id("voidedByUserId"),
+    ...str("voidReason", "searchText")
+  ],
+  // One finished step of one revision: the submission, the GC check or the design review.
+  SubmittalReview: [
+    ...PROJECT,
+    ...id("submittalId"),
+    ...str("submittalNumber"),
+    ...int("revision", "stepOrder"), // 1 submit, 2 GC check, 3 design review
+    ...str("stepType", "outcome"), // stepType: submit | gcReview | designReview; outcome: submitted | forwarded | returnedIncomplete | approved | approvedAsNoted | reviseResubmit | rejected
+    ...str("comment"),
+    f("attachments", "Attachment", true),
+    ...id("actorUserId", "actorCompanyId"),
+    ...str("actorName", "actorRole"),
+    ...date("startedAt", "completedAt"),
+    ...str("dueDate"),
+    ...bool("isVoided")
   ],
   // Comments on a record (punch items first). Written by the module's Function, so the author is
   // stored here (Blocks' own CreatedBy is the service identity).
@@ -478,12 +550,16 @@ const access = {
   // Drawings: only through the drawings Function (subcontractors see only the pins they can open).
   Sheet: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   SheetRevision: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  RevisionAck: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   Pin: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Photos: only through the photos Function (subcontractors see their company's photos and
   // photos on records they can open).
   Photo: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Punch list: only through the punch Function (subcontractors see their company's items).
   PunchItem: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Submittals: only through the submittals Function (subcontractors see their company's).
+  Submittal: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  SubmittalReview: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Daily logs: only through the daily-logs Function (subcontractors see the day's header and their
   // own company's crew; owners see submitted logs only).
   DailyLog: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
