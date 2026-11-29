@@ -262,7 +262,7 @@ function PeopleTab({ query }: { query: ReturnType<typeof usePeople> }) {
                       </div>
                     </td>
                     <td>{(p.language ?? "en").slice(0, 2).toUpperCase()}</td>
-                    <td className="m-muted">{st === "Invited" ? fmt(t("coadmin.invitedOn"), { date: shortDate(p.invitedAt) }) : shortDate(p.lastLoggedInTime)}</td>
+                    <td className="m-muted">{st === "Invited" ? fmt(t("coadmin.invitedOn"), { date: shortDate(p.invitedAt) }) : !p.accountState && query.accountsLoading ? "…" : shortDate(p.lastLoggedInTime)}</td>
                     <td><StatusBadge status={st} label={statusLabel(st)} /></td>
                     <td onClick={(e) => e.stopPropagation()} className="m-right">
                       {busy ? <Loader2 className="spin" size={16} /> : st === "Invited" ? (
