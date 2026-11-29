@@ -693,6 +693,45 @@ async function findRole(db, slug) {
   return (res.data ?? []).find((r) => r.slug === slug);
 }
 
+// The slugs among `slugs` that IAM already lists inside the organization.
+async function rolesInOrganization(db, organizationId, slugs) {
+  const res = await db.iam("/iam/v4/iam/roles", { filter: { search: "", slugs }, organizationId, page: 0, pageSize: Math.max(slugs.length, 10) });
+  const found = new Set((res.data ?? []).map((r) => r.slug));
+  return slugs.filter((s) => found.has(s));
+}
+
+// Polls until every slug is visible inside the organization (about 12 s at most), so the grants
+// that follow don't race IAM's copying of the project-wide roles into a new organization.
+async function waitForRolesInOrganization(db, organizationId, slugs) {
+  let missing = slugs;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const present = await rolesInOrganization(db, organizationId, slugs);
+    missing = slugs.filter((s) => !present.includes(s));
+    if (missing.length === 0) return;
+    await pause(1500);
+  }
+  throw new Error(`the role${missing.length > 1 ? "s" : ""} ${missing.join(", ")} did not appear in the organization in time`);
+}
+
+// One grant inside the organization; names the role in the error, and tries once more after a
+// short wait when IAM answers Role_Not_Found.
+async function grantInOrganization(db, slug, organizationId, addPermissions) {
+  const body = { slug, organizationId, addPermissions, removePermissions: [] };
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await db.iam("/iam/v4/iam/roles/assign-permissions", body);
+      return;
+    } catch (error) {
+      const notFound = String(error.message).includes("Role_Not_Found");
+      if (notFound && attempt === 0) {
+        await pause(2000);
+        continue;
+      }
+      throw new Error(`granting the bell permissions to "${slug}": ${error.message}`);
+    }
+  }
+}
+
 async function findOrganization(db, name) {
   const q = new URLSearchParams({ "Filter.Search": name, Page: "0", PageSize: "50" });
   const res = await db.iam(`/iam/v4/iam/organizations?${q}`);
@@ -752,11 +791,16 @@ async function createCompany(ctx, db, me, args) {
 
   // 3. The bell: reading and marking notifications needs these permissions on the person's role
   //    INSIDE the company's organization (a grant in "default" alone gets 403).
+  //    IAM keeps its own copy of every project-wide role inside each organization, and the copies
+  //    for a brand-new organization appear a moment after it is created: a grant sent right away
+  //    gets Role_Not_Found (seen 2026-11-29). So wait until the shared roles show up in the
+  //    organization first, and try the grant again once if IAM still says the role is missing.
   const notifier = String(ctx.env.NOTIFIER_PERMISSION_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   if (notifier.length !== 2) throw new Error("NOTIFIER_PERMISSION_IDS is not set");
   await step("bell permissions", async () => {
+    await waitForRolesInOrganization(db, org.itemId, SHARED_ROLES);
     for (const slug of SHARED_ROLES) {
-      await db.iam("/iam/v4/iam/roles/assign-permissions", { slug, organizationId: org.itemId, addPermissions: notifier, removePermissions: [] });
+      await grantInOrganization(db, slug, org.itemId, notifier);
     }
     steps.bell = "granted";
   });
