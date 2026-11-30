@@ -553,7 +553,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
 const impactOptions = (t: T) => (["no", "tbd", "yes"] as const).map((x) => ({ value: x, label: t(`rfi.impact.${x}` as TranslationKey) }));
 
 // ---------- detail ----------
-type DialogKind = "" | "edit" | "reassign" | "void" | "askAgain" | "reopen";
+type DialogKind = "" | "edit" | "reassign" | "close" | "void" | "askAgain" | "reopen";
 
 const HISTORY_TONE: Record<string, Tone> = {
   submitted: "blue", draftCreated: "gray", edited: "gray", ballChanged: "amber", responded: "gray", officialAnswer: "green",
@@ -670,7 +670,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
           {can.edit ? <Button variant="secondary" icon={<Pencil size={15} />} onClick={() => setDialog("edit")}>{t("rfi.action.edit")}</Button> : null}
           {can.reassign ? <Button variant="secondary" icon={<UserRoundCog size={15} />} onClick={() => setDialog("reassign")}>{t("rfi.action.reassign")}</Button> : null}
           {can.askAgain ? <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => setDialog("askAgain")}>{t("rfi.action.askAgain")}</Button> : null}
-          {can.close ? <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={busy} onClick={() => run({ action: "close", rfiId: rfi.ItemId }, t("rfi.toast.closed"))}>{t("rfi.action.close")}</Button> : null}
+          {can.close ? <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={busy} onClick={() => setDialog("close")}>{t("rfi.action.close")}</Button> : null}
           {can.reopen ? <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => setDialog("reopen")}>{t("rfi.action.reopen")}</Button> : null}
           {can.void ? <Button variant="danger" icon={<XCircle size={15} />} onClick={() => setDialog("void")}>{t("rfi.action.void")}</Button> : null}
         </div>
@@ -837,6 +837,15 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
           onSave={async (toUserId, note) => { if (await run({ action: "reassign", rfiId: rfi.ItemId, toUserId, note }, fmt(t("rfi.toast.reassigned"), { name: nameOf(toUserId) }))) setDialog(""); }}
         />
       ) : null}
+      {dialog === "close" ? (
+        <CloseDialog
+          t={t}
+          number={rfi.number || t("rfi.status.draft")}
+          busy={busy}
+          onClose={() => { if (!busy) setDialog(""); }}
+          onConfirm={async () => { if (await run({ action: "close", rfiId: rfi.ItemId }, t("rfi.toast.closed"))) setDialog(""); }}
+        />
+      ) : null}
       {dialog === "void" || dialog === "askAgain" || dialog === "reopen" ? (
         <ReasonDialog
           t={t}
@@ -876,6 +885,28 @@ function ReassignDialog({ t, title, options, busy, onClose, onSave }: {
         <Field label={t("rfi.noteOptional")}><textarea className="m-input" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("rfi.notePh")} /></Field>
         <Note>{t("rfi.reassignNotice")}</Note>
       </div>
+    </Dialog>
+  );
+}
+
+// Closing is final for everyone but the PM, so it asks first and shows the wait: the Blocks queue
+// can hold the call for a while, and the dialog stays up with a spinner until the answer comes.
+function CloseDialog({ t, number, busy, onClose, onConfirm }: { t: T; number: string; busy: boolean; onClose: () => void; onConfirm: () => void }) {
+  return (
+    <Dialog
+      title={fmt(t("rfi.closeTitle"), { number })}
+      onClose={onClose}
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
+          <Button variant="success" icon={busy ? <Loader2 className="spin" size={15} /> : <CheckCircle2 size={15} />} onClick={onConfirm} disabled={busy}>
+            {busy ? t("rfi.closing") : t("rfi.action.close")}
+          </Button>
+        </>
+      }
+    >
+      <Note tone="info">{t("rfi.closeText")}</Note>
     </Dialog>
   );
 }

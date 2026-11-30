@@ -541,8 +541,12 @@ const access = {
   Sequence: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   ActivityEvent: { view: [SERVICE], create: [SERVICE] },
   Comment: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  // Project content: only through the rfis Function, which checks the caller's project role.
-  Rfi: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // RFIs: the company's own staff (PMs, superintendents, document controllers) read the list
+  // straight from the gateway; their project roles all see every RFI, cost and internal notes
+  // (permissions.js). Project-to-project separation inside a company stays app-level, as decided
+  // for the tenancy (architecture README §2). Partners (external) read through the rfis Function,
+  // which hides cost, notes and RFIs they aren't involved in. Responses stay Function-only.
+  Rfi: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   RfiResponse: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Documents: only through the documents Function (folder rules per project role).
   DocFolder: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
@@ -555,15 +559,20 @@ const access = {
   // Photos: only through the photos Function (subcontractors see their company's photos and
   // photos on records they can open).
   Photo: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  // Punch list: only through the punch Function (subcontractors see their company's items).
-  PunchItem: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  // Submittals: only through the submittals Function (subcontractors see their company's).
-  Submittal: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Punch list: the company's own staff read the rows straight from the gateway (their project roles
+  // see every item); subcontractors read through the punch Function (their company's items only).
+  PunchItem: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Submittals: the company's own staff read the register straight from the gateway (their project
+  // roles see every submittal and the internal notes); subcontractors read through the submittals
+  // Function (their company's only). Review steps stay Function-only.
+  Submittal: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   SubmittalReview: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  // Daily logs: only through the daily-logs Function (subcontractors see the day's header and their
-  // own company's crew; owners see submitted logs only).
-  DailyLog: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  DailyLogCrew: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Daily logs: the company's own staff read the calendar, the day's log and every crew straight
+  // from the gateway (their project roles see every section, drafts included); subcontractors (own
+  // crew only) and owners (submitted logs only) read through the daily-logs Function. Photos and
+  // history stay Function-only.
+  DailyLog: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
+  DailyLogCrew: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Own settings, read and saved through the projects Function (the caller's id from their token).
   NotificationPreference: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
 };

@@ -122,7 +122,9 @@
 textarea.m-input { height: auto; line-height: 1.5; min-height: 96px; padding: 10px 12px; resize: vertical; }
 select.m-input { padding-right: 6px; }
 .m-toolbar .m-input:not(.m-search) { width: auto; }
-.m-field { display: grid; gap: 6px; }
+/* align-content: start keeps the label and input at the top of a stretched grid cell, so a field
+   with a hint and its neighbour without one line up (seen in the New project wizard). */
+.m-field { align-content: start; display: grid; gap: 6px; }
 .m-field-wide { grid-column: 1 / -1; }
 .m-field-label { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 500; }
 .m-field-hint { color: hsl(var(--muted-foreground)); font-size: 12px; }

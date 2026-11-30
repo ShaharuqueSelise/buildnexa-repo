@@ -28,6 +28,7 @@ export type ProjectRow = {
   timezone?: string;
   contractValue?: number;
   createdByUserId?: string;
+  settings?: { punchDefaultDueDays?: number; submittalReviewWorkingDays?: number };
 };
 
 export type TeamRow = {
@@ -40,6 +41,7 @@ export type TeamRow = {
   companyId?: string;
   companyName?: string;
   companyRelation?: string;
+  trade?: string;
   role: string;
   status?: string;
   joinedAt?: string;
@@ -71,8 +73,8 @@ export type CompanyRow = { ItemId: string; name: string; relation: string; brand
 type Workspace = { projects: ProjectRow[]; team: TeamRow[]; people: OrgMemberRow[]; companies: CompanyRow[] };
 
 const QUERY = `query workspace($input: DynamicQueryInput) {
-  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone contractValue createdByUserId } }
-  getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt } }
+  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone contractValue createdByUserId settings { punchDefaultDueDays submittalReviewWorkingDays } } }
+  getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation trade role status joinedAt } }
   getOrgMembers(input: $input) { items { ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole isCompanyAdmin canCreateProjects status invitedAt joinedAt } }
   getCompanys(input: $input) { items { ItemId name relation brandColor isVoided address { city } tradeCodes } }
 }`;
@@ -102,7 +104,9 @@ async function loadWorkspace(partner: boolean): Promise<Workspace> {
   };
 }
 
-const KEY = ["workspace"] as const;
+/** The company read shared by the Projects, Directory and Company admin screens (one cache entry). */
+export const WORKSPACE_KEY = ["workspace"] as const;
+const KEY = WORKSPACE_KEY;
 
 /** The demo app's stage for a project (archived wins over the stored stage). */
 export function stageOf(p: ProjectRow): Stage {
@@ -158,10 +162,11 @@ const subscribe = (l: () => void) => {
 const COMPANY_ROLES = ["company-admin", "staff", "external"];
 
 /**
- * Everything the project screens need: the projects I can see, the current project, my role in
- * it and whether I may create projects or change its team.
+ * The company read itself: projects, teams, people and companies, one query shared by every screen
+ * that needs them (Projects, Directory, the switcher, Company admin). Staff and admins read it
+ * straight from the Data Gateway; partners through the projects Function.
  */
-export function useProjects() {
+export function useWorkspace() {
   const roles = useMyRoles();
   const me = useCurrentUser();
   const myUserId = String((me.data?.data as { itemId?: string } | undefined)?.itemId ?? "");
@@ -172,6 +177,15 @@ export function useProjects() {
   // A person from a partner company (subcontractor, design firm, owner): their projects only.
   const isPartner = Boolean(roles?.includes("external")) && !roles?.some((r) => r === "staff" || r === "company-admin");
   const query = useQuery({ queryKey: KEY, queryFn: () => loadWorkspace(isPartner), enabled: Boolean(roles && myUserId) && !platformOnly });
+  return { query, roles, myUserId, isPlatformAdmin, platformOnly, isPartner };
+}
+
+/**
+ * Everything the project screens need: the projects I can see, the current project, my role in
+ * it and whether I may create projects or change its team.
+ */
+export function useProjects() {
+  const { query, roles, myUserId, isPlatformAdmin, platformOnly, isPartner } = useWorkspace();
   const current = useSyncExternalStore(subscribe, () => memoryCurrent);
 
   const isAdmin = roles?.includes("company-admin") ?? false;

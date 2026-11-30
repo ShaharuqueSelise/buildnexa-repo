@@ -1,19 +1,20 @@
 // Company admin › People, Companies and Roles.
 //
 // Reads come in two layers so the page opens at once:
-// 1. The company's records (people, partner companies, projects, memberships) straight from the
-//    Data Gateway with the signed-in admin's token. The access rules let company admins and staff
-//    read their own company's rows (docs/permissions/PERMISSIONS.md), so this needs no Function and
-//    answers in well under a second.
+// 1. The company's records (people, partner companies, projects, memberships) from the workspace
+//    read the Projects and Directory screens already make (projectsApi.useWorkspace): one Data
+//    Gateway query with the signed-in admin's token, cached once for all of them. The access rules
+//    let company admins and staff read their own company's rows (docs/permissions/PERMISSIONS.md),
+//    so this needs no Function and answers in well under a second.
 // 2. What only IAM knows (whether the invitation was accepted, last sign-in, phone, language) from
 //    the company-people Function's `list`, which also keeps OrgMember.status in step with IAM. It
 //    waits in the Blocks run queue, so it fills in a moment after the list is on screen.
 // Every write still goes through the Function, which checks the rules on the server.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
-import { useCurrentUser } from "../profile/useCurrentUser";
+import { WORKSPACE_KEY, useWorkspace } from "../projects/projectsApi";
+import type { CompanyRow, OrgMemberRow, ProjectRow, TeamRow } from "../projects/projectsApi";
 
 export type Relation = "self" | "sub" | "design" | "owner" | "supplier";
 
@@ -79,41 +80,18 @@ export function personStatus(p: Person): "Active" | "Invited" | "Deactivated" {
   return p.status === "active" ? "Active" : "Invited";
 }
 
-// Both layers share the prefix, so a write invalidates them together.
-const KEY = ["company", "people"] as const;
-const RECORDS_KEY = [...KEY, "records"] as const;
-const ACCOUNTS_KEY = [...KEY, "accounts"] as const;
+// The IAM layer's cache key. Writes invalidate it together with the shared workspace read.
+const ACCOUNTS_KEY = ["company", "people", "accounts"] as const;
 
-type MembershipRow = Membership & { status?: string };
-type CompanyRecord = Company & { isVoided?: boolean };
+type Workspace = { projects: ProjectRow[]; team: TeamRow[]; people: OrgMemberRow[]; companies: CompanyRow[] };
 
-const RECORDS_QUERY = `query companyPeople($input: DynamicQueryInput) {
-  getOrgMembers(input: $input) { items { ItemId userId email firstName lastName displayName phone jobTitle companyId companyName companyRelation orgRole defaultRole isCompanyAdmin status invitedAt joinedAt } }
-  getCompanys(input: $input) { items { ItemId name relation brandColor isVoided tradeCodes address { city } } }
-  getProjects(input: $input) { items { ItemId number name status } }
-  getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId role status } }
-}`;
-
-type RecordsResponse = {
-  data?: {
-    getOrgMembers?: { items?: Person[] };
-    getCompanys?: { items?: CompanyRecord[] };
-    getProjects?: { items?: Project[] };
-    getProjectMembers?: { items?: MembershipRow[] };
-  };
-  errors?: { message?: string }[];
-};
-
-/** Layer 1: the company's own rows, read with the admin's token (the gateway applies the company rules). */
-async function loadRecords(): Promise<PeopleList> {
-  const res = (await blocksClient.data.graphql({ operationName: "companyPeople", query: RECORDS_QUERY, variables: { input: { pageNo: 1, pageSize: 1000 } } })) as RecordsResponse;
-  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
-  const d = res.data ?? {};
+/** Layer 1: the company's own rows, in the shape this feature's screens read. */
+function recordsOf(ws: Workspace): PeopleList {
   return {
-    people: [...(d.getOrgMembers?.items ?? [])].sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "")),
-    companies: (d.getCompanys?.items ?? []).filter((c) => !c.isVoided),
-    projects: (d.getProjects?.items ?? []).filter((p) => p.status !== "archived"),
-    memberships: (d.getProjectMembers?.items ?? []).filter((m) => m.status !== "removed")
+    people: [...ws.people].map((m) => ({ ...m }) as Person).sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "")),
+    companies: ws.companies.map((c) => ({ ...c }) as Company),
+    projects: ws.projects.filter((p) => p.status !== "archived").map(({ ItemId, number, name, status }) => ({ ItemId, number, name, status })),
+    memberships: ws.team.filter((m) => m.status !== "removed").map(({ ItemId, projectId, userId, orgMemberId, role }) => ({ ItemId, projectId, userId, orgMemberId, role }))
   };
 }
 
@@ -137,9 +115,8 @@ function mergeAccounts(records: PeopleList, accounts: PeopleList | undefined, my
 }
 
 export function usePeople(enabled = true) {
-  const me = useCurrentUser();
-  const myUserId = String((me.data?.data as { itemId?: string } | undefined)?.itemId ?? "");
-  const records = useQuery({ queryKey: RECORDS_KEY, queryFn: loadRecords, enabled });
+  const { query: workspace, myUserId } = useWorkspace();
+  const records = useMemo(() => (workspace.data ? recordsOf(workspace.data) : undefined), [workspace.data]);
   const accounts = useQuery({
     queryKey: ACCOUNTS_KEY,
     queryFn: () => callFunction<PeopleList>(FUNCTIONS.companyPeople, { action: "list" }),
@@ -147,11 +124,11 @@ export function usePeople(enabled = true) {
     // A queued Function run is slow; don't repeat it on every focus or remount.
     staleTime: 60_000
   });
-  const data = useMemo(() => (records.data ? mergeAccounts(records.data, accounts.data, myUserId) : undefined), [records.data, accounts.data, myUserId]);
+  const data = useMemo(() => (records ? mergeAccounts(records, accounts.data, myUserId) : undefined), [records, accounts.data, myUserId]);
   return {
     data,
-    isLoading: records.isLoading,
-    error: records.error,
+    isLoading: workspace.isLoading,
+    error: workspace.error,
     /** True while IAM's account details (status, last sign-in) are still on their way. */
     accountsLoading: accounts.isLoading,
     accountsError: accounts.error
@@ -162,7 +139,8 @@ function useAction<I>(action: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: I) => callFunction<Record<string, unknown>>(FUNCTIONS.companyPeople, { action, ...input }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: KEY })
+    // The records live in the shared workspace read; the IAM details in their own entry.
+    onSuccess: () => Promise.all([queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY }), queryClient.invalidateQueries({ queryKey: ACCOUNTS_KEY })])
   });
 }
 

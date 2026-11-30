@@ -1,17 +1,29 @@
-// Punch list: every read and write goes through the punch Function (functions/punch), because only
-// the Function can check the person's project role (a subcontractor sees their company's items and
-// the ones they created). Every change on one item answers with the item's full detail, which goes
-// straight into the cache, so the screen updates without a second call.
+// Punch list. The list is read two ways:
+// - The company's own staff (PMs, superintendents, document controllers, whose project roles see
+//   every item) get the rows straight from the Data Gateway with their own token, in well under a
+//   second, and the punch Function's list fills in what only it knows (photo counts, thumbnails,
+//   the live pin on a drawing, the project's default due date) when it answers. Per item, the newer
+//   version wins, so a change that just came back from the Function is never overwritten by an
+//   older gateway row.
+// - Subcontractors read through the punch Function only (their company's items and the ones they
+//   created).
+// Every write goes through the Function. Every change on one item answers with the item's full
+// detail, which goes straight into the cache, so the screen updates without a second call.
 //
 // Quick create (≤ 15 s on site): Save closes the form at once. The item is sent in the background
 // (a Function call can sit in the Blocks queue for a minute), shown in the list as "Sending…", and
 // its photo goes into the app's photo queue (features/photos) once the item has its number. A
 // failed send stays in the list with Retry; the same request id means a retry never makes two.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
+import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
+import { projectCan } from "../../lib/permissions";
+import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
+import { useWorkspace } from "../projects/projectsApi";
+import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
 export type PunchPriority = "low" | "normal" | "high";
@@ -142,22 +154,153 @@ export function punchOnMe(items: PunchRow[] | undefined, userId: string) {
   return mine.sort((a, b) => Number(b.overdue) - Number(a.overdue) || String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999")));
 }
 
+// ---------- the staff path: rows from the gateway, merged with the Function's answer ----------
+// Under the list key, so every invalidation of the list refreshes both layers.
+const rowsKey = (projectId?: string) => [...listKey(projectId), "rows"];
+
+// The stored fields (functions/punch ITEM_FIELDS without the tag, request id and notice flags).
+const ROW_FIELDS =
+  "ItemId projectId number seq version title description status priority trade location dueDate " +
+  "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
+  "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt " +
+  "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason";
+const ROWS_QUERY = `query punchRows($input: DynamicQueryInput) { getPunchItems(input: $input) { items { ${ROW_FIELDS} } } }`;
+
+/** A stored item as the gateway returns it: without what the Function works out. */
+type StoredRow = Omit<PunchRow, "overdue" | "beforePhotos" | "afterPhotos" | "photoMissing" | "reopenCount"> & { reopenCount?: number };
+type RowsResponse = { data?: { getPunchItems?: { items?: StoredRow[] } }; errors?: { message?: string }[] };
+
+async function loadRows(projectId: string): Promise<StoredRow[]> {
+  const res = (await blocksClient.data.graphql({
+    operationName: "punchRows",
+    query: ROWS_QUERY,
+    variables: { input: { pageNo: 1, pageSize: 1000, filter: JSON.stringify({ projectId }) } }
+  })) as RowsResponse;
+  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+  return (res.data?.getPunchItems?.items ?? []).filter((r) => r.projectId === projectId);
+}
+
+/** Today in the project's timezone, as the Function counts it. */
+function todayIn(timeZone?: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  } catch {
+    return todayIso();
+  }
+}
+
+/** The subcontractor companies an item can go to: the field users on the team, by company (the Function's companiesOf). */
+function companiesOf(team: TeamRow[]): PunchCompany[] {
+  const out = new Map<string, PunchCompany>();
+  for (const m of team) {
+    if (m.role !== "field-user" || !m.companyId) continue;
+    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", people: [] });
+    out.get(m.companyId)!.people.push({ userId: m.userId, displayName: m.displayName ?? "" });
+  }
+  return [...out.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
+}
+
+/** What the quick-create form suggests, from the newest items (the Function's suggestionsOf). */
+function suggestionsOf(items: PunchRow[], myUserId: string): PunchList["suggestions"] {
+  const newest = [...items].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const uniq = (list: (string | undefined)[]) => [...new Set(list.map((x) => String(x ?? "").trim()).filter(Boolean))];
+  return {
+    titles: uniq([...newest.filter((i) => i.createdByUserId === myUserId).map((i) => i.title), ...newest.map((i) => i.title)]).slice(0, 8),
+    locations: uniq(newest.map((i) => i.location)).slice(0, 12),
+    lastCompanyId: newest.find((i) => i.createdByUserId === myUserId)?.assigneeCompanyId ?? ""
+  };
+}
+
+type StaffContext = { role: string; project: ProjectRow; team: TeamRow[]; myUserId: string };
+
+/**
+ * The list as the screens read it: the gateway rows, plus per item what the Function's answer
+ * knows (photos, thumbnails, pin). Where both have the item, the newer version's fields win.
+ */
+function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined): PunchList {
+  const archived = c.project.status === "archived";
+  const today = fn?.today ?? todayIn(c.project.timezone);
+  const fnById = new Map((fn?.items ?? []).map((i) => [i.ItemId, i]));
+  const ids = [...new Set([...rows.map((r) => r.ItemId), ...fnById.keys()])];
+  const byId = new Map(rows.map((r) => [r.ItemId, r]));
+  const items: PunchRow[] = ids.map((id) => {
+    const g = byId.get(id);
+    const f = fnById.get(id);
+    const base = g && f ? (Number(g.version ?? 0) >= Number(f.version ?? 0) ? g : f) : (g ?? f)!;
+    return {
+      ...base,
+      reopenCount: Number(base.reopenCount ?? 0),
+      overdue: PUNCH_ACTIVE.includes(base.status) && Boolean(base.dueDate) && String(base.dueDate) < today,
+      // Only the Function sees photos and the live pin; until it answers, the row shows none.
+      beforePhotos: f?.beforePhotos ?? 0,
+      afterPhotos: f?.afterPhotos ?? 0,
+      photoMissing: f?.photoMissing ?? false,
+      beforeThumbUrl: f?.beforeThumbUrl,
+      afterThumbUrl: f?.afterThumbUrl,
+      sheetId: f ? f.sheetId : g?.sheetId ?? "",
+      pinId: f ? f.pinId : g?.pinId ?? "",
+      sheetNumber: f?.sheetNumber ?? ""
+    };
+  }).sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0));
+  const n = Number(c.project.settings?.punchDefaultDueDays);
+  return {
+    role: c.role,
+    archived,
+    today,
+    linksExpireAt: fn?.linksExpireAt ?? "",
+    can: {
+      create: !archived && projectCan(c.role, "punch_item.create"),
+      bulk: !archived && projectCan(c.role, "punch_item.assign"),
+      void: !archived && projectCan(c.role, "punch_item.void"),
+      seesAllCompanies: projectCan(c.role, "punch_item.view")
+    },
+    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, Number.isInteger(n) && n > 0 && n <= 60 ? n : 7),
+    companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active")),
+    suggestions: suggestionsOf(items, c.myUserId),
+    items
+  };
+}
+
 export function usePunchList(projectId?: string) {
   const queryClient = useQueryClient();
-  const query = useQuery({
+  const { query: ws, roles, myUserId } = useWorkspace();
+  const isStaff = roles?.some((r) => r === "staff" || r === "company-admin") ?? false;
+  const project = ws.data?.projects.find((p) => p.ItemId === projectId);
+  const myRole = ws.data?.team.find((r) => r.projectId === projectId && r.userId === myUserId && r.status === "active")?.role;
+  // Straight from the gateway only for roles that see every item; everyone else through the Function.
+  const direct = isStaff && Boolean(project) && Boolean(myRole) && projectCan(myRole, "punch_item.view");
+  // Staff wait for the workspace read (the fast one) before choosing a path, so the choice is final.
+  const ready = Boolean(projectId && FUNCTIONS.punch) && roles !== undefined && (!isStaff || ws.isFetched);
+  const fn = useQuery({
     queryKey: listKey(projectId),
     queryFn: () => call<PunchList>({ action: "list", projectId }),
-    enabled: Boolean(projectId && FUNCTIONS.punch)
+    enabled: ready
+  });
+  const rows = useQuery({
+    queryKey: rowsKey(projectId),
+    queryFn: () => loadRows(projectId!),
+    enabled: ready && direct
   });
   // Photo links run out after about an hour: read the list again just before.
-  const expires = query.data?.linksExpireAt;
+  const expires = fn.data?.linksExpireAt;
   useEffect(() => {
     if (!expires) return;
     const wait = Math.max(5_000, Date.parse(expires) - Date.now());
     const timer = window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: listKey(projectId) }), wait);
     return () => window.clearTimeout(timer);
   }, [expires, projectId, queryClient]);
-  return query;
+  const data = useMemo(() => {
+    if (!direct || !rows.data || !project || !myRole) return fn.data;
+    return mergeList(rows.data, { role: myRole, project, team: ws.data?.team ?? [], myUserId }, fn.data);
+  }, [direct, rows.data, fn.data, project, myRole, ws.data?.team, myUserId]);
+  // Staff: the gateway answer is enough to show the list; an error counts only when neither layer answered.
+  const error = data ? null : direct ? rows.error ?? fn.error : fn.error;
+  return {
+    data,
+    isLoading: !data && (fn.isLoading || (direct && rows.isLoading)),
+    isError: Boolean(error),
+    error
+  };
 }
 
 export function usePunchItem(projectId?: string, itemId?: string) {

@@ -144,6 +144,9 @@ section { margin: 0 auto; max-width: 1100px; width: 100%; }
 .pill-good { background: hsl(var(--success-bg)); color: hsl(var(--success-fg)); }
 .pill-warn { background: hsl(var(--warning-bg)); color: hsl(var(--warning-fg)); }
 .pill-neutral { background: hsl(var(--secondary)); color: hsl(var(--muted-foreground)); }
+.pill-role { background: hsl(var(--primary) / 0.12); color: hsl(var(--primary)); }
+.pill-sm { font-size: 11px; padding: 3px 8px; }
+.user-menu-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0 2px; }
 
 pre { background: hsl(var(--foreground)); border-radius: var(--radius); color: hsl(var(--background)); overflow: auto; padding: 16px; }
 .primary-button, .icon-button { align-items: center; border: 0; border-radius: var(--radius); display: inline-flex; gap: 8px; min-height: 40px; padding: 0 13px; transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.05s ease; }
@@ -213,6 +216,45 @@ pre { background: hsl(var(--foreground)); border-radius: var(--radius); color: h
 .login-row { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
 .login-hint { color: hsl(var(--muted-foreground)); font-size: 12px; }
 .login-checking { align-items: center; color: hsl(var(--muted-foreground)); display: flex; gap: 10px; }
+
+/* Sign-in right side (29 Nov 2026 design): icons in fields, invitation note, confirmation strip */
+.login-form-wrap { max-width: 400px; }
+.login-strip { align-items: center; background: hsl(var(--success-bg)); border-radius: 10px; color: hsl(var(--success-fg)); display: flex; font-size: 14px; font-weight: 600; gap: 10px; padding: 10px 14px; }
+.login-strip svg { flex-shrink: 0; }
+.login-with-icon { display: block; position: relative; }
+.login-with-icon input { height: 48px; padding-left: 44px; }
+.login-input-icon { color: hsl(var(--muted-foreground)); display: grid; left: 14px; pointer-events: none; place-items: center; position: absolute; top: 15px; }
+.login-with-icon.login-password .login-eye { top: 8px; }
+.login-with-icon.login-password input { padding-right: 48px; }
+.login-submit { min-height: 50px; }
+.login-invite { background: hsl(var(--secondary)); border: 1px solid hsl(var(--border)); border-radius: 12px; display: flex; gap: 12px; padding: 14px 16px; }
+.login-invite-icon { align-items: center; background: hsl(var(--background)); border: 1px solid hsl(var(--border)); border-radius: 10px; color: hsl(var(--primary)); display: grid; flex-shrink: 0; height: 36px; place-items: center; width: 36px; }
+.login-invite div { display: grid; gap: 3px; font-size: 13px; line-height: 1.5; }
+.login-invite strong { font-size: 14px; }
+
+/* "Your account is ready" and "Your password is changed" */
+.login-ready { justify-items: start; }
+.login-ready header h2 { line-height: 1.15; }
+.login-ready-check { background: hsl(var(--success-bg)); border-radius: 999px; box-shadow: 0 0 0 8px hsl(var(--success-bg) / 0.45); color: hsl(var(--success-fg)); display: grid; height: 72px; place-items: center; width: 72px; }
+.login-ready-card { align-items: center; background: hsl(var(--secondary)); border: 1px solid hsl(var(--border)); border-radius: 12px; display: flex; gap: 12px; padding: 12px 16px; width: 100%; }
+.login-ready-card strong { flex: 1; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.login-ready-avatar { align-items: center; background: hsl(var(--primary)); border-radius: 999px; color: hsl(var(--primary-foreground)); display: grid; flex-shrink: 0; font-size: 14px; font-weight: 700; height: 40px; place-items: center; width: 40px; }
+.login-ready-pill { align-items: center; background: hsl(var(--success-bg)); border-radius: 999px; color: hsl(var(--success-fg)); display: inline-flex; flex-shrink: 0; font-size: 12px; font-weight: 700; gap: 5px; padding: 5px 10px; }
+.login-next { display: grid; gap: 10px; width: 100%; }
+.login-next-title { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.login-next ul { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.login-next li { align-items: flex-start; color: hsl(var(--foreground)); display: flex; font-size: 14px; gap: 12px; line-height: 1.45; }
+.login-next-icon { align-items: center; background: hsl(var(--secondary)); border-radius: 8px; color: hsl(var(--primary)); display: grid; flex-shrink: 0; height: 26px; place-items: center; width: 26px; }
+.login-ready .login-submit { width: 100%; }
+.login-countdown { color: hsl(var(--muted-foreground)); font-size: 13px; margin: -8px 0 0; }
+
+/* The hero's "welcome to the team" variant: three onboarding steps, two done */
+.login-hero-steps { display: grid; gap: 12px; list-style: none; margin: 4px 0 0; padding: 0; }
+.login-hero-steps li { align-items: center; color: hsl(0 0% 100% / 0.92); display: flex; font-size: 15px; gap: 12px; }
+.login-hero-steps li span { align-items: center; background: hsl(0 0% 100% / 0.14); border: 1px solid hsl(0 0% 100% / 0.22); border-radius: 999px; display: grid; flex-shrink: 0; font-size: 13px; font-weight: 700; height: 28px; place-items: center; width: 28px; }
+.login-hero-steps li.done { color: hsl(0 0% 100% / 0.7); text-decoration: line-through; }
+.login-hero-steps li.now { font-weight: 600; }
+.login-hero-steps li.now span { background: #f97316; border-color: #f97316; }
 .spin { animation: login-spin 0.9s linear infinite; }
 @keyframes login-spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) {

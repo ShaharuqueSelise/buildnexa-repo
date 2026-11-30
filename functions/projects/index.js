@@ -708,9 +708,61 @@ async function addTeam(db, me, projectId, team, orgMembers, rows) {
     if (existing?.status === "active") continue;
     if (existing) await db.update("ProjectMember", existing.ItemId, me.tenantRole, { role: t.role, status: "active", joinedAt: now, removedAt: null, removedReason: null });
     else await db.insert("ProjectMember", memberRow(me, projectId, m, t.role, now));
-    added.push({ name: personName(m), role: t.role, userId: m.userId });
+    added.push({ name: personName(m), role: t.role, userId: m.userId, email: m.email });
   }
   return added;
+}
+
+// ---------- telling people they are on a project (bell + email) ----------
+// Everyone just added to a team hears about it right away: a bell notice and an email that names
+// the project and their role, with a link to the project. Never the person who added them, and
+// emails follow each person's settings (email off = bell only). A failure here never fails the
+// change: it comes back as `notified.failed` for support.
+const ROLE_WORDS = {
+  "project-manager": "Project Manager",
+  superintendent: "Superintendent",
+  "document-controller": "Document Controller",
+  "field-user": "Subcontractor",
+  "design-reviewer": "Designer / Consultant",
+  "owner-viewer": "Owner"
+};
+const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const TELL_PREF_FIELDS = "ItemId userId emailEnabled";
+
+async function tellAdded(db, me, project, added, actorName) {
+  const result = { bell: 0, email: 0, failed: [] };
+  const people = added.filter((a) => a.userId && a.userId !== me.userId);
+  if (!people.length) return result;
+  try {
+    const prefs = await db.list("NotificationPreference", TELL_PREF_FIELDS, me.tenantRole).catch(() => []);
+    // One row per person; if two were ever made, the first by id counts (as in the other Functions).
+    const emailsOn = new Map();
+    for (const p of [...prefs].sort((a, b) => String(a.ItemId).localeCompare(String(b.ItemId)))) if (!emailsOn.has(p.userId)) emailsOn.set(p.userId, p.emailEnabled !== false);
+    const link = `/?project=${project.ItemId}`;
+    const who = actorName || "Your project manager";
+    const tasks = people.map(async (a) => {
+      const roleWord = ROLE_WORDS[a.role] ?? a.role;
+      const title = `You're on ${project.number} ${project.name} as ${roleWord}`;
+      const body = `${who} added you to the project team. Open the project to see what's yours.`;
+      await db.notify([a.userId], { title, body, link, projectId: project.ItemId, kind: "project.added" });
+      result.bell += 1;
+      if (!a.email || emailsOn.get(a.userId) === false) return;
+      await db.mail(a.email, `[${project.number}] ${title}`, {
+        DisplayName: html(a.name || ""),
+        Heading: html(title),
+        Text: html(body),
+        ProjectName: html(project.name || ""),
+        ButtonLabel: "Open the project",
+        ButtonUrl: `${db.appUrl}${link}`,
+        SettingsUrl: `${db.appUrl}/inbox?tab=settings`
+      });
+      result.email += 1;
+    });
+    for (const r of await Promise.allSettled(tasks)) if (r.status === "rejected") result.failed.push(String(r.reason?.message ?? r.reason).slice(0, 200));
+  } catch (error) {
+    result.failed.push(String(error?.message ?? error).slice(0, 200));
+  }
+  return result;
 }
 
 async function create(ctx, db, me, args) {
@@ -781,8 +833,9 @@ async function create(ctx, db, me, args) {
   for (const a of added) {
     await db.audit(me, { projectId, recordType: "projectMember", recordId: a.userId, recordNumber: number, action: "memberAdded", actorName: who, after: { role: a.role }, summary: `${who} added ${a.name} as ${a.role}` });
   }
-  ctx.log.info("project created", { projectId, team: added.length });
-  return { ok: true, projectId, added: added.length };
+  const notified = await tellAdded(db, me, { ItemId: projectId, number, name: projectName }, added, who);
+  ctx.log.info("project created", { projectId, team: added.length, notified });
+  return { ok: true, projectId, added: added.length, notified };
 }
 
 // Company admins may change every project's team; otherwise the caller must hold
@@ -790,7 +843,7 @@ async function create(ctx, db, me, args) {
 async function teamContext(db, me, args) {
   const projectId = String(args.projectId ?? "");
   const [projects, team, orgMembers] = await Promise.all([
-    db.list("Project", "ItemId number status", me.tenantRole, { ItemId: projectId }),
+    db.list("Project", "ItemId number name status", me.tenantRole, { ItemId: projectId }),
     db.list("ProjectMember", PM_FIELDS, me.tenantRole, { projectId }),
     db.list("OrgMember", ORG_FIELDS, me.tenantRole)
   ]);
@@ -824,7 +877,8 @@ async function addMembers(db, me, args) {
   for (const a of added) {
     await db.audit(me, { projectId: ctx.projectId, recordType: "projectMember", recordId: a.userId, recordNumber: ctx.project.number, action: "memberAdded", actorName: ctx.actor, after: { role: a.role }, summary: `${ctx.actor ?? "Someone"} added ${a.name} as ${a.role}` });
   }
-  return { ok: true, added: added.length };
+  const notified = await tellAdded(db, me, ctx.project, added, ctx.actor);
+  return { ok: true, added: added.length, notified };
 }
 
 async function setRole(db, me, args) {

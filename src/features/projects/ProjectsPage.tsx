@@ -134,7 +134,7 @@ export function ProjectsPage({ onNavigate }: Nav) {
                     <span title={t("prj.members")}><UserPlus size={13} /> {members}</span>
                     {seesCost && p.contractValue ? <span title={t("prj.contract")}>{money(p.contractValue, true)}</span> : null}
                   </div>
-                  <div className="m-row" style={{ justifyContent: "space-between", marginTop: 4 }}>
+                  <div className="m-row m-portfolio-actions">
                     <Button small variant={current ? "secondary" : "primary"} onClick={() => open(p)} icon={<ArrowRight size={13} />}>{current ? t("prj.openTeam") : t("prj.switch")}</Button>
                     <Button small variant="ghost" icon={<Archive size={13} />} disabled title={t("prj.archiveLater")}>{t("prj.archive")} <ReleaseTag release="R2" /></Button>
                   </div>
@@ -209,9 +209,13 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
   toast: (text: string, tone?: "good" | "warn") => void;
 }) {
   const { t } = useT();
-  const { myUserId } = useProjects();
+  const { myUserId, ws } = useProjects();
   const create = useCreateProject();
   const [step, setStep] = useState(0);
+  // The client is one of the owner companies registered in Company admin › Companies; a name can
+  // still be typed for an owner that isn't registered yet.
+  const owners = (ws?.companies ?? []).filter((c) => c.relation === "owner").map((c) => c.name).sort((a, b) => a.localeCompare(b));
+  const [clientTyped, setClientTyped] = useState(false);
   const [done, setDone] = useState<{ projectId: string; added: number } | null>(null);
   const nextNumber = `PRJ-${String(projects.length + 1).padStart(3, "0")}`;
   const [f, setF] = useState({
@@ -319,7 +323,22 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
         <div className="m-form">
           <Field label={t("prj.f.number")} hint={t("prj.f.numberHint")}><input className="m-input" value={f.number} onChange={(e) => set("number", e.target.value)} /></Field>
           <Field label={t("prj.f.name")}><input className="m-input" value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={t("prj.f.namePlaceholder")} autoFocus /></Field>
-          <Field label={t("prj.f.client")}><input className="m-input" value={f.client} onChange={(e) => set("client", e.target.value)} placeholder={t("prj.f.clientPlaceholder")} /></Field>
+          {owners.length && !clientTyped ? (
+            <Field label={t("prj.f.client")} hint={t("prj.f.clientHint")}>
+              <Select
+                value={owners.includes(f.client) ? f.client : ""}
+                placeholder={t("prj.f.clientPick")}
+                onChange={(v) => {
+                  if (v === "__other") { setClientTyped(true); set("client", ""); } else set("client", v);
+                }}
+                options={[...owners, { value: "__other", label: t("prj.f.clientOther") }]}
+              />
+            </Field>
+          ) : (
+            <Field label={t("prj.f.client")} hint={owners.length ? <button type="button" className="m-link" onClick={() => { setClientTyped(false); set("client", ""); }}>{t("prj.f.clientBack")}</button> : t("prj.f.clientHintNone")}>
+              <input className="m-input" value={f.client} onChange={(e) => set("client", e.target.value)} placeholder={t("prj.f.clientPlaceholder")} autoFocus={clientTyped} />
+            </Field>
+          )}
           <Field label={t("prj.f.type")}><Select value={f.type} onChange={(v) => set("type", v)} options={TYPES} /></Field>
           <Field label={t("prj.f.address")}><input className="m-input" value={f.address} onChange={(e) => set("address", e.target.value)} placeholder={t("prj.f.addressPlaceholder")} /></Field>
           <Field label={t("prj.f.city")} hint={t("prj.f.cityHint")}><input className="m-input" value={f.city} onChange={(e) => set("city", e.target.value)} /></Field>

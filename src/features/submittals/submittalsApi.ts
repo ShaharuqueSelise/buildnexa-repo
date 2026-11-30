@@ -1,12 +1,22 @@
-// Submittals: every read and write goes through the submittals Function (functions/submittals),
-// because only the Function can check the person's project role (a subcontractor sees only their
-// company's submittals, drafts only the PM and the document controller) and strip internal notes.
-// Every change answers with the submittal's full detail, which goes straight into the cache, so the
-// screen updates without a second call.
+// Submittals. The register is read two ways:
+// - The company's own staff (PMs, superintendents, document controllers) read it straight from the
+//   Data Gateway with their own token: the Submittal access rules let staff and company admins read
+//   their company's rows, and those project roles see every submittal and the internal notes. The
+//   same draft rule as the Function applies (drafts only for the PM and the document controller),
+//   and the New submittal form's pickers come from the shared workspace read.
+// - Partners (subcontractors, designers, owners) read through the submittals Function, which
+//   hides other companies' submittals and the internal notes.
+// The detail and every write stay on the Function (functions/submittals). Every change answers with
+// the submittal's full detail, which goes straight into the cache, so the screen updates without a
+// second call.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
-import { addDays, addWorkingDays } from "../../lib/workdays";
+import { projectCan } from "../../lib/permissions";
+import { addDays, addWorkingDays, todayIso } from "../../lib/workdays";
 import type { Attachment, FileLinks, NewAttachment, UploadRequest, UploadSlot } from "../files/files";
+import { useWorkspace } from "../projects/projectsApi";
+import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 
 export type SubmittalStatus = "draft" | "awaitingSubmission" | "inGcReview" | "inDesignReview" | "closed" | "void";
 export type SubmittalDecision = "approved" | "approvedAsNoted" | "reviseResubmit" | "rejected";
@@ -154,11 +164,104 @@ const listKey = (projectId?: string) => ["submittals", projectId ?? ""];
 const detailKey = (projectId?: string, submittalId?: string) => ["submittal", projectId ?? "", submittalId ?? ""];
 const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.submittals, body);
 
+// ---------- the staff path: one gateway read, presented as the Function presents it ----------
+const ATT = "{ fileId thumbnailFileId fileName contentType sizeBytes uploadedBy uploadedAt }";
+// The Function's SUB_FIELDS without the tag and the request id.
+const SUB_FIELDS =
+  "ItemId projectId number seq version revision title specSection specSectionTitle type status decision " +
+  "responsibleCompanyId responsibleUserId gcReviewerUserId designReviewerUserId responsibleCompanyName responsibleName gcReviewerName designReviewerName " +
+  "requiredOnSiteDate submitByDate dueDate leadTimeDays gcReviewDays designReviewDays ballInCourtUserId ballInCourtName ballInCourtRole " +
+  `files ${ATT} decisionFiles ${ATT} decisionComment description internalNotes createdByUserId createdByCompanyId createdByName ` +
+  "createdAt sentAt submittedAt forwardedAt decidedAt stepStartedAt decidedByUserId decidedByName isVoided voidedAt voidedByUserId voidReason";
+const LIST_QUERY = `query submittalList($input: DynamicQueryInput) { getSubmittals(input: $input) { items { ${SUB_FIELDS} } } }`;
+
+type StoredRow = Omit<SubmittalRow, "overdue" | "submitLate" | "revision" | "files" | "decisionFiles"> & { revision?: number; files?: Attachment[]; decisionFiles?: Attachment[] };
+type ListResponse = { data?: { getSubmittals?: { items?: StoredRow[] } }; errors?: { message?: string }[] };
+
+const ACTIVE_STEP: SubmittalStatus[] = ["awaitingSubmission", "inGcReview", "inDesignReview"];
+const DEFAULT_GC_DAYS = 3;
+const DEFAULT_DESIGN_DAYS = 10;
+const MAX_REVIEW_DAYS = 60;
+
+/** Today in the project's timezone, as the Function counts it. */
+function todayIn(timeZone?: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  } catch {
+    return todayIso();
+  }
+}
+
+const personRow = (m: TeamRow): SubmittalPerson => ({ userId: m.userId, displayName: m.displayName ?? "", companyName: m.companyName ?? "", role: m.role });
+// Designers review; the PM also holds submittal.review but manages the register.
+const isDesigner = (m: TeamRow) => projectCan(m.role, "submittal.review") && !projectCan(m.role, "submittal.manage");
+
+/** The companies a submittal can go to: every company with a field user on the team (the Function's companiesOf). */
+function companiesOf(team: TeamRow[]): SubmittalCompany[] {
+  const out = new Map<string, SubmittalCompany>();
+  for (const m of team) {
+    if (!projectCan(m.role, "submittal.upload_own") || !m.companyId) continue;
+    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", people: [] });
+    out.get(m.companyId)!.people.push({ userId: m.userId, displayName: m.displayName ?? "" });
+  }
+  return [...out.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
+}
+
+type StaffContext = { role: string; project: ProjectRow; team: TeamRow[] };
+
+async function loadListDirect(projectId: string, c: StaffContext): Promise<SubmittalList> {
+  const res = (await blocksClient.data.graphql({
+    operationName: "submittalList",
+    query: LIST_QUERY,
+    variables: { input: { pageNo: 1, pageSize: 1000, filter: JSON.stringify({ projectId }) } }
+  })) as ListResponse;
+  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+  const archived = c.project.status === "archived";
+  const today = todayIn(c.project.timezone);
+  const manager = projectCan(c.role, "submittal.manage");
+  const n = Number(c.project.settings?.submittalReviewWorkingDays);
+  const team = c.team.filter((m) => m.projectId === projectId && m.status === "active");
+  const rows = (res.data?.getSubmittals?.items ?? []).filter((r) => r.projectId === projectId);
+  return {
+    role: c.role,
+    archived,
+    today,
+    can: { create: !archived && manager, seesAllCompanies: projectCan(c.role, "submittal.view"), seeInternal: projectCan(c.role, "submittal.see_internal") },
+    defaults: { gcReviewDays: DEFAULT_GC_DAYS, designReviewDays: Number.isInteger(n) && n > 0 && n <= MAX_REVIEW_DAYS ? n : DEFAULT_DESIGN_DAYS },
+    companies: manager ? companiesOf(team) : [],
+    reviewers: manager ? team.filter(isDesigner).map(personRow) : [],
+    gcReviewers: manager ? team.filter((m) => projectCan(m.role, "submittal.manage")).map(personRow) : [],
+    submittals: rows
+      // Drafts: only the register managers see them (the Function's memberSees).
+      .filter((s) => s.status !== "draft" || manager)
+      .sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0))
+      .map((s) => ({
+        ...s,
+        revision: Number(s.revision ?? 0),
+        files: s.files ?? [],
+        decisionFiles: s.decisionFiles ?? [],
+        overdue: ACTIVE_STEP.includes(s.status) && Boolean(s.dueDate) && String(s.dueDate) < today,
+        submitLate: (s.status === "draft" || s.status === "awaitingSubmission") && Boolean(s.submitByDate) && s.submitByDate < today
+      }))
+  };
+}
+
 export function useSubmittalList(projectId?: string) {
+  const { query: ws, roles, myUserId } = useWorkspace();
+  const isStaff = roles?.some((r) => r === "staff" || r === "company-admin") ?? false;
+  const project = ws.data?.projects.find((p) => p.ItemId === projectId);
+  const myRole = ws.data?.team.find((r) => r.projectId === projectId && r.userId === myUserId && r.status === "active")?.role;
+  // Straight from the gateway only for roles that see everything (internal notes included).
+  const direct = isStaff && Boolean(project) && Boolean(myRole) && projectCan(myRole, "submittal.view") && projectCan(myRole, "submittal.see_internal");
+  // Staff wait for the workspace read (the fast one) before choosing a path, so the choice is final.
+  const ready = Boolean(projectId && FUNCTIONS.submittals) && roles !== undefined && (!isStaff || ws.isFetched);
   return useQuery({
     queryKey: listKey(projectId),
-    queryFn: () => call<SubmittalList>({ action: "list", projectId }),
-    enabled: Boolean(projectId && FUNCTIONS.submittals)
+    queryFn: () =>
+      direct && projectId && project && myRole
+        ? loadListDirect(projectId, { role: myRole, project, team: ws.data?.team ?? [] })
+        : call<SubmittalList>({ action: "list", projectId }),
+    enabled: ready
   });
 }
 
