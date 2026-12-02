@@ -12,6 +12,13 @@
 //   { action: "setNotificationSettings", emailEnabled?, reminderEmails? } -> { emailEnabled, reminderEmails }
 //     The caller's own notification settings (one row per person per company). Email is on unless
 //     they turn it off; the bell is always on. The rfis Function reads them before it emails.
+//   { action: "settings", projectId }                        -> { settings, canEdit }
+//   { action: "updateSettings", projectId, settings: { rfiDefaultDueWorkingDays?,
+//     submittalReviewWorkingDays?, punchDefaultDueDays?, trades?: [{ code, name, colour, isActive }] } }
+//                                                            -> { settings }
+//     Project settings (Block A, Part 1): the due-date defaults and the trade categories punch items
+//     use. The project's own Project Manager only (project.update). A trade code used by punch items
+//     can be switched off but not removed. An empty trade list means the defaults (trades.js).
 //
 // Security (docs/architecture/01 §3, §4.3, §4.4):
 // - The caller's company is taken from THEIR token (their one `co-` role). Every read is filtered
@@ -647,6 +654,81 @@ function mayHoldProjectRole(companyRelation, projectRole) {
 }
 // <<< shared
 
+// >>> shared trades: functions/_shared/trades.js (copied by tools/sync-functions.mjs, do not edit here)
+// Trade categories (Block A, Part 1): the per-project list a punch item's `trade` code comes from,
+// kept in Project.settings.trades (TradeCategory Dto: code, name, colour, isActive). A project
+// without a list uses DEFAULT_TRADES (every project made before the list existed). The Project
+// Manager edits the list on the Project settings page (projects Function, updateSettings).
+// Shared by the projects, punch and drawings Functions (copied in by tools/sync-functions.mjs
+// between the "shared trades" markers) and by the screens (src/lib/trades.ts imports this file),
+// so the server and the app agree on codes, names and colours.
+
+const DEFAULT_TRADES = [
+  { code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true },
+  { code: "PL", name: "Plumbing", colour: "#2563eb", isActive: true },
+  { code: "HV", name: "HVAC", colour: "#0891b2", isActive: true },
+  { code: "DR", name: "Drywall", colour: "#a16207", isActive: true },
+  { code: "PA", name: "Paint", colour: "#db2777", isActive: true },
+  { code: "FL", name: "Flooring", colour: "#7c3aed", isActive: true },
+  { code: "CO", name: "Concrete", colour: "#6b7280", isActive: true },
+  { code: "MA", name: "Masonry", colour: "#b91c1c", isActive: true },
+  { code: "RO", name: "Roofing", colour: "#475569", isActive: true },
+  { code: "CA", name: "Carpentry", colour: "#ca8a04", isActive: true },
+  { code: "DW", name: "Doors and windows", colour: "#0d9488", isActive: true },
+  { code: "LA", name: "Landscaping", colour: "#16a34a", isActive: true },
+  { code: "SA", name: "Safety", colour: "#ea580c", isActive: true },
+  { code: "CU", name: "Clean-up", colour: "#64748b", isActive: true },
+  { code: "GE", name: "General", colour: "#1d4ed8", isActive: true }
+];
+
+/** A code is 2 or 3 capital letters (EL, HV, DRY). */
+const TRADE_CODE = /^[A-Z]{2,3}$/;
+const TRADE_COLOUR = /^#[0-9a-fA-F]{6}$/;
+const TRADE_NAME_MAX = 40;
+const MAX_TRADES = 40;
+const FALLBACK_COLOUR = "#6b7280";
+
+/** The project's trade list, cleaned: what its settings hold, else the defaults. */
+function tradesOf(settings) {
+  const raw = Array.isArray(settings?.trades) ? settings.trades : [];
+  const list = raw
+    .filter((t) => t && TRADE_CODE.test(String(t.code ?? "")))
+    .map((t) => ({
+      code: String(t.code),
+      name: String(t.name ?? "").trim() || String(t.code),
+      colour: TRADE_COLOUR.test(String(t.colour ?? "")) ? String(t.colour).toLowerCase() : FALLBACK_COLOUR,
+      isActive: t.isActive !== false
+    }));
+  return list.length ? list : DEFAULT_TRADES;
+}
+
+/** The trades a new item may be given (the inactive ones stay on old items only). */
+function activeTrades(trades) {
+  return trades.filter((t) => t.isActive);
+}
+
+/**
+ * The category behind a stored `trade` value: by code (EL), else by name (older items and a
+ * company's trade text hold names such as "Electrical"), else the first category whose name the
+ * text contains ("Electrical contractor"). Undefined when nothing matches.
+ */
+function tradeOf(trades, value) {
+  const v = String(value ?? "").trim();
+  if (!v) return undefined;
+  const lower = v.toLowerCase();
+  return (
+    trades.find((t) => t.code.toLowerCase() === lower) ??
+    trades.find((t) => t.name.toLowerCase() === lower) ??
+    trades.find((t) => t.name.length >= 4 && lower.includes(t.name.toLowerCase()))
+  );
+}
+
+/** The code to store for a value people typed or a company's trade text; "" when it matches nothing. */
+function tradeCodeOf(trades, value) {
+  return tradeOf(trades, value)?.code ?? "";
+}
+// <<< shared trades
+
 const STAGES = ["preconstruction", "construction", "closeout"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -814,7 +896,7 @@ async function create(ctx, db, me, args) {
     defaultLanguage: own?.defaultLanguage || "en",
     contractValue,
     createdByUserId: me.userId,
-    settings: { rfiDefaultDueWorkingDays: 7, submittalReviewWorkingDays: 10, punchDefaultDueDays: 7, changeOrderApprover: "owner-viewer", disciplines: [] },
+    settings: { rfiDefaultDueWorkingDays: 7, submittalReviewWorkingDays: 10, punchDefaultDueDays: 7, changeOrderApprover: "owner-viewer", disciplines: [], trades: DEFAULT_TRADES },
     calendar: { country: "DE", weekendDays: [0, 6], holidays: [] }
   });
 
@@ -911,7 +993,7 @@ async function removeMember(db, me, args) {
 // What a person from a partner company may see: only the projects they are on, those projects'
 // teams, the people on them and the companies involved. Company staff read these records directly
 // (Data Gateway rules allow staff and admins only), so this is the partners' only way in.
-const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId";
+const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } }";
 const W_TEAM = "ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt";
 const W_PEOPLE = "ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole status joinedAt";
 const W_COMPANY = "ItemId name relation brandColor isVoided address { city } tradeCodes";
@@ -950,6 +1032,118 @@ async function workspace(db, me) {
   };
 }
 
+// ---------- project settings (Block A, Part 1) ----------
+// The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
+// read-only), changed by the project's own Project Manager (project.update). The rest of
+// ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
+const SETTINGS_FIELDS = "ItemId number name status settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } changeOrderApprover }";
+const DAY_RULES = {
+  rfiDefaultDueWorkingDays: { min: 1, max: 60, fallback: 7, label: "RFI response due" },
+  submittalReviewWorkingDays: { min: 1, max: 60, fallback: 10, label: "Submittal review period" },
+  punchDefaultDueDays: { min: 1, max: 60, fallback: 7, label: "Punch item due" }
+};
+
+async function settingsContext(db, me, args, { write = false } = {}) {
+  const projectId = String(args.projectId ?? "");
+  if (!projectId) throw new Refused("NOT_FOUND", "Choose a project first.");
+  const [projects, team, orgMembers] = await Promise.all([
+    db.list("Project", SETTINGS_FIELDS, me.tenantRole, { ItemId: projectId }),
+    db.list("ProjectMember", PM_FIELDS, me.tenantRole, { projectId }),
+    db.list("OrgMember", ORG_FIELDS, me.tenantRole)
+  ]);
+  const project = projects[0];
+  if (!project) throw new Refused("NOT_FOUND", "This project is not in your company.");
+  const mine = team.find((r) => r.userId === me.userId && r.status === "active");
+  if (!mine && !accountCan(me.roles, "project.list_all")) throw new Refused("NOT_ON_PROJECT", "You're not on this project's team.");
+  const canEdit = projectCan(mine?.role, "project.update") && project.status !== "archived";
+  if (write) {
+    if (project.status === "archived") throw new Refused("ARCHIVED", "This project is archived and read-only.");
+    if (!projectCan(mine?.role, "project.update")) throw new Refused("NOT_ALLOWED", "Only the Project Manager changes the project settings.");
+  }
+  return { projectId, project, canEdit, actor: actorName(orgMembers, me) };
+}
+
+// The settings as the page shows them: every number filled in, the trade list cleaned (defaults when empty).
+function presentSettings(settings) {
+  const s = settings ?? {};
+  const days = {};
+  for (const [key, rule] of Object.entries(DAY_RULES)) {
+    const n = Number(s[key]);
+    days[key] = Number.isInteger(n) && n >= rule.min && n <= rule.max ? n : rule.fallback;
+  }
+  return {
+    ...days,
+    rfiManagerUserId: s.rfiManagerUserId ?? "",
+    drawingDistributionUserIds: Array.isArray(s.drawingDistributionUserIds) ? s.drawingDistributionUserIds : [],
+    disciplines: Array.isArray(s.disciplines) ? s.disciplines.filter(Boolean) : [],
+    trades: tradesOf(s),
+    tradesAreDefault: !(Array.isArray(s.trades) && s.trades.length),
+    changeOrderApprover: s.changeOrderApprover || "owner-viewer"
+  };
+}
+
+async function settings(db, me, args) {
+  const c = await settingsContext(db, me, args);
+  return { ok: true, canEdit: c.canEdit, settings: presentSettings(c.project.settings) };
+}
+
+// The trade list people typed: codes 2-3 capital letters and unique, names short, colours #rrggbb.
+function tradesInput(raw) {
+  if (!Array.isArray(raw)) throw new Refused("BAD_TRADES", "Send the trade list as a list.");
+  if (raw.length > MAX_TRADES) throw new Refused("BAD_TRADES", `Up to ${MAX_TRADES} trades per project.`);
+  const seen = new Set();
+  const out = [];
+  for (const t of raw) {
+    const code = String(t?.code ?? "").trim().toUpperCase();
+    const name = String(t?.name ?? "").replace(/\s+/g, " ").trim();
+    const colour = String(t?.colour ?? "").trim().toLowerCase();
+    if (!TRADE_CODE.test(code)) throw new Refused("BAD_TRADE_CODE", `"${code || name}": a trade code is 2 or 3 letters (EL, HV, DRY).`);
+    if (seen.has(code)) throw new Refused("DUPLICATE_TRADE", `Trade code ${code} is listed twice.`);
+    if (name.length < 2 || name.length > TRADE_NAME_MAX) throw new Refused("BAD_TRADE_NAME", `${code}: give the trade a name (2-${TRADE_NAME_MAX} characters).`);
+    if (!TRADE_COLOUR.test(colour)) throw new Refused("BAD_TRADE_COLOUR", `${code}: choose a colour.`);
+    seen.add(code);
+    out.push({ code, name, colour, isActive: t?.isActive !== false });
+  }
+  if (!out.some((t) => t.isActive)) throw new Refused("BAD_TRADES", "Keep at least one trade switched on.");
+  return out;
+}
+
+async function updateSettings(db, me, args) {
+  const c = await settingsContext(db, me, args, { write: true });
+  const input = args.settings ?? {};
+  const before = presentSettings(c.project.settings);
+  const next = { ...before };
+  const changed = [];
+  for (const [key, rule] of Object.entries(DAY_RULES)) {
+    if (input[key] === undefined) continue;
+    const n = Number(input[key]);
+    if (!Number.isInteger(n) || n < rule.min || n > rule.max) throw new Refused("BAD_DAYS", `${rule.label}: ${rule.min} to ${rule.max} days.`);
+    if (n !== before[key]) { next[key] = n; changed.push(key); }
+  }
+  if (input.trades !== undefined) {
+    const trades = tradesInput(input.trades);
+    // A code punch items carry stays on the list (switch it off instead), so old items keep their trade.
+    const dropped = before.trades.filter((t) => !trades.some((n) => n.code === t.code));
+    if (dropped.length) {
+      const items = await db.list("PunchItem", "ItemId trade", me.tenantRole, { projectId: c.projectId });
+      const used = dropped.filter((t) => items.some((i) => tradeOf(before.trades, i.trade)?.code === t.code));
+      if (used.length) throw new Refused("TRADE_IN_USE", `${used.map((t) => `${t.code} ${t.name}`).join(", ")}: punch items use this trade. Switch it off instead of removing it.`);
+    }
+    if (JSON.stringify(trades) !== JSON.stringify(before.trades)) { next.trades = trades; changed.push("trades"); }
+  }
+  if (!changed.length) return { ok: true, settings: before, changed: [] };
+  const { tradesAreDefault: _d, ...stored } = next;
+  await db.update("Project", c.projectId, me.tenantRole, { settings: stored });
+  await db.audit(me, {
+    projectId: c.projectId, recordType: "project", recordId: c.projectId, recordNumber: c.project.number, action: "settingsChanged", actorName: c.actor,
+    changedFields: changed,
+    before: Object.fromEntries(changed.map((k) => [k, before[k]])),
+    after: Object.fromEntries(changed.map((k) => [k, next[k]])),
+    summary: `${c.actor ?? "The project manager"} changed the project settings (${changed.join(", ")})`
+  });
+  return { ok: true, settings: { ...next, tradesAreDefault: false }, changed };
+}
+
 // ---------- my notification settings ----------
 // Email on or off as a whole, and reminder emails (RFI due soon / overdue) on or off; unset = on.
 const PREF_FIELDS = "ItemId userId emailEnabled reminderEmails updatedAt";
@@ -985,6 +1179,8 @@ export default async function handler(input, ctx) {
     removeMember: (args, { db, me }) => removeMember(db, me, args),
     workspace: (args, { db, me }) => workspace(db, me),
     notificationSettings: (args, { db, me }) => notificationSettings(db, me),
-    setNotificationSettings: (args, { db, me }) => setNotificationSettings(db, me, args)
+    setNotificationSettings: (args, { db, me }) => setNotificationSettings(db, me, args),
+    settings: (args, { db, me }) => settings(db, me, args),
+    updateSettings: (args, { db, me }) => updateSettings(db, me, args)
   });
 }

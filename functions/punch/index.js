@@ -4,7 +4,7 @@
 // person's role or company on ONE project.
 // Called from the app with the signed-in user's token (blocksClient.logic.functions.call).
 //
-//   { action: "list", projectId }                       -> { items, role, can, companies, suggestions, today }
+//   { action: "list", projectId }                       -> { items, role, can, companies, trades, suggestions, today }
 //   { action: "get", projectId, itemId }                -> detail
 //   { action: "create", projectId, clientRequestId, title, description?, assigneeCompanyId,
 //     assigneeUserId?, priority?, dueDate?, location?, trade?, withPhoto?,
@@ -19,6 +19,11 @@
 //     "close" | "void", assigneeCompanyId?, assigneeUserId?, dueDate?, reason? }
 //                                                       -> { updated: [itemId], rejected: [{ itemId, number, code, error }] }
 // detail = { item, can, photos, pin, comments, history }. Every change answers with the fresh detail.
+// Trades (Block A, Part 1): `trade` holds a trade CODE from the project's list (Project.settings.
+// trades, else trades.js DEFAULT_TRADES), e.g. "EL". Create and edit accept a code or a name and
+// refuse anything else; a company's trade text (ProjectMember.trade) is mapped to a code when an
+// item goes to that company without a trade. Items from before the list hold free text; the screens
+// show it as is when it matches no category.
 // Pins (part 3): an item's place on a drawing is its live Pin row (not voided, on the sheet's
 // current revision). Pins are placed, moved and removed in the sheet viewer (drawings Function), so
 // `item.sheetId`, `item.pinId` and `item.sheetNumber` are read from the Pin and Sheet rows, and the
@@ -671,6 +676,81 @@ function mayHoldProjectRole(companyRelation, projectRole) {
 }
 // <<< shared
 
+// >>> shared trades: functions/_shared/trades.js (copied by tools/sync-functions.mjs, do not edit here)
+// Trade categories (Block A, Part 1): the per-project list a punch item's `trade` code comes from,
+// kept in Project.settings.trades (TradeCategory Dto: code, name, colour, isActive). A project
+// without a list uses DEFAULT_TRADES (every project made before the list existed). The Project
+// Manager edits the list on the Project settings page (projects Function, updateSettings).
+// Shared by the projects, punch and drawings Functions (copied in by tools/sync-functions.mjs
+// between the "shared trades" markers) and by the screens (src/lib/trades.ts imports this file),
+// so the server and the app agree on codes, names and colours.
+
+const DEFAULT_TRADES = [
+  { code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true },
+  { code: "PL", name: "Plumbing", colour: "#2563eb", isActive: true },
+  { code: "HV", name: "HVAC", colour: "#0891b2", isActive: true },
+  { code: "DR", name: "Drywall", colour: "#a16207", isActive: true },
+  { code: "PA", name: "Paint", colour: "#db2777", isActive: true },
+  { code: "FL", name: "Flooring", colour: "#7c3aed", isActive: true },
+  { code: "CO", name: "Concrete", colour: "#6b7280", isActive: true },
+  { code: "MA", name: "Masonry", colour: "#b91c1c", isActive: true },
+  { code: "RO", name: "Roofing", colour: "#475569", isActive: true },
+  { code: "CA", name: "Carpentry", colour: "#ca8a04", isActive: true },
+  { code: "DW", name: "Doors and windows", colour: "#0d9488", isActive: true },
+  { code: "LA", name: "Landscaping", colour: "#16a34a", isActive: true },
+  { code: "SA", name: "Safety", colour: "#ea580c", isActive: true },
+  { code: "CU", name: "Clean-up", colour: "#64748b", isActive: true },
+  { code: "GE", name: "General", colour: "#1d4ed8", isActive: true }
+];
+
+/** A code is 2 or 3 capital letters (EL, HV, DRY). */
+const TRADE_CODE = /^[A-Z]{2,3}$/;
+const TRADE_COLOUR = /^#[0-9a-fA-F]{6}$/;
+const TRADE_NAME_MAX = 40;
+const MAX_TRADES = 40;
+const FALLBACK_COLOUR = "#6b7280";
+
+/** The project's trade list, cleaned: what its settings hold, else the defaults. */
+function tradesOf(settings) {
+  const raw = Array.isArray(settings?.trades) ? settings.trades : [];
+  const list = raw
+    .filter((t) => t && TRADE_CODE.test(String(t.code ?? "")))
+    .map((t) => ({
+      code: String(t.code),
+      name: String(t.name ?? "").trim() || String(t.code),
+      colour: TRADE_COLOUR.test(String(t.colour ?? "")) ? String(t.colour).toLowerCase() : FALLBACK_COLOUR,
+      isActive: t.isActive !== false
+    }));
+  return list.length ? list : DEFAULT_TRADES;
+}
+
+/** The trades a new item may be given (the inactive ones stay on old items only). */
+function activeTrades(trades) {
+  return trades.filter((t) => t.isActive);
+}
+
+/**
+ * The category behind a stored `trade` value: by code (EL), else by name (older items and a
+ * company's trade text hold names such as "Electrical"), else the first category whose name the
+ * text contains ("Electrical contractor"). Undefined when nothing matches.
+ */
+function tradeOf(trades, value) {
+  const v = String(value ?? "").trim();
+  if (!v) return undefined;
+  const lower = v.toLowerCase();
+  return (
+    trades.find((t) => t.code.toLowerCase() === lower) ??
+    trades.find((t) => t.name.toLowerCase() === lower) ??
+    trades.find((t) => t.name.length >= 4 && lower.includes(t.name.toLowerCase()))
+  );
+}
+
+/** The code to store for a value people typed or a company's trade text; "" when it matches nothing. */
+function tradeCodeOf(trades, value) {
+  return tradeOf(trades, value)?.code ?? "";
+}
+// <<< shared trades
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STATUSES = ["open", "inProgress", "readyForReview", "closed", "void"];
 const ACTIVE = ["open", "inProgress", "readyForReview"];
@@ -736,9 +816,11 @@ function addWorkingDays(iso, n) {
 async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
-  const [projects, team] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone settings { punchDefaultDueDays }", me.tenantRole, { ItemId: id }),
-    db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
+  const [projects, team, companies] = await Promise.all([
+    db.list("Project", "ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } }", me.tenantRole, { ItemId: id }),
+    db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id }),
+    // The company records, for their trade tags (company admin > Companies); partner roles may not read them.
+    db.list("Company", "ItemId tradeCodes", me.tenantRole).catch(() => [])
   ]);
   const project = projects[0];
   if (!project) throw new Refused("NOT_FOUND", "This project is not in your company.");
@@ -760,6 +842,8 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     role,
     archived,
     today: todayIn(project.timezone),
+    trades: tradesOf(project.settings),
+    companyTrades: new Map(companies.map((co) => [co.ItemId, Array.isArray(co.tradeCodes) ? co.tradeCodes : []])),
     seesAll,
     seesAssigned,
     creator: projectCan(role, "punch_item.create"),
@@ -830,14 +914,23 @@ function fieldUsersOf(c, companyId) {
     .sort((a, b) => String(a.joinedAt ?? "").localeCompare(String(b.joinedAt ?? "")) || String(a.displayName ?? "").localeCompare(String(b.displayName ?? "")));
 }
 
+// A company's trade as a code from the project's list: the first of its trade tags (Companies screen)
+// or of its people's trade texts that matches a project trade; "" when none does.
+function companyTradeCode(c, companyId, people) {
+  const texts = [...(c.companyTrades.get(companyId) ?? []), ...people.map((m) => m.trade)];
+  return texts.map((t) => tradeCodeOf(c.trades, t)).find(Boolean) ?? "";
+}
+
 // The companies an item can go to: every company with a field user on the team.
 function companiesOf(c) {
   const out = new Map();
   for (const m of c.active) {
     if (m.role !== "field-user" || !m.companyId) continue;
-    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", people: [] });
-    out.get(m.companyId).people.push({ userId: m.userId, displayName: m.displayName ?? "" });
+    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", tradeCode: "", people: [] });
+    const company = out.get(m.companyId);
+    company.people.push({ userId: m.userId, displayName: m.displayName ?? "" });
   }
+  for (const company of out.values()) company.tradeCode = companyTradeCode(c, company.companyId, fieldUsersOf(c, company.companyId));
   return [...out.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
 }
 
@@ -855,7 +948,8 @@ function assignment(c, companyId, userId) {
     assigneeCompanyName: people[0].companyName ?? "",
     assigneeUserId: person?.userId ?? "",
     assigneeName: person?.displayName ?? "",
-    tradeOfCompany: people.find((m) => m.trade)?.trade ?? ""
+    // The company's trade as a code from the project's list ("" when nothing matches).
+    tradeOfCompany: companyTradeCode(c, company, people)
   };
 }
 
@@ -888,9 +982,23 @@ function dueDateOf(c, v, { required }) {
   return due;
 }
 
-function defaultDue(c) {
+function defaultDueDays(c) {
   const n = Number(c.project.settings?.punchDefaultDueDays);
-  return addWorkingDays(c.today, Number.isInteger(n) && n > 0 && n <= 60 ? n : DEFAULT_DUE_WORKING_DAYS);
+  return Number.isInteger(n) && n > 0 && n <= 60 ? n : DEFAULT_DUE_WORKING_DAYS;
+}
+function defaultDue(c) {
+  return addWorkingDays(c.today, defaultDueDays(c));
+}
+
+// A trade people chose: "" (none), or a code or name from the project's list, stored as the code.
+// A switched-off trade stays on the items that have it, but can't be chosen anew.
+function tradeInput(value, base, c) {
+  const v = text(value, 60);
+  if (!v) return "";
+  const t = tradeOf(c.trades, v);
+  if (!t) throw new Refused("BAD_TRADE", `"${v}" is not one of this project's trades. The project manager keeps the list in Project settings.`);
+  if (!t.isActive && tradeOf(c.trades, base.trade)?.code !== t.code) throw new Refused("TRADE_OFF", `${t.name} is switched off for this project.`);
+  return t.code;
 }
 
 // The fields people type. `base` is the item being edited ({} for a new one).
@@ -901,7 +1009,7 @@ function itemInput(args, base, c) {
     description: has("description") ? longText(args.description, 2000) : base.description ?? "",
     priority: has("priority") ? String(args.priority) : base.priority ?? "normal",
     location: has("location") ? text(args.location, 120) : base.location ?? "",
-    trade: has("trade") ? text(args.trade, 60) : base.trade ?? ""
+    trade: has("trade") ? tradeInput(args.trade, base, c) : base.trade ?? ""
   };
   if (v.title.length < 3) throw new Refused("BAD_TITLE", "Say what's wrong (at least 3 characters).");
   if (!PRIORITIES.includes(v.priority)) throw new Refused("BAD_PRIORITY", "Choose a priority: low, normal or high.");
@@ -1065,7 +1173,9 @@ async function list(db, me, args) {
       seesAllCompanies: c.seesAll
     },
     defaultDueDate: defaultDue(c),
+    defaultDueDays: defaultDueDays(c),
     companies: c.creator || c.assigner ? companiesOf(c) : [],
+    trades: c.trades,
     suggestions: suggestionsOf(visible, c),
     items: visible.map((i) => present(i, c, summaries.get(i.ItemId), links, places.get(i.ItemId)))
   };

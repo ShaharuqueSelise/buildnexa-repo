@@ -14,13 +14,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import {
   AlertTriangle, Camera, CheckCircle2, ClipboardCheck, Download, FileText, ImageOff, Kanban, Loader2, Lock, MapPin, MessageSquare, Pencil,
-  Play, Plus, RefreshCw, RotateCcw, Table2, Timer, Upload, UserRoundCog, Users, XCircle
+  Play, Plus, RefreshCw, RotateCcw, Table2, Timer, Upload, UserRoundCog, Users, Wrench, XCircle
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import { addDays, todayIso } from "../../lib/workdays";
+import { activeTrades, tradeOf } from "../../lib/trades";
+import type { TradeCategory } from "../../lib/trades";
 import {
   Badge, Button, Checkbox, CompanyChip, Dialog, Drawer, Empty, Field, KeyValue, Kpi, Note, PageTitle, Panel, ReleaseTag, SearchInput, Segmented,
   Select, Timeline, Toasts, Toggle, colorFor, cx, downloadCsv, fmt, useToasts
@@ -68,6 +70,23 @@ function PriorityPill({ priority, t }: { priority: PunchPriority; t: T }) {
   return <Badge tone={PRIORITY_TONE[priority] ?? "gray"}>{t(`punch.priority.${priority}` as TranslationKey)}</Badge>;
 }
 
+/** The item's trade as a coloured chip: the code, and the name when asked. Older free-text trades show as text. */
+export function TradeChip({ trades, value, withName }: { trades: readonly TradeCategory[]; value?: string; withName?: boolean }) {
+  if (!value) return null;
+  const tr = tradeOf(trades, value);
+  if (!tr) return <span className="m-punch-trade" title={value}><span className="m-dot" style={{ background: "#6b7280" }} />{value}</span>;
+  return (
+    <span className="m-punch-trade" title={`${tr.code} · ${tr.name}`}>
+      <span className="m-dot" style={{ background: tr.colour }} />{tr.code}{withName ? <span className="m-muted"> · {tr.name}</span> : null}
+    </span>
+  );
+}
+
+/** How items are grouped and filtered by trade: the code, the raw text of an older item, or "" for none. */
+const tradeKeyOf = (trades: readonly TradeCategory[], p: Pick<PunchRow, "trade">) => tradeOf(trades, p.trade)?.code ?? (p.trade ?? "");
+/** The filter value for items without a trade. */
+const NO_TRADE = "-";
+
 /** The sheet viewer on this item's pin. */
 const sheetLink = (p: { sheetId?: string; pinId?: string }) => `/drawings/${encodeURIComponent(p.sheetId ?? "")}${p.pinId ? `?pin=${encodeURIComponent(p.pinId)}` : ""}`;
 
@@ -114,7 +133,7 @@ export function PunchPage({ onNavigate, params = [] }: Nav) {
 }
 
 // ---------- list ----------
-type View = "table" | "board" | "company";
+type View = "table" | "board" | "company" | "trade";
 type StatusFilter = "" | "active" | PunchStatus;
 type SortKey = "newest" | "due" | "priority";
 
@@ -130,6 +149,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
   const [company, setCompany] = useState(() => search.get("company") ?? "");
   const [location, setLocation] = useState("");
   const [priority, setPriority] = useState("");
+  const [trade, setTrade] = useState("");
   const [ball, setBall] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(() => search.get("overdue") === "1");
   const [mine, setMine] = useState(false);
@@ -140,6 +160,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
   const data = list.data;
   const today = data?.today ?? ctx.today;
   const items = useMemo(() => data?.items ?? [], [data]);
+  const trades = useMemo(() => data?.trades ?? [], [data]);
   const manage = data?.can.bulk ?? false;
   const seesAll = data?.can.seesAllCompanies ?? true;
 
@@ -151,16 +172,17 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       (!company || p.assigneeCompanyId === company) &&
       (!location || p.location === location) &&
       (!priority || p.priority === priority) &&
+      (!trade || (trade === NO_TRADE ? !tradeKeyOf(trades, p) : tradeKeyOf(trades, p) === trade)) &&
       (!ball || p.ballInCourtUserId === ball) &&
       (!overdueOnly || p.overdue) &&
       (!mine || p.createdByUserId === myUserId || p.assigneeUserId === myUserId || p.ballInCourtUserId === myUserId) &&
-      (!needle || `${p.number} ${p.title} ${p.location ?? ""} ${p.assigneeCompanyName ?? ""} ${p.assigneeName ?? ""} ${p.description ?? ""}`.toLowerCase().includes(needle))
+      (!needle || `${p.number} ${p.title} ${p.location ?? ""} ${p.assigneeCompanyName ?? ""} ${p.assigneeName ?? ""} ${p.description ?? ""} ${tradeOf(trades, p.trade)?.name ?? p.trade ?? ""}`.toLowerCase().includes(needle))
     );
     if (sort === "due") out.sort((a, b) => String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999")));
     else if (sort === "priority") out.sort((a, b) => rank[a.priority] - rank[b.priority] || Number(b.seq ?? 0) - Number(a.seq ?? 0));
     else out.sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0));
     return out;
-  }, [items, status, company, location, priority, ball, overdueOnly, mine, q, sort, myUserId]);
+  }, [items, status, company, location, priority, trade, trades, ball, overdueOnly, mine, q, sort, myUserId]);
 
   const count = (s: PunchStatus) => items.filter((p) => p.status === s).length;
   const weekAgo = addDays(today, -6);
@@ -173,23 +195,29 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
     return [...m.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   }, [items]);
   const locations = useMemo(() => [...new Set(items.map((p) => p.location).filter((x): x is string => Boolean(x)))].sort(), [items]);
+  const tradeOptions = useMemo(() => {
+    const keys = [...new Set(items.map((p) => tradeKeyOf(trades, p)))];
+    const out = keys.filter(Boolean).map((k) => { const tr = tradeOf(trades, k); return { value: k, label: tr ? `${tr.code} · ${tr.name}` : k }; }).sort((a, b) => a.label.localeCompare(b.label));
+    return keys.includes("") ? [...out, { value: NO_TRADE, label: t("punch.noTrade") }] : out;
+  }, [items, trades, t]);
   const balls = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of items) if (p.ballInCourtUserId && isActive(p.status)) m.set(p.ballInCourtUserId, p.ballInCourtName ?? "");
     return [...m.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   }, [items]);
 
-  const reset = () => { setStatus(""); setCompany(""); setLocation(""); setPriority(""); setBall(""); setOverdueOnly(false); setMine(false); setQ(""); };
+  const reset = () => { setStatus(""); setCompany(""); setLocation(""); setPriority(""); setTrade(""); setBall(""); setOverdueOnly(false); setMine(false); setQ(""); };
   const kpiFilter = (s: StatusFilter, over = false) => { reset(); setStatus(s); setOverdueOnly(over); };
-  const filtersOn = status !== "active" || company || location || priority || ball || overdueOnly || mine || q;
+  const filtersOn = status !== "active" || company || location || priority || trade || ball || overdueOnly || mine || q;
 
   const exportCsv = () => {
-    const headers = ["Number", "Title", "Status", "Priority", "Location", "Company", "Assignee", "Ball in court", "Due date", "Overdue", "Created on", "Created by", "Before photos", "After photos", "Times sent back"];
+    const headers = ["Number", "Title", "Status", "Priority", "Trade", "Location", "Company", "Assignee", "Ball in court", "Due date", "Overdue", "Created on", "Created by", "Before photos", "After photos", "Times sent back"];
     downloadCsv(`${ctx.projectNumber || "project"}-punch-list-${today}.csv`, filtered.map((p) => ({
       number: p.number,
       title: p.title,
       status: t(`punch.status.${p.status}` as TranslationKey),
       priority: t(`punch.priority.${p.priority}` as TranslationKey),
+      trade: tradeOf(trades, p.trade) ? `${tradeOf(trades, p.trade)!.code} ${tradeOf(trades, p.trade)!.name}` : p.trade ?? "",
       location: p.location ?? "",
       company: p.assigneeCompanyName ?? "",
       assignee: p.assigneeName ?? "",
@@ -247,7 +275,8 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
               options={[
                 { key: "table", label: <span className="m-row" style={{ gap: 5 }}><Table2 size={14} />{t("punch.view.table")}</span> },
                 { key: "board", label: <span className="m-row" style={{ gap: 5 }}><Kanban size={14} />{t("punch.view.board")}</span> },
-                { key: "company", label: <span className="m-row" style={{ gap: 5 }}><Users size={14} />{t("punch.view.company")}</span> }
+                { key: "company", label: <span className="m-row" style={{ gap: 5 }}><Users size={14} />{t("punch.view.company")}</span> },
+                { key: "trade", label: <span className="m-row" style={{ gap: 5 }}><Wrench size={14} />{t("punch.view.trade")}</span> }
               ]}
             />
           </div>
@@ -262,6 +291,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
           {seesAll ? <Select value={company} onChange={setCompany} placeholder={t("punch.allCompanies")} options={companies} /> : null}
           <Select value={location} onChange={setLocation} placeholder={t("punch.allLocations")} options={locations} />
           <Select value={priority} onChange={setPriority} placeholder={t("punch.anyPriority")} options={PRIORITIES.map((p) => ({ value: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
+          <Select value={trade} onChange={setTrade} placeholder={t("punch.allTrades")} options={tradeOptions} />
           <Select value={ball} onChange={setBall} placeholder={t("punch.anyBall")} options={balls} />
           <Select
             value={sort}
@@ -287,7 +317,9 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       ) : view === "table" ? (
         <TableView ctx={ctx} items={filtered} data={data!} photoQueue={photoQueue} />
       ) : view === "board" ? (
-        <BoardView ctx={ctx} items={filtered} photoQueue={photoQueue} />
+        <BoardView ctx={ctx} items={filtered} trades={trades} photoQueue={photoQueue} />
+      ) : view === "trade" ? (
+        <TradeView ctx={ctx} items={filtered} trades={trades} onFilter={(key) => { setTrade(key); setView("table"); }} />
       ) : (
         <CompanyView ctx={ctx} items={filtered} onFilter={(cid) => { setCompany(cid); setView("table"); }} />
       )}
@@ -466,6 +498,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
                       <div style={{ minWidth: 0 }}>
                         <div className="m-strong">{p.title}</div>
                         <div className="m-small m-muted">
+                          {p.trade ? <><TradeChip trades={data.trades} value={p.trade} /> · </> : null}
                           {p.assigneeName || p.assigneeCompanyName}
                           {p.afterPhotos ? ` · ${t("punch.afterPhotoTick")}` : ""}
                           {p.reopenCount ? ` · ${fmt(t("punch.sentBackN"), { count: p.reopenCount })}` : ""}
@@ -532,7 +565,7 @@ function moveOf(from: PunchStatus, to: PunchStatus): { op: "start" | "markReady"
   return { why: "punch.move.notThere" };
 }
 
-function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; photoQueue: PhotoQueueState }) {
+function BoardView({ ctx, items, trades, photoQueue }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; photoQueue: PhotoQueueState }) {
   const { t, projectId, today, onNavigate } = ctx;
   const action = usePunchAction(projectId);
   const [over, setOver] = useState<PunchStatus | null>(null);
@@ -595,7 +628,7 @@ function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; ph
                     onClick={() => onNavigate(`/punch/${p.ItemId}`)}
                   >
                     <div className="m-row" style={{ justifyContent: "space-between" }}>
-                      <span className="m-mono m-muted">{p.number}</span>
+                      <span className="m-row" style={{ gap: 6 }}><span className="m-mono m-muted">{p.number}</span><TradeChip trades={trades} value={p.trade} /></span>
                       {busy.has(p.ItemId) ? <Loader2 size={14} className="spin" /> : <PriorityPill priority={p.priority} t={t} />}
                     </div>
                     <div className="m-row" style={{ alignItems: "flex-start" }}>
@@ -631,6 +664,99 @@ function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; ph
         />
       ) : null}
     </>
+  );
+}
+
+// ---------- by trade (Block A, Part 1) ----------
+function TradeView({ ctx, items, trades, onFilter }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; onFilter: (key: string) => void }) {
+  const { t } = ctx;
+  const rows = useMemo(() => {
+    const keys = [...new Set(items.map((p) => tradeKeyOf(trades, p)))];
+    return keys.map((key) => {
+      const mine = items.filter((p) => tradeKeyOf(trades, p) === key);
+      const tr = tradeOf(trades, key);
+      return {
+        key: key || NO_TRADE,
+        code: tr?.code ?? key,
+        name: tr ? tr.name : key || t("punch.noTrade"),
+        colour: tr?.colour ?? "#6b7280",
+        off: tr ? !tr.isActive : false,
+        open: mine.filter((p) => p.status === "open").length,
+        prog: mine.filter((p) => p.status === "inProgress").length,
+        ready: mine.filter((p) => p.status === "readyForReview").length,
+        closed: mine.filter((p) => p.status === "closed").length,
+        overdue: mine.filter((p) => p.overdue).length,
+        total: mine.length
+      };
+    }).sort((a, b) => b.open + b.prog + b.ready - (a.open + a.prog + a.ready) || a.name.localeCompare(b.name));
+  }, [items, trades, t]);
+  const max = Math.max(1, ...rows.map((r) => r.open + r.prog + r.ready));
+  const maxOver = Math.max(1, ...rows.map((r) => r.overdue));
+  const label = (r: (typeof rows)[number]) => (
+    <span className="m-row" style={{ gap: 7 }}>
+      <span className="m-dot" style={{ background: r.colour }} />
+      {r.code ? <b className="m-mono">{r.code}</b> : null}
+      <span>{r.name}</span>
+      {r.off ? <Badge tone="gray">{t("punch.tradeOff")}</Badge> : null}
+    </span>
+  );
+  return (
+    <div className="m-grid m-grid-main">
+      <div className="m-table-wrap">
+        <table className="m-table">
+          <thead>
+            <tr>
+              <th>{t("punch.trade")}</th>
+              <th className="m-num">{t("punch.status.open")}</th>
+              <th className="m-num">{t("punch.status.inProgress")}</th>
+              <th className="m-num">{t("punch.readyShort")}</th>
+              <th className="m-num">{t("punch.kpi.overdue")}</th>
+              <th className="m-num m-hide-mobile">{t("punch.status.closed")}</th>
+              <th className="m-num">{t("punch.total")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className="m-clickable" onClick={() => onFilter(r.key)}>
+                <td>{label(r)}</td>
+                <td className="m-num">{r.open}</td>
+                <td className="m-num">{r.prog}</td>
+                <td className="m-num">{r.ready}</td>
+                <td className="m-num">{r.overdue ? <span className="m-due-over">{r.overdue}</span> : 0}</td>
+                <td className="m-num m-hide-mobile">{r.closed}</td>
+                <td className="m-num m-strong">{r.total}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Panel title={t("punch.openByTrade")}>
+        <div className="m-punch-bars">
+          {rows.map((r) => (
+            <button key={r.key} type="button" onClick={() => onFilter(r.key)}>
+              <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+              <span className="m-punch-bar"><i style={{ width: `${((r.open + r.prog + r.ready) / max) * 100}%`, background: r.colour }} /></span>
+              <b>{r.open + r.prog + r.ready}</b>
+            </button>
+          ))}
+        </div>
+        {rows.some((r) => r.overdue) ? (
+          <>
+            <hr className="m-sep" />
+            <h4 className="m-small m-muted" style={{ margin: "0 0 8px" }}>{t("punch.overdueByTrade")}</h4>
+            <div className="m-punch-bars">
+              {rows.filter((r) => r.overdue).map((r) => (
+                <button key={r.key} type="button" onClick={() => onFilter(r.key)}>
+                  <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+                  <span className="m-punch-bar"><i style={{ width: `${(r.overdue / maxOver) * 100}%`, background: "hsl(var(--m-red-fg))" }} /></span>
+                  <b>{r.overdue}</b>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </Panel>
+    </div>
   );
 }
 
@@ -740,6 +866,9 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
   const [priority, setPriority] = useState<PunchPriority>("normal");
   const [due, setDue] = useState(data.defaultDueDate);
   const [description, setDescription] = useState("");
+  // The trade: the chosen company's trade until the person picks one themselves.
+  const [trade, setTrade] = useState(() => data.companies.find((c) => c.companyId === data.suggestions.lastCompanyId)?.tradeCode ?? "");
+  const [tradePicked, setTradePicked] = useState(false);
   const [startedAt] = useState(() => Date.now());
   const [secs, setSecs] = useState(0);
 
@@ -750,6 +879,11 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const company = data.companies.find((c) => c.companyId === companyId);
+  const pickCompany = (id: string) => {
+    setCompanyId(id);
+    setPersonId("");
+    if (!tradePicked) setTrade(data.companies.find((c) => c.companyId === id)?.tradeCode ?? "");
+  };
   const titleOk = title.trim().length >= 3;
   const valid = Boolean(file || pin) && titleOk && Boolean(company);
   const missing = !file && !pin ? t("punch.needPhoto") : !titleOk ? t("punch.needTitle") : !company ? t("punch.needCompany") : "";
@@ -770,6 +904,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
       priority,
       location: location.trim() || undefined,
       dueDate: due || undefined,
+      trade: trade || undefined,
       assigneeCompanyId: company.companyId,
       assigneeUserId: personId || undefined,
       pin: pin ? { sheetId: pin.sheetId, revisionIndex: pin.revisionIndex, x: pin.x, y: pin.y } : undefined
@@ -833,7 +968,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
           <Field label={t("punch.company")}>
             <Select
               value={companyId}
-              onChange={(v) => { setCompanyId(v); setPersonId(""); }}
+              onChange={pickCompany}
               placeholder={t("punch.chooseCompany")}
               options={data.companies.map((c) => ({ value: c.companyId, label: c.trade ? `${c.companyName} · ${c.trade}` : c.companyName }))}
             />
@@ -851,7 +986,10 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
             <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="punch-locations" maxLength={120} />
             <datalist id="punch-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
           </Field>
-          <Field label={t("punch.due")} hint={t("punch.dueHint")}>
+          <Field label={t("punch.trade")} hint={t("punch.tradeHint")}>
+            <TradeSelect trades={data.trades} value={trade} placeholder={t("punch.noTrade")} onChange={(v) => { setTrade(v); setTradePicked(true); }} />
+          </Field>
+          <Field label={t("punch.due")} hint={fmt(t("punch.dueHint"), { n: data.defaultDueDays })}>
             <input className="m-input" type="date" value={due} min={today} onChange={(e) => setDue(e.target.value)} />
           </Field>
           <Field label={t("punch.priority")} wide>
@@ -1078,7 +1216,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         [t("punch.company"), p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : "—"],
         [t("punch.person"), p.assigneeName || <span className="m-muted">{t("punch.anyoneThere")}</span>],
         [t("rfi.ballInCourt"), isActive(p.status) && p.ballInCourtName ? <>{p.ballInCourtName} <span className="m-muted m-small">· {t(p.ballInCourtRole === "verifier" ? "punch.ball.verifier" : "punch.ball.assignee")}</span></> : <span className="m-muted">—</span>],
-        [t("punch.trade"), p.trade || <span className="m-muted">—</span>],
+        [t("punch.trade"), p.trade ? <TradeChip key="tr" trades={list?.trades ?? []} value={p.trade} withName /> : <span className="m-muted">—</span>],
         [t("punch.created"), `${fmtDate(p.createdAt)} · ${p.createdByName ?? ""}`],
         [t("punch.due"), <DueLabel key="d" due={p.dueDate} done={!isActive(p.status)} today={today} t={t} />],
         [t("punch.sheet"), p.sheetId ? <button key="s" type="button" className="m-link" onClick={() => onNavigate(sheetLink(p))}><MapPin size={13} /> {p.sheetNumber || t("punch.openSheet")}</button> : <span className="m-muted">{t("punch.noPin")}</span>]
@@ -1151,6 +1289,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           today={today}
           busy={busy}
           locations={list?.suggestions.locations ?? []}
+          trades={list?.trades ?? []}
           onClose={() => setEditing(false)}
           onSave={(changes) => void run({ action: "edit", itemId: p.ItemId, version: p.version, changes }, fmt(t("punch.savedChanges"), { number: p.number })).then((ok) => ok && setEditing(false))}
         />
@@ -1169,21 +1308,33 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   );
 }
 
-function EditDialog({ t, item, today, busy, locations, onClose, onSave }: {
-  t: T; item: PunchRow; today: string; busy: boolean; locations: string[]; onClose: () => void;
-  onSave: (changes: { title?: string; description?: string; priority?: PunchPriority; location?: string; dueDate?: string }) => void;
+/** The trade picker: the project's switched-on trades, plus the item's current one when it is off or unknown. */
+function TradeSelect({ trades, value, placeholder, onChange }: { trades: readonly TradeCategory[]; value: string; placeholder: string; onChange: (v: string) => void }) {
+  const current = tradeOf(trades, value);
+  const options = activeTrades([...trades]).map((tr) => ({ value: tr.code, label: `${tr.code} · ${tr.name}` }));
+  if (current && !current.isActive) options.push({ value: current.code, label: `${current.code} · ${current.name}` });
+  else if (value && !current) options.push({ value, label: value });
+  return <Select value={current?.code ?? value} onChange={onChange} placeholder={placeholder} options={options} />;
+}
+
+function EditDialog({ t, item, today, busy, locations, trades, onClose, onSave }: {
+  t: T; item: PunchRow; today: string; busy: boolean; locations: string[]; trades: TradeCategory[]; onClose: () => void;
+  onSave: (changes: { title?: string; description?: string; priority?: PunchPriority; location?: string; dueDate?: string; trade?: string }) => void;
 }) {
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description ?? "");
   const [priority, setPriority] = useState<PunchPriority>(item.priority);
   const [location, setLocation] = useState(item.location ?? "");
   const [due, setDue] = useState(item.dueDate ?? "");
+  const tradeNow = tradeOf(trades, item.trade)?.code ?? item.trade ?? "";
+  const [trade, setTrade] = useState(tradeNow);
   const changes = {
     ...(title.trim() !== item.title ? { title: title.trim() } : {}),
     ...(description.trim() !== (item.description ?? "") ? { description: description.trim() } : {}),
     ...(priority !== item.priority ? { priority } : {}),
     ...(location.trim() !== (item.location ?? "") ? { location: location.trim() } : {}),
-    ...(due && due !== item.dueDate ? { dueDate: due } : {})
+    ...(due && due !== item.dueDate ? { dueDate: due } : {}),
+    ...(trade !== tradeNow ? { trade } : {})
   };
   const changed = Object.keys(changes).length > 0;
   return (
@@ -1200,6 +1351,7 @@ function EditDialog({ t, item, today, busy, locations, onClose, onSave }: {
           <datalist id="punch-edit-locations">{locations.map((x) => <option key={x} value={x} />)}</datalist>
         </Field>
         <Field label={t("punch.due")}><input className="m-input" type="date" value={due} min={today} onChange={(e) => setDue(e.target.value)} /></Field>
+        <Field label={t("punch.trade")}><TradeSelect trades={trades} value={trade} placeholder={t("punch.noTrade")} onChange={setTrade} /></Field>
         <Field label={t("punch.priority")} wide>
           <Segmented<PunchPriority> value={priority} onChange={setPriority} options={(["low", "normal", "high"] as PunchPriority[]).map((p) => ({ key: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
         </Field>

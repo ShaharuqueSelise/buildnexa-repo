@@ -26,6 +26,7 @@ import { PunchPage } from "../../features/punch/PunchPage";
 import { DailyLogsPage } from "../../features/dailyLogs/DailyLogsPage";
 import { InboxPage } from "../../features/inbox/InboxPage";
 import { FieldPage } from "../../features/field/FieldPage";
+import { ProjectSettingsPage } from "../../features/settings/ProjectSettingsPage";
 import { setCurrentProject } from "../../features/projects/projectsApi";
 import { navItemFor } from "../layout/navItems";
 
@@ -50,6 +51,7 @@ const protectedRoutes: Record<string, ComponentType<PageProps>> = {
   "/profile": ProfilePage,
   "/projects": ProjectsPage,
   "/directory": DirectoryPage,
+  "/settings": ProjectSettingsPage,
   "/company": CompanyAdminPage,
   "/platform": PlatformAdminPage,
   "/spike": SpikePage,

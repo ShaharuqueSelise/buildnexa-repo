@@ -48,7 +48,7 @@ export const navItems: readonly NavItem[] = [
   { href: "/directory", labelKey: "nav.directory", icon: Users, module: "directory", group: "projectAdmin" },
   { href: "/reports", labelKey: "nav.reports", icon: LineChart, module: "reports", group: "projectAdmin", phase: 5 },
   { href: "/audit", labelKey: "nav.audit", icon: ScrollText, module: "audit", group: "projectAdmin", phase: 2 },
-  { href: "/settings", labelKey: "nav.settings", icon: Settings, module: "settings", group: "projectAdmin", phase: 5 },
+  { href: "/settings", labelKey: "nav.settings", icon: Settings, module: "settings", group: "projectAdmin" },
   { href: "/projects", labelKey: "nav.projects", icon: LayoutGrid, module: "portfolio", group: "workspace" },
   { href: "/inbox", labelKey: "nav.inbox", icon: Inbox, module: "inbox", group: "workspace" },
   { href: "/field", labelKey: "nav.field", icon: Smartphone, module: "field", group: "workspace" },

@@ -37,11 +37,14 @@ const PROJECT = [...TENANT, f("projectId", "ID")];
 const dtos = {
   Address: [...str("street", "postalCode", "city", "region", "country")],
   Discipline: [...str("code", "name", "sheetPrefix")],
+  // A trade category for punch items (functions/_shared/trades.js): EL Electrical, #f59e0b, active.
+  TradeCategory: [...str("code", "name", "colour"), ...bool("isActive")],
   ProjectSettings: [
     ...int("rfiDefaultDueWorkingDays", "submittalReviewWorkingDays", "punchDefaultDueDays"),
     ...id("rfiManagerUserId"),
     f("drawingDistributionUserIds", "ID", true),
     f("disciplines", "Discipline", true),
+    f("trades", "TradeCategory", true), // empty = the default list (trades.js DEFAULT_TRADES)
     ...str("changeOrderApprover") // owner-viewer | project-manager
   ],
   Holiday: [...date("date"), ...str("name", "source")], // source: preset | custom
@@ -595,12 +598,18 @@ const write = (name, schemaType, fields) =>
     join(schemasDir, `${name}.json`),
     JSON.stringify({ schemaName: name, collectionName: `${name}s`, schemaType, fields }, null, 2) + "\n"
   );
-// The CLI pushes schema files alphabetically, and an Entity can only use a Dto that already
-// exists on the server (Project < ProjectSettings). On a fresh environment run
-// `node tools/data-model.mjs --dtos-only` + `blocks data schema push` first, then the full run.
+// The CLI pushes schema files alphabetically, and a schema can only use a Dto that already
+// exists on the server (Project < ProjectSettings; ProjectSettings < TradeCategory). On a fresh
+// environment run `node tools/data-model.mjs --dtos-only` + `blocks data schema push` first, then
+// the full run. A NEW Dto that sorts after the schema using it goes first on its own:
+// `node tools/data-model.mjs --only TradeCategory` + push, then the full run + push.
 const dtosOnly = process.argv.includes("--dtos-only");
-for (const [name, fields] of Object.entries(dtos)) write(name, 2, fields);
-if (!dtosOnly) for (const [name, fields] of Object.entries(entities)) write(name, 1, fields);
+const onlyAt = process.argv.indexOf("--only");
+const only = onlyAt >= 0 ? new Set((process.argv[onlyAt + 1] ?? "").split(",").filter(Boolean)) : undefined;
+if (only) for (const name of only) if (!dtos[name] && !entities[name]) throw new Error(`--only: unknown schema ${name}`);
+const wanted = (name) => !only || only.has(name);
+for (const [name, fields] of Object.entries(dtos)) if (wanted(name)) write(name, 2, fields);
+if (!dtosOnly) for (const [name, fields] of Object.entries(entities)) if (wanted(name)) write(name, 1, fields);
 writeFileSync(join(root, "rules.json"), JSON.stringify({ security, policies }, null, 2) + "\n");
 
 console.log(`schemas: ${Object.keys(dtos).length} Dto + ${Object.keys(entities).length} Entity; security ${security.length}; policies ${policies.length}`);

@@ -22,8 +22,10 @@ import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/funct
 import { projectCan } from "../../lib/permissions";
 import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
-import { useWorkspace } from "../projects/projectsApi";
-import type { ProjectRow, TeamRow } from "../projects/projectsApi";
+import { tradesOfProject, useWorkspace } from "../projects/projectsApi";
+import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
+import { tradeCodeOf } from "../../lib/trades";
+import type { TradeCategory } from "../../lib/trades";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
 export type PunchPriority = "low" | "normal" | "high";
@@ -80,7 +82,8 @@ export type PunchRow = {
   afterThumbUrl?: string;
 };
 
-export type PunchCompany = { companyId: string; companyName: string; trade: string; people: { userId: string; displayName: string }[] };
+/** `trade` is the company's trade text; `tradeCode` the project trade it maps to ("" when none). */
+export type PunchCompany = { companyId: string; companyName: string; trade: string; tradeCode: string; people: { userId: string; displayName: string }[] };
 
 export type PunchList = {
   role: string;
@@ -89,8 +92,12 @@ export type PunchList = {
   linksExpireAt: string;
   can: { create: boolean; bulk: boolean; void: boolean; seesAllCompanies: boolean };
   defaultDueDate: string;
+  /** Working days the form suggests (Project settings > Workflow defaults). */
+  defaultDueDays: number;
   /** Companies an item can go to (only for the superintendent and the PM). */
   companies: PunchCompany[];
+  /** The project's trade categories (Project settings; the defaults when the project has none). */
+  trades: TradeCategory[];
   suggestions: { titles: string[]; locations: string[]; lastCompanyId: string };
   items: PunchRow[];
 };
@@ -136,6 +143,8 @@ export type PunchInput = {
   priority: PunchPriority;
   location?: string;
   dueDate?: string;
+  /** A trade code from the project's list (PunchList.trades); empty = the company's trade, if it maps. */
+  trade?: string;
   assigneeCompanyId: string;
   assigneeUserId?: string;
   /** "New punch item here" in the sheet viewer: the spot on the current revision. */
@@ -189,13 +198,21 @@ function todayIn(timeZone?: string): string {
   }
 }
 
-/** The subcontractor companies an item can go to: the field users on the team, by company (the Function's companiesOf). */
-function companiesOf(team: TeamRow[]): PunchCompany[] {
+/**
+ * The subcontractor companies an item can go to: the field users on the team, by company (the Function's
+ * companiesOf). A company's trade code: the first of its trade tags (Companies screen) or of its people's
+ * trade texts that matches a project trade.
+ */
+function companiesOf(team: TeamRow[], companies: CompanyRow[], trades: TradeCategory[]): PunchCompany[] {
   const out = new Map<string, PunchCompany>();
   for (const m of team) {
     if (m.role !== "field-user" || !m.companyId) continue;
-    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", people: [] });
+    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", tradeCode: "", people: [] });
     out.get(m.companyId)!.people.push({ userId: m.userId, displayName: m.displayName ?? "" });
+  }
+  for (const company of out.values()) {
+    const texts = [...(companies.find((c) => c.ItemId === company.companyId)?.tradeCodes ?? []), ...team.filter((m) => m.companyId === company.companyId).map((m) => m.trade)];
+    company.tradeCode = texts.map((t) => tradeCodeOf(trades, t)).find(Boolean) ?? "";
   }
   return [...out.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
 }
@@ -211,7 +228,7 @@ function suggestionsOf(items: PunchRow[], myUserId: string): PunchList["suggesti
   };
 }
 
-type StaffContext = { role: string; project: ProjectRow; team: TeamRow[]; myUserId: string };
+type StaffContext = { role: string; project: ProjectRow; team: TeamRow[]; companies: CompanyRow[]; myUserId: string };
 
 /**
  * The list as the screens read it: the gateway rows, plus per item what the Function's answer
@@ -243,6 +260,8 @@ function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined
     };
   }).sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0));
   const n = Number(c.project.settings?.punchDefaultDueDays);
+  const dueDays = Number.isInteger(n) && n > 0 && n <= 60 ? n : 7;
+  const trades = fn?.trades ?? tradesOfProject(c.project);
   return {
     role: c.role,
     archived,
@@ -254,8 +273,10 @@ function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined
       void: !archived && projectCan(c.role, "punch_item.void"),
       seesAllCompanies: projectCan(c.role, "punch_item.view")
     },
-    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, Number.isInteger(n) && n > 0 && n <= 60 ? n : 7),
-    companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active")),
+    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, dueDays),
+    defaultDueDays: fn?.defaultDueDays ?? dueDays,
+    companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active"), c.companies, trades),
+    trades,
     suggestions: suggestionsOf(items, c.myUserId),
     items
   };
@@ -291,8 +312,8 @@ export function usePunchList(projectId?: string) {
   }, [expires, projectId, queryClient]);
   const data = useMemo(() => {
     if (!direct || !rows.data || !project || !myRole) return fn.data;
-    return mergeList(rows.data, { role: myRole, project, team: ws.data?.team ?? [], myUserId }, fn.data);
-  }, [direct, rows.data, fn.data, project, myRole, ws.data?.team, myUserId]);
+    return mergeList(rows.data, { role: myRole, project, team: ws.data?.team ?? [], companies: ws.data?.companies ?? [], myUserId }, fn.data);
+  }, [direct, rows.data, fn.data, project, myRole, ws.data?.team, ws.data?.companies, myUserId]);
   // Staff: the gateway answer is enough to show the list; an error counts only when neither layer answered.
   const error = data ? null : direct ? rows.error ?? fn.error : fn.error;
   return {
