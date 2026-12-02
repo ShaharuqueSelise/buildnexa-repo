@@ -1,7 +1,7 @@
 // The app shell, as in the demo app (mock/src/mock/MockApp.tsx): grouped sidebar filtered by the
 // person's role on the current project, top bar with the project switcher, search (R2), the bell
 // and the user menu. Hiding a menu item is never the only control: pages and Functions check too.
-import { ClipboardList, Eye, Menu, PanelLeft } from "lucide-react";
+import { ClipboardList, Eye, Menu, PanelLeft, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { LanguageSwitcher } from "./LanguageSwitcher";
@@ -160,10 +160,27 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
         </header>
         <div className="m-content" ref={contentRef}>
           <div className="m-content-inner">
-            {platformOnly && activePath === "/" ? null : allowed ? children : <NoAccess home={startPath} onNavigate={onNavigate} />}
+            {platformOnly && activePath === "/" ? null
+              : allowed ? children
+              // The company read failed (a Blocks hiccup), so the role is unknown: say that, with a
+              // retry, instead of "no access", which would blame the person's role.
+              : query.isError ? <LoadFailed onRetry={() => void query.refetch()} />
+              : <NoAccess home={startPath} onNavigate={onNavigate} />}
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
+  const { t } = useT();
+  return (
+    <div className="m-panel m-empty">
+      <RefreshCw size={28} />
+      <strong>{t("shell.loadFailed")}</strong>
+      <p>{t("shell.loadFailedText")}</p>
+      <button className="m-link" onClick={onRetry}>{t("shell.retry")}</button>
     </div>
   );
 }

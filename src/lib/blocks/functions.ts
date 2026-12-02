@@ -1,3 +1,4 @@
+import { BlocksApiError } from "@seliseblocks/client";
 import { blocksClient } from "./client";
 
 // Deployed Blocks Functions this app calls (Development environment).
@@ -22,13 +23,86 @@ export class FunctionRefused extends Error {
   }
 }
 
-// How long the app waits for a queued run. The run itself is capped at 30 s by Blocks, but on a busy
+// How long the app waits for a queued run. The run itself is capped at 45 s by Blocks, but on a busy
 // day a run can sit in the Blocks queue for over a minute first (seen 2026-11-24: 55-70 s), and the
 // SDK's default of 60 s then shows "still QUEUED" although the run finishes a moment later.
 const QUEUE_WAIT_MS = 150_000;
+const POLL_MS = 1000;
+// Blocks sometimes answers a result poll with 404 "No run with that id and poll token", or a 503,
+// for a run that exists and finishes fine (seen three times on 2026-12-01, on different API nodes).
+// The SDK's own `call` gives up on the first such answer, so the screen showed an error for a save
+// that had gone through. This loop keeps polling through those answers for a while before it gives up.
+const NOT_FOUND_GRACE_MS = 20_000;
+// A poll answer that is worth trying again: the run not found yet, a gateway or server hiccup, or
+// no answer at all (a network blip; fetch throws a TypeError then).
+const isTransientPollError = (error: unknown) =>
+  error instanceof TypeError || (error instanceof BlocksApiError && (error.status === 404 || error.status === 408 || error.status === 429 || error.status >= 500));
+const FINISHED = new Set(["SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED", "RESOURCE_EXCEEDED", "OUTPUT_FAILED"]);
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The handler's answer, whether the run answered at once or was queued and polled. */
+async function runFunction(id: string, body: Record<string, unknown>): Promise<unknown> {
+  const fns = blocksClient.logic.functions;
+  const outcome = await fns.invoke(id, { method: "POST", body });
+  if (outcome.kind === "answered") return unwrap(outcome.body);
+  if (!outcome.pollToken) throw new FunctionRefused("FAILED", "Blocks accepted the request but gave no way to read its result. Please try again.");
+  const deadline = Date.now() + QUEUE_WAIT_MS;
+  let notFoundSince: number | undefined;
+  for (;;) {
+    let run;
+    try {
+      run = await fns.getResult(outcome.runId, outcome.pollToken);
+      notFoundSince = undefined;
+    } catch (error) {
+      if (isTransientPollError(error)) {
+        notFoundSince ??= Date.now();
+        if (Date.now() - notFoundSince < NOT_FOUND_GRACE_MS && Date.now() + POLL_MS < deadline) {
+          await sleep(POLL_MS);
+          continue;
+        }
+        throw new FunctionRefused("RESULT_LOST", "Blocks lost track of this request's result. The change may have gone through: reload the page before trying again.");
+      }
+      throw error;
+    }
+    if (FINISHED.has(run.status)) {
+      if (run.status !== "SUCCEEDED" && run.status !== "OUTPUT_FAILED") {
+        throw new FunctionRefused(run.errorCode || "FAILED", run.errorMessage || `The server run ${run.status.toLowerCase().replace("_", " ")}. Please try again.`);
+      }
+      return unwrap(parseResult(run.result));
+    }
+    if (Date.now() + POLL_MS > deadline) {
+      throw new FunctionRefused("STILL_RUNNING", "Blocks is still working on this. Reload the page in a moment; the change may have gone through.");
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+function parseResult(result: unknown): unknown {
+  if (result === null || result === undefined || result === "") return undefined;
+  if (typeof result !== "string") return result;
+  try {
+    return JSON.parse(result);
+  } catch {
+    return result;
+  }
+}
+
+// A handler may answer in the HTTP shape { statusCode, headers, body }: the body is the value.
+function unwrap(value: unknown): unknown {
+  if (value && typeof value === "object" && !Array.isArray(value) && typeof (value as { statusCode?: unknown }).statusCode === "number") {
+    const keys = Object.keys(value);
+    if (keys.every((k) => k === "statusCode" || k === "headers" || k === "body")) {
+      const v = value as { statusCode: number; body?: unknown };
+      if (v.statusCode >= 400) throw new BlocksApiError(v.statusCode, "", v.body);
+      return v.body;
+    }
+  }
+  return value;
+}
 
 export async function callFunction<T>(id: string, body: Record<string, unknown>): Promise<T> {
-  const result = await blocksClient.logic.functions.call<{ ok: boolean; code?: string; error?: string } & T>(id, { method: "POST", body, timeoutMs: QUEUE_WAIT_MS });
+  const result = (await runFunction(id, body)) as ({ ok: boolean; code?: string; error?: string } & T) | undefined;
   if (!result || result.ok !== true) {
     throw new FunctionRefused(result?.code ?? "FAILED", result?.error ?? "Something went wrong. Please try again.");
   }
