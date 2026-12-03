@@ -414,6 +414,22 @@ await test("comments: the team and the sub's own company, not the owner; empty r
   ok(await act("design", first, "comment", { body: "Thanks" }), "designer");
 });
 
+await test("@mentions in a comment: only people who can open the submittal; the mentioned get bell + email, the ball holder a bell", async () => {
+  refused(await act("sub", first, "comment", { body: "@OTHER", mentionUserIds: ["other"] }), "CANT_MENTION", "another company's person");
+  refused(await act("sub", first, "comment", { body: "x", mentionUserIds: Array.from({ length: 11 }, (_, i) => `u${i}`) }), "TOO_MANY_MENTIONS", "eleven");
+  sent.length = 0;
+  const r = await act("sub", first, "comment", { body: "Ready @PM @DESIGN", mentionUserIds: ["pm", "design"] });
+  ok(r, "comment with mentions");
+  const last = r.comments[r.comments.length - 1];
+  expect(JSON.stringify(last.mentions.map((m) => m.userId)) === JSON.stringify(["pm", "design"]), JSON.stringify(last.mentions));
+  expect(r.people.some((p) => p.userId === "pm") && !r.people.some((p) => p.userId === "other"), JSON.stringify(r.people));
+  const bell = bellsTo("pm").find((x) => x.payload.kind === "submittal.mention");
+  expect(bell && bell.payload.title === `SUB mentioned you on ${r.submittal.number}` && bell.payload.body.includes("“Ready @PM @DESIGN”"), JSON.stringify(bellsTo("pm")));
+  expect(mailsTo("pm").length === 1 && mailsTo("design").length === 1 && mailsTo("sub").length === 0 && bellsTo("sub").length === 0, "emails: pm + design, not the author");
+  const holder = r.submittal.ballInCourtUserId;
+  if (holder && !["pm", "design", "sub"].includes(holder)) expect(bellsTo(holder).some((x) => x.payload.kind === "submittal.comment") && mailsTo(holder).length === 0, `ball holder ${holder}: bell only`);
+});
+
 await test("edit: dates move submit-by (and the first due date); the company only before submission; a new reviewer gets the ball and is told", async () => {
   refused(await act("supt", draft, "edit", { changes: { title: "New title" } }), "NOT_ALLOWED", "the superintendent");
   const r = await act("pm", draft, "edit", { changes: { requiredOnSiteDate: "2027-03-22" } });

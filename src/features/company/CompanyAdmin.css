@@ -46,3 +46,8 @@
 .m-coadmin-plan-on { border-color: hsl(var(--primary)); box-shadow: 0 0 0 2px hsl(var(--primary) / .2); }
 .m-coadmin-price { font-size: 26px; font-weight: 600; }
 .m-coadmin-tplbar { background: linear-gradient(90deg, hsl(var(--primary)), #f59e0b); height: 6px; }
+
+/* Branding tab (Block B part 3) */
+.m-coadmin-warn { color: hsl(var(--destructive)); }
+.m-coadmin-pdf-head .m-coadmin-logoimg { max-height: 28px; }
+.m-coadmin-pdf-head .m-row { align-items: center; gap: 10px; }

@@ -34,6 +34,16 @@
       "isArray": true
     },
     {
+      "name": "trades",
+      "type": "TradeCategory",
+      "isArray": true
+    },
+    {
+      "name": "punchChecklists",
+      "type": "ChecklistTemplate",
+      "isArray": true
+    },
+    {
       "name": "changeOrderApprover",
       "type": "String",
       "isArray": false

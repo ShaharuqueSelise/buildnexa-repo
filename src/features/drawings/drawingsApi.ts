@@ -133,6 +133,10 @@ export type SheetPin = {
   ballInCourtName: string;
   /** Punch pins: the company that fixes it. */
   companyName?: string;
+  /** Punch pins: the trade's code, name and colour from the project's list ("" when the item has none). */
+  trade?: string;
+  tradeName?: string;
+  tradeColour?: string;
   /** Photo pins (a daily log photo): the log, when and by whom it was taken, image links. */
   logId?: string;
   logDate?: string;

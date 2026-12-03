@@ -1,17 +1,32 @@
-// Punch list: every read and write goes through the punch Function (functions/punch), because only
-// the Function can check the person's project role (a subcontractor sees their company's items and
-// the ones they created). Every change on one item answers with the item's full detail, which goes
-// straight into the cache, so the screen updates without a second call.
+// Punch list. The list is read two ways:
+// - The company's own staff (PMs, superintendents, document controllers, whose project roles see
+//   every item) get the rows straight from the Data Gateway with their own token, in well under a
+//   second, and the punch Function's list fills in what only it knows (photo counts, thumbnails,
+//   the live pin on a drawing, the project's default due date) when it answers. Per item, the newer
+//   version wins, so a change that just came back from the Function is never overwritten by an
+//   older gateway row.
+// - Subcontractors read through the punch Function only (their company's items and the ones they
+//   created).
+// Every write goes through the Function. Every change on one item answers with the item's full
+// detail, which goes straight into the cache, so the screen updates without a second call.
 //
 // Quick create (≤ 15 s on site): Save closes the form at once. The item is sent in the background
 // (a Function call can sit in the Blocks queue for a minute), shown in the list as "Sending…", and
 // its photo goes into the app's photo queue (features/photos) once the item has its number. A
 // failed send stays in the list with Retry; the same request id means a retry never makes two.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
+import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
+import { projectCan } from "../../lib/permissions";
+import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
+import { tradesOfProject, useWorkspace } from "../projects/projectsApi";
+import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
+import { tradeCodeOf } from "../../lib/trades";
+import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
+import type { TradeCategory } from "../../lib/trades";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
 export type PunchPriority = "low" | "normal" | "high";
@@ -35,6 +50,8 @@ export type PunchRow = {
   trade?: string;
   location?: string;
   dueDate?: string;
+  /** The handover checklist (Block A, Part 2); unset or empty = none. */
+  checklist?: ChecklistEntry[] | null;
   assigneeCompanyId: string;
   assigneeCompanyName?: string;
   assigneeUserId?: string;
@@ -68,7 +85,8 @@ export type PunchRow = {
   afterThumbUrl?: string;
 };
 
-export type PunchCompany = { companyId: string; companyName: string; trade: string; people: { userId: string; displayName: string }[] };
+/** `trade` is the company's trade text; `tradeCode` the project trade it maps to ("" when none). */
+export type PunchCompany = { companyId: string; companyName: string; trade: string; tradeCode: string; people: { userId: string; displayName: string }[] };
 
 export type PunchList = {
   role: string;
@@ -77,8 +95,14 @@ export type PunchList = {
   linksExpireAt: string;
   can: { create: boolean; bulk: boolean; void: boolean; seesAllCompanies: boolean };
   defaultDueDate: string;
+  /** Working days the form suggests (Project settings > Workflow defaults). */
+  defaultDueDays: number;
   /** Companies an item can go to (only for the superintendent and the PM). */
   companies: PunchCompany[];
+  /** The project's trade categories (Project settings; the defaults when the project has none). */
+  trades: TradeCategory[];
+  /** Checklist templates from Project settings (the GC applies one to an item). */
+  checklistTemplates: ChecklistTemplate[];
   suggestions: { titles: string[]; locations: string[]; lastCompanyId: string };
   items: PunchRow[];
 };
@@ -86,6 +110,11 @@ export type PunchList = {
 export type PunchCan = {
   edit: boolean;
   reassign: boolean;
+  /** The GC writes the list; the GC and the assigned company tick it. */
+  setChecklist: boolean;
+  tickChecklist: boolean;
+  /** Lines still open; mark ready and close wait for 0. */
+  checklistOpen: number;
   start: boolean;
   markReady: boolean;
   close: boolean;
@@ -99,7 +128,9 @@ export type PunchCan = {
 };
 
 export type PunchPhoto = { ItemId: string; role: "before" | "after"; caption: string; takenAt?: string; uploadedAt: string; uploadedByName: string; thumbUrl?: string; previewUrl?: string };
-export type PunchComment = { ItemId: string; body: string; authorUserId: string; authorName: string; postedAt: string };
+/** Someone a comment may mention: a person on the team who can open the item. */
+export type PunchPerson = { userId: string; displayName: string; role: string; companyName: string };
+export type PunchComment = { ItemId: string; body: string; authorUserId: string; authorName: string; postedAt: string; mentions: { userId: string; displayName: string }[] };
 export type PunchHistory = { ItemId: string; action: string; actorName?: string; at: string; summary?: string; reason?: string; fromStatus?: string; toStatus?: string };
 
 /** Where the item is pinned: the sheet's current thumbnail and the spot on it (0..1). */
@@ -114,6 +145,8 @@ export type PunchDetail = {
   pin?: PunchPin | null;
   photos: PunchPhoto[];
   comments: PunchComment[];
+  /** The people who can be mentioned in a comment on this item. */
+  people: PunchPerson[];
   history: PunchHistory[];
 };
 
@@ -124,6 +157,8 @@ export type PunchInput = {
   priority: PunchPriority;
   location?: string;
   dueDate?: string;
+  /** A trade code from the project's list (PunchList.trades); empty = the company's trade, if it maps. */
+  trade?: string;
   assigneeCompanyId: string;
   assigneeUserId?: string;
   /** "New punch item here" in the sheet viewer: the spot on the current revision. */
@@ -142,22 +177,166 @@ export function punchOnMe(items: PunchRow[] | undefined, userId: string) {
   return mine.sort((a, b) => Number(b.overdue) - Number(a.overdue) || String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999")));
 }
 
+// ---------- the staff path: rows from the gateway, merged with the Function's answer ----------
+// Under the list key, so every invalidation of the list refreshes both layers.
+const rowsKey = (projectId?: string) => [...listKey(projectId), "rows"];
+
+// The stored fields (functions/punch ITEM_FIELDS without the tag, request id and notice flags).
+const ROW_FIELDS =
+  "ItemId projectId number seq version title description status priority trade location dueDate " +
+  "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
+  "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt " +
+  "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason checklist { id text done doneByUserId doneByName doneAt }";
+const ROWS_QUERY = `query punchRows($input: DynamicQueryInput) { getPunchItems(input: $input) { items { ${ROW_FIELDS} } } }`;
+
+/** A stored item as the gateway returns it: without what the Function works out. */
+type StoredRow = Omit<PunchRow, "overdue" | "beforePhotos" | "afterPhotos" | "photoMissing" | "reopenCount"> & { reopenCount?: number };
+type RowsResponse = { data?: { getPunchItems?: { items?: StoredRow[] } }; errors?: { message?: string }[] };
+
+async function loadRows(projectId: string): Promise<StoredRow[]> {
+  const res = (await blocksClient.data.graphql({
+    operationName: "punchRows",
+    query: ROWS_QUERY,
+    variables: { input: { pageNo: 1, pageSize: 1000, filter: JSON.stringify({ projectId }) } }
+  })) as RowsResponse;
+  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+  return (res.data?.getPunchItems?.items ?? []).filter((r) => r.projectId === projectId);
+}
+
+/** Today in the project's timezone, as the Function counts it. */
+function todayIn(timeZone?: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  } catch {
+    return todayIso();
+  }
+}
+
+/**
+ * The subcontractor companies an item can go to: the field users on the team, by company (the Function's
+ * companiesOf). A company's trade code: the first of its trade tags (Companies screen) or of its people's
+ * trade texts that matches a project trade.
+ */
+function companiesOf(team: TeamRow[], companies: CompanyRow[], trades: TradeCategory[]): PunchCompany[] {
+  const out = new Map<string, PunchCompany>();
+  for (const m of team) {
+    if (m.role !== "field-user" || !m.companyId) continue;
+    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", tradeCode: "", people: [] });
+    out.get(m.companyId)!.people.push({ userId: m.userId, displayName: m.displayName ?? "" });
+  }
+  for (const company of out.values()) {
+    const texts = [...(companies.find((c) => c.ItemId === company.companyId)?.tradeCodes ?? []), ...team.filter((m) => m.companyId === company.companyId).map((m) => m.trade)];
+    company.tradeCode = texts.map((t) => tradeCodeOf(trades, t)).find(Boolean) ?? "";
+  }
+  return [...out.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
+}
+
+/** What the quick-create form suggests, from the newest items (the Function's suggestionsOf). */
+function suggestionsOf(items: PunchRow[], myUserId: string): PunchList["suggestions"] {
+  const newest = [...items].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const uniq = (list: (string | undefined)[]) => [...new Set(list.map((x) => String(x ?? "").trim()).filter(Boolean))];
+  return {
+    titles: uniq([...newest.filter((i) => i.createdByUserId === myUserId).map((i) => i.title), ...newest.map((i) => i.title)]).slice(0, 8),
+    locations: uniq(newest.map((i) => i.location)).slice(0, 12),
+    lastCompanyId: newest.find((i) => i.createdByUserId === myUserId)?.assigneeCompanyId ?? ""
+  };
+}
+
+type StaffContext = { role: string; project: ProjectRow; team: TeamRow[]; companies: CompanyRow[]; myUserId: string };
+
+/**
+ * The list as the screens read it: the gateway rows, plus per item what the Function's answer
+ * knows (photos, thumbnails, pin). Where both have the item, the newer version's fields win.
+ */
+function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined): PunchList {
+  const archived = c.project.status === "archived";
+  const today = fn?.today ?? todayIn(c.project.timezone);
+  const fnById = new Map((fn?.items ?? []).map((i) => [i.ItemId, i]));
+  const ids = [...new Set([...rows.map((r) => r.ItemId), ...fnById.keys()])];
+  const byId = new Map(rows.map((r) => [r.ItemId, r]));
+  const items: PunchRow[] = ids.map((id) => {
+    const g = byId.get(id);
+    const f = fnById.get(id);
+    const base = g && f ? (Number(g.version ?? 0) >= Number(f.version ?? 0) ? g : f) : (g ?? f)!;
+    return {
+      ...base,
+      reopenCount: Number(base.reopenCount ?? 0),
+      overdue: PUNCH_ACTIVE.includes(base.status) && Boolean(base.dueDate) && String(base.dueDate) < today,
+      // Only the Function sees photos and the live pin; until it answers, the row shows none.
+      beforePhotos: f?.beforePhotos ?? 0,
+      afterPhotos: f?.afterPhotos ?? 0,
+      photoMissing: f?.photoMissing ?? false,
+      beforeThumbUrl: f?.beforeThumbUrl,
+      afterThumbUrl: f?.afterThumbUrl,
+      sheetId: f ? f.sheetId : g?.sheetId ?? "",
+      pinId: f ? f.pinId : g?.pinId ?? "",
+      sheetNumber: f?.sheetNumber ?? ""
+    };
+  }).sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0));
+  const n = Number(c.project.settings?.punchDefaultDueDays);
+  const dueDays = Number.isInteger(n) && n > 0 && n <= 60 ? n : 7;
+  const trades = fn?.trades ?? tradesOfProject(c.project);
+  return {
+    role: c.role,
+    archived,
+    today,
+    linksExpireAt: fn?.linksExpireAt ?? "",
+    can: {
+      create: !archived && projectCan(c.role, "punch_item.create"),
+      bulk: !archived && projectCan(c.role, "punch_item.assign"),
+      void: !archived && projectCan(c.role, "punch_item.void"),
+      seesAllCompanies: projectCan(c.role, "punch_item.view")
+    },
+    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, dueDays),
+    defaultDueDays: fn?.defaultDueDays ?? dueDays,
+    companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active"), c.companies, trades),
+    trades,
+    checklistTemplates: fn?.checklistTemplates ?? (c.project.settings?.punchChecklists ?? []).filter((tp) => tp && tp.id && tp.items?.length),
+    suggestions: suggestionsOf(items, c.myUserId),
+    items
+  };
+}
+
 export function usePunchList(projectId?: string) {
   const queryClient = useQueryClient();
-  const query = useQuery({
+  const { query: ws, roles, myUserId } = useWorkspace();
+  const isStaff = roles?.some((r) => r === "staff" || r === "company-admin") ?? false;
+  const project = ws.data?.projects.find((p) => p.ItemId === projectId);
+  const myRole = ws.data?.team.find((r) => r.projectId === projectId && r.userId === myUserId && r.status === "active")?.role;
+  // Straight from the gateway only for roles that see every item; everyone else through the Function.
+  const direct = isStaff && Boolean(project) && Boolean(myRole) && projectCan(myRole, "punch_item.view");
+  // Staff wait for the workspace read (the fast one) before choosing a path, so the choice is final.
+  const ready = Boolean(projectId && FUNCTIONS.punch) && roles !== undefined && (!isStaff || ws.isFetched);
+  const fn = useQuery({
     queryKey: listKey(projectId),
     queryFn: () => call<PunchList>({ action: "list", projectId }),
-    enabled: Boolean(projectId && FUNCTIONS.punch)
+    enabled: ready
+  });
+  const rows = useQuery({
+    queryKey: rowsKey(projectId),
+    queryFn: () => loadRows(projectId!),
+    enabled: ready && direct
   });
   // Photo links run out after about an hour: read the list again just before.
-  const expires = query.data?.linksExpireAt;
+  const expires = fn.data?.linksExpireAt;
   useEffect(() => {
     if (!expires) return;
     const wait = Math.max(5_000, Date.parse(expires) - Date.now());
     const timer = window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: listKey(projectId) }), wait);
     return () => window.clearTimeout(timer);
   }, [expires, projectId, queryClient]);
-  return query;
+  const data = useMemo(() => {
+    if (!direct || !rows.data || !project || !myRole) return fn.data;
+    return mergeList(rows.data, { role: myRole, project, team: ws.data?.team ?? [], companies: ws.data?.companies ?? [], myUserId }, fn.data);
+  }, [direct, rows.data, fn.data, project, myRole, ws.data?.team, ws.data?.companies, myUserId]);
+  // Staff: the gateway answer is enough to show the list; an error counts only when neither layer answered.
+  const error = data ? null : direct ? rows.error ?? fn.error : fn.error;
+  return {
+    data,
+    isLoading: !data && (fn.isLoading || (direct && rows.isLoading)),
+    isError: Boolean(error),
+    error
+  };
 }
 
 export function usePunchItem(projectId?: string, itemId?: string) {
@@ -188,7 +367,10 @@ type ActionBody =
   | { action: "reassign"; itemId: string; assigneeCompanyId: string; assigneeUserId?: string }
   | { action: "start" | "markReady" | "close"; itemId: string }
   | { action: "sendBack" | "reopen" | "void"; itemId: string; reason: string }
-  | { action: "comment"; itemId: string; body: string };
+  | { action: "comment"; itemId: string; body: string; mentionUserIds?: string[] }
+  | { action: "setChecklist"; itemId: string; lines: { id?: string; text: string }[] }
+  | { action: "applyTemplate"; itemId: string; templateId: string }
+  | { action: "tickChecklist"; itemId: string; entryId: string; done: boolean };
 
 /** Runs one action on one item; the answer (the item's full detail) replaces the cached copies. */
 export function usePunchAction(projectId?: string) {
@@ -202,6 +384,33 @@ export function usePunchAction(projectId?: string) {
       void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
     }
   });
+}
+
+// ---------- the CSV import (Block B, part 2) ----------
+export type ImportRow = { line: number; title: string; location: string; company: string; trade?: string; priority?: string; dueDate?: string; description?: string };
+export type ImportResult = { items: { line: number; itemId: string; number: string; created: boolean }[]; created: number; skipped: number };
+export const IMPORT_PER_CALL = 25;
+export const IMPORT_MAX_ROWS = 200;
+
+/**
+ * Sends the rows in parts under one batch id. A part the server refuses stops the run with its
+ * error ("Row 7: …"); the parts before it are kept, and running the same batch again skips what
+ * was made (each row's request id is the batch id plus its line). `onProgress` gets the rows done.
+ */
+export async function runImport(queryClient: QueryClient, projectId: string, batchId: string, source: string, rows: ImportRow[], onProgress?: (done: number) => void): Promise<ImportResult> {
+  const out: ImportResult = { items: [], created: 0, skipped: 0 };
+  try {
+    for (let i = 0; i < rows.length; i += IMPORT_PER_CALL) {
+      const r = await call<ImportResult>({ action: "importItems", projectId, batchId, source, rows: rows.slice(i, i + IMPORT_PER_CALL) });
+      out.items.push(...r.items);
+      out.created += r.created;
+      out.skipped += r.skipped;
+      onProgress?.(Math.min(rows.length, i + IMPORT_PER_CALL));
+    }
+  } finally {
+    if (out.items.length) void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+  }
+  return out;
 }
 
 export type BulkResult = { updated: string[]; rejected: { itemId: string; number: string; code: string; error: string }[] };

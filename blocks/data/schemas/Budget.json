@@ -1,0 +1,72 @@
+{
+  "schemaName": "Budget",
+  "collectionName": "Budgets",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "status",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "currency",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "rev",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "lineCount",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "originalAmount",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "approvedChanges",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "pendingChanges",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "lockedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "unlockedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "lockedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "lockedByName",
+      "type": "String",
+      "isArray": false
+    }
+  ]
+}

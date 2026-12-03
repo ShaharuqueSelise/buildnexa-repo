@@ -23,6 +23,8 @@ import { StatusPill as PunchStatusPill } from "../punch/PunchPage";
 import { submittalsOnMe, useSubmittalList } from "../submittals/submittalsApi";
 import type { SubmittalRow } from "../submittals/submittalsApi";
 import { ViewPill } from "../submittals/submittalsUi";
+import { mayViewBudget, money as budgetMoney, useBudget } from "../budget/budgetApi";
+import { mayViewChangeOrders, useChangeOrderList } from "../changeOrders/changeOrdersApi";
 import "./Home.css";
 import { Sk, SkRows, SkeletonPage } from "../../shared/m/Skeleton";
 
@@ -62,6 +64,9 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   const punchList = usePunchList(seesPunch ? project?.ItemId : undefined);
   // Every project role sees submittals (a subcontractor only their company's).
   const subList = useSubmittalList(myRole ? project?.ItemId : undefined);
+  // Blocks C/D (basic): the PM sees the budget, the owner its totals; change orders for every role that reads them.
+  const budgetView = useBudget(mayViewBudget(myRole) ? project?.ItemId : undefined);
+  const coList = useChangeOrderList(mayViewChangeOrders(myRole) ? project?.ItemId : undefined);
   const [showAllMine, setShowAllMine] = useState(false);
 
   if (query.isLoading) return <SkeletonPage kind="home" label={t("shell.loading")} />;
@@ -247,8 +252,23 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
               />
             ) : null}
             {myRole !== "design-reviewer" ? <Kpi label={t("home.kpi.todaysLog")} value="—" hint={later(3)} /> : null}
-            {cost ? <Kpi label={t("home.kpi.budget")} value="—" hint={later(4)} /> : null}
-            {cost ? <Kpi label={t("home.kpi.pendingCos")} value="—" hint={later(4)} /> : null}
+            {mayViewBudget(myRole) ? (
+              <Kpi
+                label={t("home.kpi.budget")}
+                value={budgetView.isLoading ? <Sk w={60} h={24} /> : budgetView.data?.budget ? budgetMoney(budgetView.data.budget.revisedAmount, budgetView.data.budget.currency, true) : "—"}
+                hint={budgetView.data?.budget ? fmt(t(budgetView.data.budget.status === "locked" ? "home.kpi.budgetLocked" : "home.kpi.budgetDraft"), { approved: budgetMoney(budgetView.data.budget.approvedChanges, budgetView.data.budget.currency, true) }) : t("home.kpi.budgetNone")}
+                onClick={() => onNavigate("/budget")}
+              />
+            ) : null}
+            {mayViewChangeOrders(myRole) ? (
+              <Kpi
+                label={t("home.kpi.pendingCos")}
+                value={coList.isLoading ? <Sk w={40} h={24} /> : coList.isError ? "—" : (coList.data?.changeOrders ?? []).filter((c) => c.status === "pending").length}
+                hint={fmt(t("home.kpi.pendingCosHint"), { mine: (coList.data?.changeOrders ?? []).filter((c) => c.can.decide).length })}
+                tone={(coList.data?.changeOrders ?? []).some((c) => c.can.decide) ? "amber" : undefined}
+                onClick={() => onNavigate("/change-orders?status=pending")}
+              />
+            ) : null}
           </div>
         </div>
 

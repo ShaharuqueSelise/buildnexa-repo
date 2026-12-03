@@ -16,7 +16,7 @@ import {
 } from "../../shared/m/ui";
 import type { Tone, ToastTone } from "../../shared/m/ui";
 import { useDeactivate, useReactivate, useResendInvite } from "../company/peopleApi";
-import { personName, useAddMembers, useProjects, useRemoveMember, useSetProjectRole } from "./projectsApi";
+import { WORKSPACE_KEY, personName, useAddMembers, useProjects, useRemoveMember, useSetProjectRole } from "./projectsApi";
 import type { CompanyRow, OrgMemberRow, TeamRow } from "./projectsApi";
 import { fmtShortDate } from "./ProjectsPage";
 import "./Directory.css";
@@ -92,7 +92,7 @@ export function DirectoryPage({ onNavigate }: Nav) {
     setBusy(key);
     try {
       await action();
-      await queryClient.invalidateQueries({ queryKey: ["workspace"] });
+      await queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY });
       toast(ok, tone);
     } catch (error) {
       toast(error instanceof FunctionRefused ? error.message : t("common.error"), "warn");

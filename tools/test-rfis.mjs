@@ -208,6 +208,21 @@ await test("the designer answers: the ball goes to the manager, status stays ope
   ids.response = r.responses[0].ItemId;
   expect(r.rfi.status === "open" && r.rfi.ballInCourtUserId === "pm" && r.rfi.responseCount === 1, `status ${r.rfi.status} ball ${r.rfi.ballInCourtUserId} count ${r.rfi.responseCount}`);
 });
+await test("@mentions in a response: only people who can open the RFI, ten at most; the mentioned get bell + email, the author nothing", async () => {
+  refused(await call("pm", { action: "respond", rfiId: ids.draft, body: "hi @SUB2", mentionUserIds: ["sub2"] }), "CANT_MENTION", "sub2 can't open it");
+  refused(await call("pm", { action: "respond", rfiId: ids.draft, body: "x", mentionUserIds: Array.from({ length: 11 }, (_, i) => `u${i}`) }), "TOO_MANY_MENTIONS", "eleven");
+  sent.length = 0;
+  const bellsTo = (u) => sent.filter((x) => x.type === "bell" && x.userIds.includes(u)).map((x) => x.payload);
+  const mailsTo = (u) => sent.filter((x) => x.type === "mail" && x.to.includes(`${u}@test.local`));
+  const r = await call("pm", { action: "respond", rfiId: ids.draft, body: "Checking @DESIGN @SUPT", mentionUserIds: ["design", "supt", "pm", "design"] });
+  ok(r, "respond with mentions");
+  const last = r.responses[r.responses.length - 1];
+  expect(JSON.stringify(last.mentions.map((m) => m.userId)) === JSON.stringify(["design", "supt", "pm"]), JSON.stringify(last.mentions));
+  expect(r.people.some((p) => p.userId === "design") && !r.people.some((p) => p.userId === "sub2"), JSON.stringify(r.people));
+  const bell = bellsTo("design").find((p) => p.kind === "rfi.mention");
+  expect(bell && bell.title === `PM mentioned you on ${r.rfi.number}` && bell.body.includes("“Checking @DESIGN @SUPT”"), JSON.stringify(bellsTo("design")));
+  expect(mailsTo("design").length === 1 && mailsTo("supt").length === 1 && mailsTo("pm").length === 0 && bellsTo("pm").length === 0, "emails: design + supt, not the author");
+});
 await test("close needs an official answer", async () => {
   refused(await call("pm", { action: "close", rfiId: ids.draft }), "NOT_ALLOWED", "close while open");
 });

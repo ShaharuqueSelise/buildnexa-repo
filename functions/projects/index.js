@@ -12,6 +12,13 @@
 //   { action: "setNotificationSettings", emailEnabled?, reminderEmails? } -> { emailEnabled, reminderEmails }
 //     The caller's own notification settings (one row per person per company). Email is on unless
 //     they turn it off; the bell is always on. The rfis Function reads them before it emails.
+//   { action: "settings", projectId }                        -> { settings, canEdit }
+//   { action: "updateSettings", projectId, settings: { rfiDefaultDueWorkingDays?,
+//     submittalReviewWorkingDays?, punchDefaultDueDays?, trades?: [{ code, name, colour, isActive }] } }
+//                                                            -> { settings }
+//     Project settings (Block A, Part 1): the due-date defaults and the trade categories punch items
+//     use. The project's own Project Manager only (project.update). A trade code used by punch items
+//     can be switched off but not removed. An empty trade list means the defaults (trades.js).
 //
 // Security (docs/architecture/01 §3, §4.3, §4.4):
 // - The caller's company is taken from THEIR token (their one `co-` role). Every read is filtered
@@ -189,16 +196,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -218,9 +247,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -349,6 +379,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -603,7 +663,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -646,6 +707,81 @@ function mayHoldProjectRole(companyRelation, projectRole) {
   return !isPartner || PARTNER_PROJECT_ROLES.includes(projectRole);
 }
 // <<< shared
+
+// >>> shared trades: functions/_shared/trades.js (copied by tools/sync-functions.mjs, do not edit here)
+// Trade categories (Block A, Part 1): the per-project list a punch item's `trade` code comes from,
+// kept in Project.settings.trades (TradeCategory Dto: code, name, colour, isActive). A project
+// without a list uses DEFAULT_TRADES (every project made before the list existed). The Project
+// Manager edits the list on the Project settings page (projects Function, updateSettings).
+// Shared by the projects, punch and drawings Functions (copied in by tools/sync-functions.mjs
+// between the "shared trades" markers) and by the screens (src/lib/trades.ts imports this file),
+// so the server and the app agree on codes, names and colours.
+
+const DEFAULT_TRADES = [
+  { code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true },
+  { code: "PL", name: "Plumbing", colour: "#2563eb", isActive: true },
+  { code: "HV", name: "HVAC", colour: "#0891b2", isActive: true },
+  { code: "DR", name: "Drywall", colour: "#a16207", isActive: true },
+  { code: "PA", name: "Paint", colour: "#db2777", isActive: true },
+  { code: "FL", name: "Flooring", colour: "#7c3aed", isActive: true },
+  { code: "CO", name: "Concrete", colour: "#6b7280", isActive: true },
+  { code: "MA", name: "Masonry", colour: "#b91c1c", isActive: true },
+  { code: "RO", name: "Roofing", colour: "#475569", isActive: true },
+  { code: "CA", name: "Carpentry", colour: "#ca8a04", isActive: true },
+  { code: "DW", name: "Doors and windows", colour: "#0d9488", isActive: true },
+  { code: "LA", name: "Landscaping", colour: "#16a34a", isActive: true },
+  { code: "SA", name: "Safety", colour: "#ea580c", isActive: true },
+  { code: "CU", name: "Clean-up", colour: "#64748b", isActive: true },
+  { code: "GE", name: "General", colour: "#1d4ed8", isActive: true }
+];
+
+/** A code is 2 or 3 capital letters (EL, HV, DRY). */
+const TRADE_CODE = /^[A-Z]{2,3}$/;
+const TRADE_COLOUR = /^#[0-9a-fA-F]{6}$/;
+const TRADE_NAME_MAX = 40;
+const MAX_TRADES = 40;
+const FALLBACK_COLOUR = "#6b7280";
+
+/** The project's trade list, cleaned: what its settings hold, else the defaults. */
+function tradesOf(settings) {
+  const raw = Array.isArray(settings?.trades) ? settings.trades : [];
+  const list = raw
+    .filter((t) => t && TRADE_CODE.test(String(t.code ?? "")))
+    .map((t) => ({
+      code: String(t.code),
+      name: String(t.name ?? "").trim() || String(t.code),
+      colour: TRADE_COLOUR.test(String(t.colour ?? "")) ? String(t.colour).toLowerCase() : FALLBACK_COLOUR,
+      isActive: t.isActive !== false
+    }));
+  return list.length ? list : DEFAULT_TRADES;
+}
+
+/** The trades a new item may be given (the inactive ones stay on old items only). */
+function activeTrades(trades) {
+  return trades.filter((t) => t.isActive);
+}
+
+/**
+ * The category behind a stored `trade` value: by code (EL), else by name (older items and a
+ * company's trade text hold names such as "Electrical"), else the first category whose name the
+ * text contains ("Electrical contractor"). Undefined when nothing matches.
+ */
+function tradeOf(trades, value) {
+  const v = String(value ?? "").trim();
+  if (!v) return undefined;
+  const lower = v.toLowerCase();
+  return (
+    trades.find((t) => t.code.toLowerCase() === lower) ??
+    trades.find((t) => t.name.toLowerCase() === lower) ??
+    trades.find((t) => t.name.length >= 4 && lower.includes(t.name.toLowerCase()))
+  );
+}
+
+/** The code to store for a value people typed or a company's trade text; "" when it matches nothing. */
+function tradeCodeOf(trades, value) {
+  return tradeOf(trades, value)?.code ?? "";
+}
+// <<< shared trades
 
 const STAGES = ["preconstruction", "construction", "closeout"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -708,9 +844,61 @@ async function addTeam(db, me, projectId, team, orgMembers, rows) {
     if (existing?.status === "active") continue;
     if (existing) await db.update("ProjectMember", existing.ItemId, me.tenantRole, { role: t.role, status: "active", joinedAt: now, removedAt: null, removedReason: null });
     else await db.insert("ProjectMember", memberRow(me, projectId, m, t.role, now));
-    added.push({ name: personName(m), role: t.role, userId: m.userId });
+    added.push({ name: personName(m), role: t.role, userId: m.userId, email: m.email });
   }
   return added;
+}
+
+// ---------- telling people they are on a project (bell + email) ----------
+// Everyone just added to a team hears about it right away: a bell notice and an email that names
+// the project and their role, with a link to the project. Never the person who added them, and
+// emails follow each person's settings (email off = bell only). A failure here never fails the
+// change: it comes back as `notified.failed` for support.
+const ROLE_WORDS = {
+  "project-manager": "Project Manager",
+  superintendent: "Superintendent",
+  "document-controller": "Document Controller",
+  "field-user": "Subcontractor",
+  "design-reviewer": "Designer / Consultant",
+  "owner-viewer": "Owner"
+};
+const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const TELL_PREF_FIELDS = "ItemId userId emailEnabled";
+
+async function tellAdded(db, me, project, added, actorName) {
+  const result = { bell: 0, email: 0, failed: [] };
+  const people = added.filter((a) => a.userId && a.userId !== me.userId);
+  if (!people.length) return result;
+  try {
+    const prefs = await db.list("NotificationPreference", TELL_PREF_FIELDS, me.tenantRole).catch(() => []);
+    // One row per person; if two were ever made, the first by id counts (as in the other Functions).
+    const emailsOn = new Map();
+    for (const p of [...prefs].sort((a, b) => String(a.ItemId).localeCompare(String(b.ItemId)))) if (!emailsOn.has(p.userId)) emailsOn.set(p.userId, p.emailEnabled !== false);
+    const link = `/?project=${project.ItemId}`;
+    const who = actorName || "Your project manager";
+    const tasks = people.map(async (a) => {
+      const roleWord = ROLE_WORDS[a.role] ?? a.role;
+      const title = `You're on ${project.number} ${project.name} as ${roleWord}`;
+      const body = `${who} added you to the project team. Open the project to see what's yours.`;
+      await db.notify([a.userId], { title, body, link, projectId: project.ItemId, kind: "project.added" });
+      result.bell += 1;
+      if (!a.email || emailsOn.get(a.userId) === false) return;
+      await db.mail(a.email, `[${project.number}] ${title}`, {
+        DisplayName: html(a.name || ""),
+        Heading: html(title),
+        Text: html(body),
+        ProjectName: html(project.name || ""),
+        ButtonLabel: "Open the project",
+        ButtonUrl: `${db.appUrl}${link}`,
+        SettingsUrl: `${db.appUrl}/inbox?tab=settings`
+      });
+      result.email += 1;
+    });
+    for (const r of await Promise.allSettled(tasks)) if (r.status === "rejected") result.failed.push(String(r.reason?.message ?? r.reason).slice(0, 200));
+  } catch (error) {
+    result.failed.push(String(error?.message ?? error).slice(0, 200));
+  }
+  return result;
 }
 
 async function create(ctx, db, me, args) {
@@ -762,7 +950,7 @@ async function create(ctx, db, me, args) {
     defaultLanguage: own?.defaultLanguage || "en",
     contractValue,
     createdByUserId: me.userId,
-    settings: { rfiDefaultDueWorkingDays: 7, submittalReviewWorkingDays: 10, punchDefaultDueDays: 7, changeOrderApprover: "owner-viewer", disciplines: [] },
+    settings: { rfiDefaultDueWorkingDays: 7, submittalReviewWorkingDays: 10, punchDefaultDueDays: 7, changeOrderApprover: "owner-viewer", disciplines: [], trades: DEFAULT_TRADES },
     calendar: { country: "DE", weekendDays: [0, 6], holidays: [] }
   });
 
@@ -781,8 +969,9 @@ async function create(ctx, db, me, args) {
   for (const a of added) {
     await db.audit(me, { projectId, recordType: "projectMember", recordId: a.userId, recordNumber: number, action: "memberAdded", actorName: who, after: { role: a.role }, summary: `${who} added ${a.name} as ${a.role}` });
   }
-  ctx.log.info("project created", { projectId, team: added.length });
-  return { ok: true, projectId, added: added.length };
+  const notified = await tellAdded(db, me, { ItemId: projectId, number, name: projectName }, added, who);
+  ctx.log.info("project created", { projectId, team: added.length, notified });
+  return { ok: true, projectId, added: added.length, notified };
 }
 
 // Company admins may change every project's team; otherwise the caller must hold
@@ -790,7 +979,7 @@ async function create(ctx, db, me, args) {
 async function teamContext(db, me, args) {
   const projectId = String(args.projectId ?? "");
   const [projects, team, orgMembers] = await Promise.all([
-    db.list("Project", "ItemId number status", me.tenantRole, { ItemId: projectId }),
+    db.list("Project", "ItemId number name status", me.tenantRole, { ItemId: projectId }),
     db.list("ProjectMember", PM_FIELDS, me.tenantRole, { projectId }),
     db.list("OrgMember", ORG_FIELDS, me.tenantRole)
   ]);
@@ -824,7 +1013,8 @@ async function addMembers(db, me, args) {
   for (const a of added) {
     await db.audit(me, { projectId: ctx.projectId, recordType: "projectMember", recordId: a.userId, recordNumber: ctx.project.number, action: "memberAdded", actorName: ctx.actor, after: { role: a.role }, summary: `${ctx.actor ?? "Someone"} added ${a.name} as ${a.role}` });
   }
-  return { ok: true, added: added.length };
+  const notified = await tellAdded(db, me, ctx.project, added, ctx.actor);
+  return { ok: true, added: added.length, notified };
 }
 
 async function setRole(db, me, args) {
@@ -857,7 +1047,7 @@ async function removeMember(db, me, args) {
 // What a person from a partner company may see: only the projects they are on, those projects'
 // teams, the people on them and the companies involved. Company staff read these records directly
 // (Data Gateway rules allow staff and admins only), so this is the partners' only way in.
-const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId";
+const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } }";
 const W_TEAM = "ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt";
 const W_PEOPLE = "ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole status joinedAt";
 const W_COMPANY = "ItemId name relation brandColor isVoided address { city } tradeCodes";
@@ -896,6 +1086,158 @@ async function workspace(db, me) {
   };
 }
 
+// ---------- project settings (Block A, Part 1) ----------
+// The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
+// read-only), changed by the project's own Project Manager (project.update). The rest of
+// ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
+const SETTINGS_FIELDS = "ItemId number name status settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover }";
+// Checklist templates for punch items (Block A, Part 2; the same limits as src/lib/checklists.ts).
+const TEMPLATES_MAX = 20;
+const TEMPLATE_NAME_MAX = 60;
+const CHECKLIST_MAX_LINES = 30;
+const CHECKLIST_LINE_MAX = 120;
+const DAY_RULES = {
+  rfiDefaultDueWorkingDays: { min: 1, max: 60, fallback: 7, label: "RFI response due" },
+  submittalReviewWorkingDays: { min: 1, max: 60, fallback: 10, label: "Submittal review period" },
+  punchDefaultDueDays: { min: 1, max: 60, fallback: 7, label: "Punch item due" }
+};
+
+async function settingsContext(db, me, args, { write = false } = {}) {
+  const projectId = String(args.projectId ?? "");
+  if (!projectId) throw new Refused("NOT_FOUND", "Choose a project first.");
+  const [projects, team, orgMembers] = await Promise.all([
+    db.list("Project", SETTINGS_FIELDS, me.tenantRole, { ItemId: projectId }),
+    db.list("ProjectMember", PM_FIELDS, me.tenantRole, { projectId }),
+    db.list("OrgMember", ORG_FIELDS, me.tenantRole)
+  ]);
+  const project = projects[0];
+  if (!project) throw new Refused("NOT_FOUND", "This project is not in your company.");
+  const mine = team.find((r) => r.userId === me.userId && r.status === "active");
+  if (!mine && !accountCan(me.roles, "project.list_all")) throw new Refused("NOT_ON_PROJECT", "You're not on this project's team.");
+  const canEdit = projectCan(mine?.role, "project.update") && project.status !== "archived";
+  if (write) {
+    if (project.status === "archived") throw new Refused("ARCHIVED", "This project is archived and read-only.");
+    if (!projectCan(mine?.role, "project.update")) throw new Refused("NOT_ALLOWED", "Only the Project Manager changes the project settings.");
+  }
+  return { projectId, project, canEdit, actor: actorName(orgMembers, me) };
+}
+
+// The settings as the page shows them: every number filled in, the trade list cleaned (defaults when empty).
+function presentSettings(settings) {
+  const s = settings ?? {};
+  const days = {};
+  for (const [key, rule] of Object.entries(DAY_RULES)) {
+    const n = Number(s[key]);
+    days[key] = Number.isInteger(n) && n >= rule.min && n <= rule.max ? n : rule.fallback;
+  }
+  return {
+    ...days,
+    rfiManagerUserId: s.rfiManagerUserId ?? "",
+    drawingDistributionUserIds: Array.isArray(s.drawingDistributionUserIds) ? s.drawingDistributionUserIds : [],
+    disciplines: Array.isArray(s.disciplines) ? s.disciplines.filter(Boolean) : [],
+    trades: tradesOf(s),
+    tradesAreDefault: !(Array.isArray(s.trades) && s.trades.length),
+    punchChecklists: (Array.isArray(s.punchChecklists) ? s.punchChecklists : [])
+      .filter((tp) => tp && tp.id && tp.name)
+      .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) })),
+    changeOrderApprover: s.changeOrderApprover || "owner-viewer"
+  };
+}
+
+async function settings(db, me, args) {
+  const c = await settingsContext(db, me, args);
+  return { ok: true, canEdit: c.canEdit, settings: presentSettings(c.project.settings) };
+}
+
+// The trade list people typed: codes 2-3 capital letters and unique, names short, colours #rrggbb.
+function tradesInput(raw) {
+  if (!Array.isArray(raw)) throw new Refused("BAD_TRADES", "Send the trade list as a list.");
+  if (raw.length > MAX_TRADES) throw new Refused("BAD_TRADES", `Up to ${MAX_TRADES} trades per project.`);
+  const seen = new Set();
+  const out = [];
+  for (const t of raw) {
+    const code = String(t?.code ?? "").trim().toUpperCase();
+    const name = String(t?.name ?? "").replace(/\s+/g, " ").trim();
+    const colour = String(t?.colour ?? "").trim().toLowerCase();
+    if (!TRADE_CODE.test(code)) throw new Refused("BAD_TRADE_CODE", `"${code || name}": a trade code is 2 or 3 letters (EL, HV, DRY).`);
+    if (seen.has(code)) throw new Refused("DUPLICATE_TRADE", `Trade code ${code} is listed twice.`);
+    if (name.length < 2 || name.length > TRADE_NAME_MAX) throw new Refused("BAD_TRADE_NAME", `${code}: give the trade a name (2-${TRADE_NAME_MAX} characters).`);
+    if (!TRADE_COLOUR.test(colour)) throw new Refused("BAD_TRADE_COLOUR", `${code}: choose a colour.`);
+    seen.add(code);
+    out.push({ code, name, colour, isActive: t?.isActive !== false });
+  }
+  if (!out.some((t) => t.isActive)) throw new Refused("BAD_TRADES", "Keep at least one trade switched on.");
+  return out;
+}
+
+// The checklist templates people typed: unique names, 1-30 lines of up to 120 characters each.
+// A template keeps its id when it comes back (items pick templates by id), new ones get one.
+function templatesInput(raw, current) {
+  if (!Array.isArray(raw)) throw new Refused("BAD_TEMPLATES", "Send the checklist templates as a list.");
+  if (raw.length > TEMPLATES_MAX) throw new Refused("BAD_TEMPLATES", `Up to ${TEMPLATES_MAX} checklist templates per project.`);
+  const known = new Set(current.map((tp) => tp.id));
+  const names = new Set();
+  const out = [];
+  for (const tp of raw) {
+    const name = String(tp?.name ?? "").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > TEMPLATE_NAME_MAX) throw new Refused("BAD_TEMPLATE_NAME", `"${name}": a template name is 2-${TEMPLATE_NAME_MAX} characters.`);
+    if (names.has(name.toLowerCase())) throw new Refused("DUPLICATE_TEMPLATE", `Template "${name}" is listed twice.`);
+    names.add(name.toLowerCase());
+    const items = [];
+    for (const line of Array.isArray(tp?.items) ? tp.items : []) {
+      const text = String(line ?? "").replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      if (text.length > CHECKLIST_LINE_MAX) throw new Refused("BAD_TEMPLATE", `"${name}": a line is up to ${CHECKLIST_LINE_MAX} characters.`);
+      if (!items.some((x) => x.toLowerCase() === text.toLowerCase())) items.push(text);
+    }
+    if (!items.length) throw new Refused("BAD_TEMPLATE", `"${name}": give the template at least one line.`);
+    if (items.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_TEMPLATE", `"${name}": up to ${CHECKLIST_MAX_LINES} lines per template.`);
+    const id = tp?.id && known.has(String(tp.id)) ? String(tp.id) : crypto.randomUUID();
+    out.push({ id, name, items });
+  }
+  return out;
+}
+
+async function updateSettings(db, me, args) {
+  const c = await settingsContext(db, me, args, { write: true });
+  const input = args.settings ?? {};
+  const before = presentSettings(c.project.settings);
+  const next = { ...before };
+  const changed = [];
+  for (const [key, rule] of Object.entries(DAY_RULES)) {
+    if (input[key] === undefined) continue;
+    const n = Number(input[key]);
+    if (!Number.isInteger(n) || n < rule.min || n > rule.max) throw new Refused("BAD_DAYS", `${rule.label}: ${rule.min} to ${rule.max} days.`);
+    if (n !== before[key]) { next[key] = n; changed.push(key); }
+  }
+  if (input.trades !== undefined) {
+    const trades = tradesInput(input.trades);
+    // A code punch items carry stays on the list (switch it off instead), so old items keep their trade.
+    const dropped = before.trades.filter((t) => !trades.some((n) => n.code === t.code));
+    if (dropped.length) {
+      const items = await db.list("PunchItem", "ItemId trade", me.tenantRole, { projectId: c.projectId });
+      const used = dropped.filter((t) => items.some((i) => tradeOf(before.trades, i.trade)?.code === t.code));
+      if (used.length) throw new Refused("TRADE_IN_USE", `${used.map((t) => `${t.code} ${t.name}`).join(", ")}: punch items use this trade. Switch it off instead of removing it.`);
+    }
+    if (JSON.stringify(trades) !== JSON.stringify(before.trades)) { next.trades = trades; changed.push("trades"); }
+  }
+  if (input.punchChecklists !== undefined) {
+    const templates = templatesInput(input.punchChecklists, before.punchChecklists);
+    if (JSON.stringify(templates) !== JSON.stringify(before.punchChecklists)) { next.punchChecklists = templates; changed.push("punchChecklists"); }
+  }
+  if (!changed.length) return { ok: true, settings: before, changed: [] };
+  const { tradesAreDefault: _d, ...stored } = next;
+  await db.update("Project", c.projectId, me.tenantRole, { settings: stored });
+  await db.audit(me, {
+    projectId: c.projectId, recordType: "project", recordId: c.projectId, recordNumber: c.project.number, action: "settingsChanged", actorName: c.actor,
+    changedFields: changed,
+    before: Object.fromEntries(changed.map((k) => [k, before[k]])),
+    after: Object.fromEntries(changed.map((k) => [k, next[k]])),
+    summary: `${c.actor ?? "The project manager"} changed the project settings (${changed.join(", ")})`
+  });
+  return { ok: true, settings: { ...next, tradesAreDefault: false }, changed };
+}
+
 // ---------- my notification settings ----------
 // Email on or off as a whole, and reminder emails (RFI due soon / overdue) on or off; unset = on.
 const PREF_FIELDS = "ItemId userId emailEnabled reminderEmails updatedAt";
@@ -931,6 +1273,8 @@ export default async function handler(input, ctx) {
     removeMember: (args, { db, me }) => removeMember(db, me, args),
     workspace: (args, { db, me }) => workspace(db, me),
     notificationSettings: (args, { db, me }) => notificationSettings(db, me),
-    setNotificationSettings: (args, { db, me }) => setNotificationSettings(db, me, args)
+    setNotificationSettings: (args, { db, me }) => setNotificationSettings(db, me, args),
+    settings: (args, { db, me }) => settings(db, me, args),
+    updateSettings: (args, { db, me }) => updateSettings(db, me, args)
   });
 }

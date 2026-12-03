@@ -1,0 +1,107 @@
+{
+  "schemaName": "Report",
+  "collectionName": "Reports",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "kind",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "title",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "subtitle",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "filtersJson",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "companyId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "companyName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "fileId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "fileName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "sizeBytes",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "pages",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "rowCount",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "createdByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "sentToUserIds",
+      "type": "ID",
+      "isArray": true
+    },
+    {
+      "name": "sentToNames",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "sentAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "isVoided",
+      "type": "Boolean",
+      "isArray": false
+    }
+  ]
+}

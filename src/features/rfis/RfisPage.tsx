@@ -28,6 +28,8 @@ import { personName, useProjects } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { AttachmentList, AttachmentPicker } from "../files/Attachments";
+import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
+import type { MentionPerson } from "../punch/Mentions";
 import type { PickedFile } from "../files/Attachments";
 import type { NewAttachment } from "../files/files";
 import { rfiUploadLinks, useRfi, useRfiAction, useRfiList } from "./rfisApi";
@@ -553,7 +555,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
 const impactOptions = (t: T) => (["no", "tbd", "yes"] as const).map((x) => ({ value: x, label: t(`rfi.impact.${x}` as TranslationKey) }));
 
 // ---------- detail ----------
-type DialogKind = "" | "edit" | "reassign" | "void" | "askAgain" | "reopen";
+type DialogKind = "" | "edit" | "reassign" | "close" | "void" | "askAgain" | "reopen";
 
 const HISTORY_TONE: Record<string, Tone> = {
   submitted: "blue", draftCreated: "gray", edited: "gray", ballChanged: "amber", responded: "gray", officialAnswer: "green",
@@ -567,6 +569,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
   const action = useRfiAction(project.ItemId);
   const [tab, setTab] = useState<"responses" | "history">("responses");
   const [reply, setReply] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const [replyFiles, setReplyFiles] = useState<PickedFile[]>([]);
   const [replyUploading, setReplyUploading] = useState(false);
   const replyLinks = useMemo(() => rfiUploadLinks(project.ItemId, rfiId), [project.ItemId, rfiId]);
@@ -608,8 +611,9 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
     if (!text && (asOfficial || !replyFiles.length)) return;
     if (replyUploading) { toast(t("files.wait"), "warn"); return; }
     const attachments = replyFiles.length ? (replyFiles as NewAttachment[]) : undefined;
-    const done = await run({ action: "respond", rfiId: rfi.ItemId, body: text, asOfficial: asOfficial || undefined, attachments }, asOfficial ? t("rfi.toast.officialPosted") : t("rfi.toast.responded"));
-    if (done) { setReply(""); setReplyFiles([]); setAsOfficial(false); }
+    const mentionUserIds = mentionIds(text, mentioned);
+    const done = await run({ action: "respond", rfiId: rfi.ItemId, body: text, asOfficial: asOfficial || undefined, attachments, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined }, asOfficial ? t("rfi.toast.officialPosted") : t("rfi.toast.responded"));
+    if (done) { setReply(""); setMentioned([]); setReplyFiles([]); setAsOfficial(false); }
   }
   const canPost = !busy && !replyUploading && (asOfficial ? Boolean(reply.trim()) : Boolean(reply.trim() || replyFiles.length));
 
@@ -670,7 +674,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
           {can.edit ? <Button variant="secondary" icon={<Pencil size={15} />} onClick={() => setDialog("edit")}>{t("rfi.action.edit")}</Button> : null}
           {can.reassign ? <Button variant="secondary" icon={<UserRoundCog size={15} />} onClick={() => setDialog("reassign")}>{t("rfi.action.reassign")}</Button> : null}
           {can.askAgain ? <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => setDialog("askAgain")}>{t("rfi.action.askAgain")}</Button> : null}
-          {can.close ? <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={busy} onClick={() => run({ action: "close", rfiId: rfi.ItemId }, t("rfi.toast.closed"))}>{t("rfi.action.close")}</Button> : null}
+          {can.close ? <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={busy} onClick={() => setDialog("close")}>{t("rfi.action.close")}</Button> : null}
           {can.reopen ? <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => setDialog("reopen")}>{t("rfi.action.reopen")}</Button> : null}
           {can.void ? <Button variant="danger" icon={<XCircle size={15} />} onClick={() => setDialog("void")}>{t("rfi.action.void")}</Button> : null}
         </div>
@@ -726,7 +730,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                             <span className="m-muted m-small">{fmtDateTime(r.postedAt)}</span>
                           </span>
                         </div>
-                        {r.body ? <p className="m-rfis-msg-text">{r.body}</p> : null}
+                        {r.body ? <p className="m-rfis-msg-text"><MentionText body={r.body} mentions={r.mentions ?? []} /></p> : null}
                         <AttachmentList items={r.attachments} links={detail.data.files} />
                         {mayMark ? (
                           <div className="m-row" style={{ marginTop: 8 }}>
@@ -742,7 +746,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                 </div>
                 {can.respond ? (
                   <div className="m-rfis-composer">
-                    <textarea className="m-input" value={reply} onChange={(e) => setReply(e.target.value)}
+                    <MentionBox t={t} value={reply} onChange={setReply} picked={mentioned} onPick={setMentioned} people={detail.data.people ?? []} disabled={busy}
                       placeholder={rfi.ballInCourtUserId === myUserId && rfi.ballInCourtRole === "assignee" ? t("rfi.replyAnswerPh") : t("rfi.replyPh")} />
                     <AttachmentPicker value={replyFiles} onChange={setReplyFiles} requestLinks={replyLinks} onBusyChange={setReplyUploading} toast={toast} compact />
                     <div className="m-row m-row-wrap m-rfis-composer-actions">
@@ -837,6 +841,15 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
           onSave={async (toUserId, note) => { if (await run({ action: "reassign", rfiId: rfi.ItemId, toUserId, note }, fmt(t("rfi.toast.reassigned"), { name: nameOf(toUserId) }))) setDialog(""); }}
         />
       ) : null}
+      {dialog === "close" ? (
+        <CloseDialog
+          t={t}
+          number={rfi.number || t("rfi.status.draft")}
+          busy={busy}
+          onClose={() => { if (!busy) setDialog(""); }}
+          onConfirm={async () => { if (await run({ action: "close", rfiId: rfi.ItemId }, t("rfi.toast.closed"))) setDialog(""); }}
+        />
+      ) : null}
       {dialog === "void" || dialog === "askAgain" || dialog === "reopen" ? (
         <ReasonDialog
           t={t}
@@ -876,6 +889,28 @@ function ReassignDialog({ t, title, options, busy, onClose, onSave }: {
         <Field label={t("rfi.noteOptional")}><textarea className="m-input" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("rfi.notePh")} /></Field>
         <Note>{t("rfi.reassignNotice")}</Note>
       </div>
+    </Dialog>
+  );
+}
+
+// Closing is final for everyone but the PM, so it asks first and shows the wait: the Blocks queue
+// can hold the call for a while, and the dialog stays up with a spinner until the answer comes.
+function CloseDialog({ t, number, busy, onClose, onConfirm }: { t: T; number: string; busy: boolean; onClose: () => void; onConfirm: () => void }) {
+  return (
+    <Dialog
+      title={fmt(t("rfi.closeTitle"), { number })}
+      onClose={onClose}
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
+          <Button variant="success" icon={busy ? <Loader2 className="spin" size={15} /> : <CheckCircle2 size={15} />} onClick={onConfirm} disabled={busy}>
+            {busy ? t("rfi.closing") : t("rfi.action.close")}
+          </Button>
+        </>
+      }
+    >
+      <Note tone="info">{t("rfi.closeText")}</Note>
     </Dialog>
   );
 }

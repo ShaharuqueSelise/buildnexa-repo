@@ -10,6 +10,9 @@
 //   { action: "setAdmin", memberId, isAdmin, role? } -> make a staff member a company admin, or
 //                                                 turn an admin back into staff (role = their
 //                                                 default project role from then on)
+//   { action: "branding" }                    -> own company's name details, colour, logo, footer
+//   { action: "logoUploadLink", contentType, sizeBytes } -> a link to PUT the logo to + ticket
+//   { action: "saveBranding", legalName, vatId, brandColor, letterheadFooter, logo? }
 //
 // Security (docs/architecture/01 §4.2):
 // - Company admins only. The Buildnexa service password (Blocks secret) is readable by the role
@@ -186,16 +189,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -215,9 +240,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -346,6 +372,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -600,7 +656,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -978,8 +1035,116 @@ async function removeCompany(db, me, args) {
   return { ok: true };
 }
 
+// ---------- branding (Block B part 3): the company's logo, colour and footer line ----------
+// Used by every email (the shared mail helper) and by the PDF reports. Company admins only
+// (company.settings). The logo is a Public Storage file: its link is permanent and needs no
+// sign-in, so mail clients can show it; the file is owned by the service identity and attached
+// with a signed ticket like any other upload, so nobody attaches a file they did not upload.
+const LOGO_TYPES = { "image/png": "png", "image/jpeg": "jpg" };
+const MAX_LOGO_BYTES = 1024 * 1024;
+const BRANDING_FIELDS = "ItemId name legalName vatId address { street postalCode city } brandColor logoFileId logoUrl letterheadFooter isVoided";
+
+function settingsAdminOnly(me) {
+  if (!accountCan(me.roles, "company.settings")) throw new Refused("NOT_ADMIN", "Only a company admin can change the branding.");
+  return me;
+}
+
+async function ownCompany(db, me) {
+  const rows = await db.list("Company", BRANDING_FIELDS, me.tenantRole, { relation: "self" });
+  const c = rows.find((r) => !r.isVoided);
+  if (!c) throw new Refused("NO_COMPANY", "Your own company record is missing.");
+  return c;
+}
+
+const presentBranding = (c) => ({
+  ok: true,
+  company: {
+    ItemId: c.ItemId,
+    name: c.name ?? "",
+    legalName: c.legalName ?? "",
+    vatId: c.vatId ?? "",
+    address: c.address ?? null,
+    brandColor: BRAND_COLOR.test(String(c.brandColor ?? "").trim()) ? String(c.brandColor).trim().toLowerCase() : "",
+    logoFileId: c.logoFileId ?? "",
+    logoUrl: c.logoUrl ?? "",
+    letterheadFooter: c.letterheadFooter ?? ""
+  },
+  defaultFooter: defaultFooter(c),
+  limits: { logoBytes: MAX_LOGO_BYTES, logoTypes: Object.keys(LOGO_TYPES) }
+});
+
+async function branding(db, me) {
+  return presentBranding(await ownCompany(db, me));
+}
+
+const logoTicketParts = (me, fileId, contentType, sizeBytes) => ["logo-v1", fileId, me.tenantRole, contentType, sizeBytes];
+
+// A link to PUT the logo to (PNG or JPEG, 1 MB at most), and the signed ticket saveBranding wants back.
+async function logoUploadLink(db, me, args) {
+  const contentType = String(args.contentType ?? "").toLowerCase();
+  const sizeBytes = Number(args.sizeBytes);
+  if (!LOGO_TYPES[contentType]) throw new Refused("LOGO_TYPE", "The logo must be a PNG or JPEG picture.");
+  if (!Number.isInteger(sizeBytes) || sizeBytes <= 0) throw new Refused("EMPTY_FILE", "The logo file is empty.");
+  if (sizeBytes > MAX_LOGO_BYTES) throw new Refused("LOGO_TOO_LARGE", `The logo is ${Math.round(sizeBytes / 1024)} KB. The limit is 1 MB.`);
+  const c = await ownCompany(db, me);
+  const stored = `logo-${c.ItemId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}.${LOGO_TYPES[contentType]}`;
+  const { fileId, uploadUrl } = await db.presignUpload(stored, { app: "buildnexa", tenantRole: me.tenantRole, uploadedBy: me.userId, record: "branding" }, "Public");
+  return { ok: true, fileId, uploadUrl, contentType, sizeBytes, ticket: await db.sign(logoTicketParts(me, fileId, contentType, sizeBytes)) };
+}
+
+// Only the fields the call names are written; a field left out keeps its value.
+function brandingInput(args) {
+  const text = (v, max) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, max);
+  const out = {};
+  if ("brandColor" in args) {
+    out.brandColor = text(args.brandColor, 7).toLowerCase();
+    if (out.brandColor && !BRAND_COLOR.test(out.brandColor)) throw new Refused("BAD_COLOR", "Choose the brand colour as #rrggbb.");
+  }
+  if ("legalName" in args) out.legalName = text(args.legalName, 160);
+  if ("vatId" in args) out.vatId = text(args.vatId, 40);
+  if ("letterheadFooter" in args) out.letterheadFooter = text(args.letterheadFooter, 240);
+  return out;
+}
+
+// Saves name details, colour and footer; `logo` = { fileId, ticket, contentType, sizeBytes } for a
+// new logo, null to remove the logo, left out to keep it.
+async function saveBranding(db, me, args) {
+  const input = brandingInput(args);
+  const c = await ownCompany(db, me);
+  const patch = { ...input };
+  if (args.logo === null) {
+    patch.logoFileId = "";
+    patch.logoUrl = "";
+  } else if (args.logo && typeof args.logo === "object") {
+    const l = args.logo;
+    const fileId = String(l.fileId ?? "");
+    const contentType = String(l.contentType ?? "").toLowerCase();
+    const sizeBytes = Number(l.sizeBytes);
+    const ticket = await db.sign(logoTicketParts(me, fileId, contentType, sizeBytes));
+    if (!fileId || String(l.ticket ?? "") !== ticket) throw new Refused("BAD_LOGO", "The logo could not be attached. Upload it again.");
+    const links = await db.downloadUrls([fileId]);
+    const url = String(links[fileId] ?? "").split("?")[0];
+    if (!url) throw new Refused("BAD_LOGO", "The logo was not uploaded. Upload it again.");
+    patch.logoFileId = fileId;
+    patch.logoUrl = url;
+  }
+  await db.update("Company", c.ItemId, me.tenantRole, patch);
+  const members = await db.list("OrgMember", "ItemId userId displayName firstName lastName email", me.tenantRole).catch(() => []);
+  const who = nameOf(members, me);
+  await db.audit(me, {
+    recordType: "company", recordId: c.ItemId, action: "brandingChanged", actorName: who,
+    before: { legalName: c.legalName, vatId: c.vatId, brandColor: c.brandColor, letterheadFooter: c.letterheadFooter, logoFileId: c.logoFileId },
+    after: { ...input, logoFileId: patch.logoFileId ?? c.logoFileId },
+    summary: `${who ?? "A company admin"} changed the branding of ${c.name}`
+  });
+  return presentBranding({ ...c, ...patch });
+}
+
 export default async function handler(input, ctx) {
   return handle(input, ctx, "company-people", {
+    branding: (args, { db, me }) => branding(db, settingsAdminOnly(me)),
+    logoUploadLink: (args, { db, me }) => logoUploadLink(db, settingsAdminOnly(me), args),
+    saveBranding: (args, { db, me }) => saveBranding(db, settingsAdminOnly(me), args),
     list: (args, { ctx, db, me }) => listPeople(ctx, db, adminOnly(me)),
     invite: (args, { ctx, db, me }) => invite(ctx, db, adminOnly(me), args),
     setDefaultRole: (args, { db, me }) => setDefaultRole(db, adminOnly(me), args),

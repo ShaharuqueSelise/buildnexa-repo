@@ -19,6 +19,8 @@ import type { Tone } from "../../shared/m/ui";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { SkeletonPage } from "../../shared/m/Skeleton";
 import { AttachmentList, AttachmentPicker } from "../files/Attachments";
+import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
+import type { MentionPerson } from "../punch/Mentions";
 import type { PickedFile } from "../files/Attachments";
 import type { NewAttachment } from "../files/files";
 import { SUBMITTAL_DECISIONS, submittalUploadLinks, useSubmittal, useSubmittalAction, useSubmittalList } from "./submittalsApi";
@@ -75,6 +77,7 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
   const [decisionNote, setDecisionNote] = useState("");
   // Comments.
   const [comment, setComment] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const [commentFiles, setCommentFiles] = useState<PickedFile[]>([]);
   const [commentUploading, setCommentUploading] = useState(false);
 
@@ -139,8 +142,9 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
   async function postComment() {
     if (commentUploading) { toast(t("files.wait"), "warn"); return; }
     if (!comment.trim()) return;
-    const d = await run("comment", { action: "comment", submittalId: s.ItemId, body: comment.trim(), attachments: commentFiles.length ? (commentFiles as NewAttachment[]) : undefined }, () => t("sub.toast.commented"));
-    if (d) { setComment(""); setCommentFiles([]); }
+    const mentionUserIds = mentionIds(comment, mentioned);
+    const d = await run("comment", { action: "comment", submittalId: s.ItemId, body: comment.trim(), attachments: commentFiles.length ? (commentFiles as NewAttachment[]) : undefined, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined }, () => t("sub.toast.commented"));
+    if (d) { setComment(""); setMentioned([]); setCommentFiles([]); }
   }
 
   // ---------- the review chain ----------
@@ -359,7 +363,7 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
                 {comments.map((c) => (
                   <div key={c.ItemId} className="m-msg">
                     <div className="m-row" style={{ justifyContent: "space-between" }}><PersonChip name={c.authorName} /><span className="m-muted m-small">{fmtDateTime(c.postedAt)}</span></div>
-                    <p className="m-subs-msg-text">{c.body}</p>
+                    <p className="m-subs-msg-text"><MentionText body={c.body} mentions={c.mentions ?? []} /></p>
                     <AttachmentList items={c.attachments} links={links} />
                   </div>
                 ))}
@@ -367,7 +371,7 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
             ) : null}
             {can.comment ? (
               <div className="m-subs-composer" style={{ marginTop: comments.length ? 12 : 0 }}>
-                <textarea className="m-input" value={comment} maxLength={2000} onChange={(e) => setComment(e.target.value)} placeholder={t("sub.commentPh")} style={{ minHeight: 60 }} />
+                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={data.people ?? []} placeholder={t("sub.commentPh")} disabled={busy} />
                 <AttachmentPicker value={commentFiles} onChange={setCommentFiles} requestLinks={uploadLinks} onBusyChange={setCommentUploading} toast={toast} compact />
                 <div className="m-row m-row-wrap">
                   <span style={{ flex: 1 }} />

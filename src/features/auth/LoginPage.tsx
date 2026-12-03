@@ -1,4 +1,4 @@
-import { ArrowLeft, Loader2, LogIn, Mail } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, LockKeyhole, Mail } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { useAuth } from "../../app/providers/AuthProvider";
@@ -62,36 +62,46 @@ export function LoginPage({ notice }: { notice?: string }) {
     <AuthLayout>
       {view === "signin" ? (
         <form className="login-form" onSubmit={submitSignIn} noValidate>
+          {notice && !error ? <div className="login-strip" role="status"><CheckCircle2 size={18} /> {notice}</div> : null}
           <header>
             <h2>{t("auth.welcome")}</h2>
             <p>{t("auth.subtitle")}</p>
           </header>
-          {notice && !error ? <Alert tone="info">{notice}</Alert> : null}
           {error ? <Alert tone="error">{error}</Alert> : null}
           <label className="login-field">
             <span>{t("auth.email")}</span>
-            <input
-              autoComplete="username"
-              autoFocus
-              inputMode="email"
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@company.com"
-              type="email"
-              value={email}
-            />
+            <span className="login-with-icon">
+              <span className="login-input-icon"><Mail size={18} /></span>
+              <input
+                autoComplete="username"
+                autoFocus
+                inputMode="email"
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+                type="email"
+                value={email}
+              />
+            </span>
           </label>
           <label className="login-field">
             <span className="login-field-row">
               {t("auth.password")}
               <button className="login-link" onClick={() => go("forgot")} type="button">{t("auth.forgot")}</button>
             </span>
-            <PasswordInput autoComplete="current-password" onChange={setPassword} value={password} />
+            <PasswordInput autoComplete="current-password" icon={<LockKeyhole size={18} />} onChange={setPassword} placeholder={t("auth.passwordPlaceholder")} value={password} />
           </label>
           <button className="primary-button auth-submit login-submit" disabled={pending} type="submit">
-            {pending ? <Loader2 className="spin" size={18} /> : <LogIn size={18} />}
+            {pending ? <Loader2 className="spin" size={18} /> : null}
             {pending ? t("auth.signingIn") : t("auth.signIn")}
+            {pending ? null : <ArrowRight size={18} />}
           </button>
-          <p className="login-note">{t("auth.inviteOnly")}</p>
+          <div className="login-invite">
+            <span className="login-invite-icon"><Mail size={18} /></span>
+            <div>
+              <strong>{t("auth.newHereTitle")}</strong>
+              <span>{t("auth.newHereText")}</span>
+            </div>
+          </div>
         </form>
       ) : null}
 
@@ -104,7 +114,10 @@ export function LoginPage({ notice }: { notice?: string }) {
           {error ? <Alert tone="error">{error}</Alert> : null}
           <label className="login-field">
             <span>{t("auth.email")}</span>
-            <input autoComplete="username" autoFocus inputMode="email" onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" type="email" value={email} />
+            <span className="login-with-icon">
+              <span className="login-input-icon"><Mail size={18} /></span>
+              <input autoComplete="username" autoFocus inputMode="email" onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" type="email" value={email} />
+            </span>
           </label>
           <button className="primary-button auth-submit login-submit" disabled={pending} type="submit">
             {pending ? <Loader2 className="spin" size={18} /> : <Mail size={18} />}

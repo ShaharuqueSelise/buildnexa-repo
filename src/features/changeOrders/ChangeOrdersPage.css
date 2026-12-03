@@ -1,0 +1,31 @@
+/* Change orders (Block C, basic). Prefix: m-co- (from mock/src/mock/pages/ChangeOrders.css). */
+.m-co-matrix td, .m-co-matrix th { padding: 7px 10px; }
+.m-co-head { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin-bottom: 16px; }
+.m-co-head h1 { align-items: center; display: flex; flex-wrap: wrap; font-size: 22px; gap: 10px; margin: 4px 0; }
+.m-co-back { align-items: center; background: none; border: 0; color: hsl(var(--muted-foreground)); display: inline-flex; font: inherit; font-size: 13px; gap: 4px; padding: 0; }
+.m-co-back:hover { color: hsl(var(--foreground)); }
+.m-co-void td { opacity: .55; }
+
+.m-co-stepper { display: flex; flex-wrap: wrap; gap: 0; margin-bottom: 16px; }
+.m-co-step { align-items: center; color: hsl(var(--muted-foreground)); display: flex; flex: 1 1 120px; font-size: 13px; font-weight: 600; gap: 8px; min-width: 110px; padding: 8px 0; position: relative; }
+.m-co-step::after { background: hsl(var(--border)); content: ""; flex: 1; height: 2px; margin: 0 10px; }
+.m-co-step:last-child::after { display: none; }
+.m-co-step i { align-items: center; background: hsl(var(--secondary)); border: 2px solid hsl(var(--border)); border-radius: 999px; display: inline-grid; flex: 0 0 28px; font-style: normal; height: 28px; place-items: center; }
+.m-co-step-done { color: hsl(var(--foreground)); }
+.m-co-step-done i { background: hsl(var(--m-green-fg)); border-color: hsl(var(--m-green-fg)); color: #fff; }
+.m-co-step-done::after { background: hsl(var(--m-green-fg)); }
+.m-co-step-current { color: hsl(var(--foreground)); }
+.m-co-step-current i { background: hsl(var(--m-blue-bg)); border-color: hsl(var(--m-blue-fg)); color: hsl(var(--m-blue-fg)); }
+.m-co-step-bad i { background: hsl(var(--m-red-fg)); border-color: hsl(var(--m-red-fg)); color: #fff; }
+.m-co-step-void i { background: hsl(var(--m-gray-fg)); border-color: hsl(var(--m-gray-fg)); color: #fff; }
+
+.m-co-lines td { padding: 6px 8px; }
+.m-co-lines .m-input { height: 32px; }
+.m-co-amount { text-align: right; }
+.m-co-up { color: hsl(var(--m-red-fg)); font-weight: 600; }
+.m-co-down { color: hsl(var(--m-green-fg)); font-weight: 600; }
+.m-co-description { margin: 12px 0 0; white-space: pre-wrap; }
+
+@media (max-width: 880px) {
+  .m-co-step::after { display: none; }
+}

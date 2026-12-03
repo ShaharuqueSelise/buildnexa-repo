@@ -202,16 +202,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -231,9 +253,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -362,6 +385,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -616,7 +669,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -673,7 +727,7 @@ const RFI_FIELDS =
   "createdByUserId createdByCompanyId createdByName createdAt openedDate answeredDate closedDate closedByUserId " +
   "officialResponseId officialAnswerText costImpact scheduleImpact costImpactAmount scheduleImpactDays internalNote " +
   "responseCount lastResponseAt isVoided voidReason " + ATTACHMENT_FIELDS;
-const RESPONSE_FIELDS = "ItemId rfiId rfiNumber body authorUserId authorCompanyId authorName authorRole postedAt isOfficial markedOfficialByUserId markedOfficialAt isVoided " + ATTACHMENT_FIELDS;
+const RESPONSE_FIELDS = "ItemId rfiId rfiNumber body authorUserId authorCompanyId authorName authorRole postedAt isOfficial markedOfficialByUserId markedOfficialAt mentionUserIds isVoided " + ATTACHMENT_FIELDS;
 const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary reason fromStatus toStatus";
 
 const COST_FIELDS = ["costImpact", "scheduleImpact", "costImpactAmount", "scheduleImpactDays"];
@@ -743,6 +797,32 @@ async function loadAnswered(db, c, rfiId) {
   const company = c.mine.companyId;
   c.answered = new Set(rows.filter((x) => !x.isVoided && (x.authorUserId === c.me.userId || (company && x.authorCompanyId === company))).map((x) => x.rfiId));
 }
+
+// ---------- @mentions in responses (Block A, part 3) ----------
+// The people a response may mention: everyone on the team who can open this RFI (the general
+// contractor, the designers and owner who read every RFI, and the subcontractor people it involves).
+function mentionable(c, r) {
+  return c.active
+    .filter((m) => canSee(r, { me: { userId: m.userId }, role: m.role, mine: m }))
+    .map((m) => ({ userId: m.userId, displayName: m.displayName ?? "", role: m.role, companyName: m.companyName ?? "" }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+const MAX_MENTIONS = 10;
+// Cleans what the browser sent: ids as strings, no doubles, at most ten, each a person who can open
+// the RFI; anyone else is refused by name.
+function mentionsInput(raw, c, r) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((v) => String(v ?? "").trim()).filter(Boolean))];
+  if (ids.length > MAX_MENTIONS) throw new Refused("TOO_MANY_MENTIONS", `At most ${MAX_MENTIONS} people can be mentioned in one response.`);
+  const allowed = new Set(mentionable(c, r).map((p) => p.userId));
+  for (const id of ids) {
+    if (allowed.has(id)) continue;
+    const who = memberOf(c, id)?.displayName || "That person";
+    throw new Refused("CANT_MENTION", `${who} can't open ${r.number || "this RFI"}, so can't be mentioned on it.`);
+  }
+  return ids;
+}
+// The mentions of one stored response, with today's names (someone who left the team is dropped).
+const mentionsOf = (c, row) => (Array.isArray(row.mentionUserIds) ? row.mentionUserIds : []).filter(Boolean).map((id) => memberOf(c, id)).filter(Boolean).map((m) => ({ userId: m.userId, displayName: m.displayName ?? "" }));
 
 function abilities(r, c) {
   const u = c.me.userId;
@@ -885,7 +965,8 @@ async function detail(db, c, rfiOrId) {
     rfi: present(r, c),
     can: abilities(r, c),
     files: await fileLinksFor(db, r, responses),
-    responses: responses.map(({ tenantRole: _t, ...x }) => x),
+    responses: responses.map(({ tenantRole: _t, ...x }) => ({ ...x, mentions: mentionsOf(c, x) })),
+    people: mentionable(c, r),
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus }))
@@ -983,6 +1064,12 @@ function notices(c, before, r, event, extra) {
       : r.status === "answered" ? `${num} was answered: please review and close`
       : `${num} is waiting for you`;
     add(r.ballInCourtUserId, "turn", title, `${r.subject}${due} · from ${who}${why}${files}`, true);
+  }
+  // Named with @ in a response: a bell and an email with the words.
+  if (extra.mentionUserIds?.length) {
+    const words = String(extra.body ?? "");
+    const quote = words ? ` · “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”` : "";
+    for (const u of extra.mentionUserIds) add(u, "mention", `${who} mentioned you on ${num}`, `${r.subject}${quote}${files}`, true);
   }
   if (event === "answered") add(r.createdByUserId, "decided", `Your ${num} was answered`, `${r.subject} · answered by ${extra.answeredBy || who}${files}`, true);
   if (event === "closed") add(r.createdByUserId, "decided", `Your ${num} was closed`, `${r.subject} · closed by ${who}`, true);
@@ -1235,6 +1322,7 @@ async function respond(db, me, args) {
   if (!body && (official || !attachments.length)) throw new Refused("BAD_BODY", official ? "Write the answer before marking it official." : "Write a response or add a file first.");
   if (body.length > 10000) throw new Refused("TOO_LONG", "A response can be at most 10 000 characters.");
   if (official && !(can.markOfficial || can.markOfficialOwn)) throw new Refused("OFFICIAL_NOT_ALLOWED", "Your role can't mark an answer as official.");
+  const mentionUserIds = mentionsInput(args.mentionUserIds, c, r);
   const now = new Date().toISOString();
   const responseId = await db.insert("RfiResponse", {
     tenantRole: me.tenantRole,
@@ -1250,6 +1338,7 @@ async function respond(db, me, args) {
     isOfficial: false,
     source: "app",
     attachments,
+    mentionUserIds,
     isVoided: false
   });
   const response = { ItemId: responseId, body, authorUserId: me.userId };
@@ -1270,7 +1359,7 @@ async function respond(db, me, args) {
   }
   const [, notified] = await Promise.all([
     history(db, c, r, official ? "answeredOfficially" : "responded", (official ? `${actor(c)} answered ${label(r)} and marked the answer official` : `${actor(c)} responded`) + withFiles(attachments.length), official ? { toStatus: "answered" } : {}),
-    tell(db, c, before, r, official ? "answered" : "responded", { files: attachments.length })
+    tell(db, c, before, r, official ? "answered" : "responded", { files: attachments.length, mentionUserIds, body })
   ]);
   return { ...(await detail(db, c, r)), notified };
 }
@@ -1504,7 +1593,7 @@ async function remindProject(db, project, rfis, now, out, options) {
         ButtonLabel: kind === "rfi.digest" ? "Open the overdue RFIs" : "Open the RFI",
         ButtonUrl: `${db.appUrl}${link}`,
         SettingsUrl: `${db.appUrl}/inbox?tab=settings`
-      }).then(() => { out.email += 1; }));
+      }, tenantRole).then(() => { out.email += 1; }));
     }
     for (const x of await Promise.allSettled(tasks)) if (x.status === "rejected") out.failed.push(String(x.reason?.message ?? x.reason).slice(0, 200));
   };

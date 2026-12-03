@@ -1,0 +1,22 @@
+{
+  "schemaName": "ChecklistTemplate",
+  "collectionName": "ChecklistTemplates",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "id",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "name",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "items",
+      "type": "String",
+      "isArray": true
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 // Company admin (ADM-01), built from the demo app's Company admin page (mock/src/mock/pages/
 // CompanyAdminPage.tsx): same layout, columns, buttons and dialogs, with real data from the
 // company-people Function. Built: People, Companies (partner companies; not in the demo app) and
-// Roles (read from the shared permission table). The other tabs say when they come.
+// Roles (read from the shared permission table) and Branding (Block B part 3). The other tabs say
+// when they come.
 import { useMemo, useState } from "react";
 import { Building2, Download, Loader2, Mail, RotateCcw, UserMinus, UserPlus, Users } from "lucide-react";
 import { useMyRoles } from "../profile/useCurrentUser";
@@ -20,6 +21,7 @@ import {
 import type { Company, Membership, Person, Project } from "./peopleApi";
 import { CompaniesTab } from "./CompaniesTab";
 import { RolesTab } from "./RolesTab";
+import { BrandingTab } from "./BrandingTab";
 import "./CompanyAdmin.css";
 import { SkTable, SkeletonPage } from "../../shared/m/Skeleton";
 
@@ -39,6 +41,7 @@ export function CompanyAdminPage() {
   const [tab, setTab] = useState<TabKey>("people");
   const people = usePeople(isAdmin);
   const own = people.data?.companies.find((c) => c.relation === "self");
+  const myName = people.data?.people.find((p) => p.isMe)?.displayName ?? "";
 
   if (!roles) {
     return <SkeletonPage kind="table" label={t("common.loading")} />;
@@ -80,7 +83,8 @@ export function CompanyAdminPage() {
       {tab === "people" ? <PeopleTab query={people} /> : null}
       {tab === "companies" ? (people.data ? <CompaniesTab data={people.data} /> : people.error ? <Note tone="danger">{(people.error as Error).message}</Note> : <SkTable label={t("common.loading")} />) : null}
       {tab === "roles" ? <RolesTab /> : null}
-      {tab === "reference" || tab === "branding" || tab === "languages" ? later("coadmin.whenPhase5") : null}
+      {tab === "branding" ? <BrandingTab myName={myName} /> : null}
+      {tab === "reference" || tab === "languages" ? later("coadmin.whenPhase5") : null}
       {tab === "security" || tab === "billing" || tab === "templates" ? later("coadmin.whenR2") : null}
     </div>
   );
@@ -262,7 +266,7 @@ function PeopleTab({ query }: { query: ReturnType<typeof usePeople> }) {
                       </div>
                     </td>
                     <td>{(p.language ?? "en").slice(0, 2).toUpperCase()}</td>
-                    <td className="m-muted">{st === "Invited" ? fmt(t("coadmin.invitedOn"), { date: shortDate(p.invitedAt) }) : shortDate(p.lastLoggedInTime)}</td>
+                    <td className="m-muted">{st === "Invited" ? fmt(t("coadmin.invitedOn"), { date: shortDate(p.invitedAt) }) : !p.accountState && query.accountsLoading ? "…" : shortDate(p.lastLoggedInTime)}</td>
                     <td><StatusBadge status={st} label={statusLabel(st)} /></td>
                     <td onClick={(e) => e.stopPropagation()} className="m-right">
                       {busy ? <Loader2 className="spin" size={16} /> : st === "Invited" ? (

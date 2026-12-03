@@ -11,6 +11,9 @@ import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { useCurrentUser, useMyRoles } from "../profile/useCurrentUser";
 import { accountCan, projectCan } from "../../lib/permissions";
+import { tradesOf } from "../../lib/trades";
+import type { TradeCategory } from "../../lib/trades";
+import type { ChecklistTemplate } from "../../lib/checklists";
 
 export type Stage = "preconstruction" | "construction" | "closeout" | "archived";
 
@@ -28,7 +31,22 @@ export type ProjectRow = {
   timezone?: string;
   contractValue?: number;
   createdByUserId?: string;
+  settings?: ProjectSettingsRow;
 };
+
+/** Project.settings as the gateway returns it (the Function fills in defaults; see ProjectSettingsView). */
+export type ProjectSettingsRow = {
+  rfiDefaultDueWorkingDays?: number;
+  submittalReviewWorkingDays?: number;
+  punchDefaultDueDays?: number;
+  /** Empty or missing = the default list (lib/trades DEFAULT_TRADES). */
+  trades?: TradeCategory[];
+  /** Checklist templates for punch items (Project settings > Checklists); none by default. */
+  punchChecklists?: ChecklistTemplate[];
+};
+
+/** The project's trade categories: its own list, else the defaults. */
+export const tradesOfProject = (p?: Pick<ProjectRow, "settings"> | null) => tradesOf(p?.settings);
 
 export type TeamRow = {
   ItemId: string;
@@ -40,6 +58,7 @@ export type TeamRow = {
   companyId?: string;
   companyName?: string;
   companyRelation?: string;
+  trade?: string;
   role: string;
   status?: string;
   joinedAt?: string;
@@ -71,8 +90,8 @@ export type CompanyRow = { ItemId: string; name: string; relation: string; brand
 type Workspace = { projects: ProjectRow[]; team: TeamRow[]; people: OrgMemberRow[]; companies: CompanyRow[] };
 
 const QUERY = `query workspace($input: DynamicQueryInput) {
-  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone contractValue createdByUserId } }
-  getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt } }
+  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone contractValue createdByUserId settings { rfiDefaultDueWorkingDays punchDefaultDueDays submittalReviewWorkingDays trades { code name colour isActive } punchChecklists { id name items } } } }
+  getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation trade role status joinedAt } }
   getOrgMembers(input: $input) { items { ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole isCompanyAdmin canCreateProjects status invitedAt joinedAt } }
   getCompanys(input: $input) { items { ItemId name relation brandColor isVoided address { city } tradeCodes } }
 }`;
@@ -102,7 +121,9 @@ async function loadWorkspace(partner: boolean): Promise<Workspace> {
   };
 }
 
-const KEY = ["workspace"] as const;
+/** The company read shared by the Projects, Directory and Company admin screens (one cache entry). */
+export const WORKSPACE_KEY = ["workspace"] as const;
+const KEY = WORKSPACE_KEY;
 
 /** The demo app's stage for a project (archived wins over the stored stage). */
 export function stageOf(p: ProjectRow): Stage {
@@ -158,10 +179,11 @@ const subscribe = (l: () => void) => {
 const COMPANY_ROLES = ["company-admin", "staff", "external"];
 
 /**
- * Everything the project screens need: the projects I can see, the current project, my role in
- * it and whether I may create projects or change its team.
+ * The company read itself: projects, teams, people and companies, one query shared by every screen
+ * that needs them (Projects, Directory, the switcher, Company admin). Staff and admins read it
+ * straight from the Data Gateway; partners through the projects Function.
  */
-export function useProjects() {
+export function useWorkspace() {
   const roles = useMyRoles();
   const me = useCurrentUser();
   const myUserId = String((me.data?.data as { itemId?: string } | undefined)?.itemId ?? "");
@@ -172,6 +194,15 @@ export function useProjects() {
   // A person from a partner company (subcontractor, design firm, owner): their projects only.
   const isPartner = Boolean(roles?.includes("external")) && !roles?.some((r) => r === "staff" || r === "company-admin");
   const query = useQuery({ queryKey: KEY, queryFn: () => loadWorkspace(isPartner), enabled: Boolean(roles && myUserId) && !platformOnly });
+  return { query, roles, myUserId, isPlatformAdmin, platformOnly, isPartner };
+}
+
+/**
+ * Everything the project screens need: the projects I can see, the current project, my role in
+ * it and whether I may create projects or change its team.
+ */
+export function useProjects() {
+  const { query, roles, myUserId, isPlatformAdmin, platformOnly, isPartner } = useWorkspace();
   const current = useSyncExternalStore(subscribe, () => memoryCurrent);
 
   const isAdmin = roles?.includes("company-admin") ?? false;
@@ -236,3 +267,44 @@ export const useCreateProject = () => useAction<NewProject, { projectId: string;
 export const useAddMembers = () => useAction<{ projectId: string; team: { orgMemberId: string; role: string }[] }>("addMembers");
 export const useSetProjectRole = () => useAction<{ projectId: string; projectMemberId: string; role: string }>("setRole");
 export const useRemoveMember = () => useAction<{ projectId: string; projectMemberId: string }>("removeMember");
+
+// ---------- project settings (Block A, Part 1; projects Function `settings` / `updateSettings`) ----------
+/** The settings as the Function presents them: every number filled in, the trade list cleaned. */
+export type ProjectSettingsView = {
+  rfiDefaultDueWorkingDays: number;
+  submittalReviewWorkingDays: number;
+  punchDefaultDueDays: number;
+  rfiManagerUserId: string;
+  drawingDistributionUserIds: string[];
+  disciplines: { code?: string; name?: string; sheetPrefix?: string }[];
+  trades: TradeCategory[];
+  /** True while the project has no list of its own and shows the defaults. */
+  tradesAreDefault: boolean;
+  punchChecklists: ChecklistTemplate[];
+  changeOrderApprover: string;
+};
+export type ProjectSettingsInput = Partial<Pick<ProjectSettingsView, "rfiDefaultDueWorkingDays" | "submittalReviewWorkingDays" | "punchDefaultDueDays" | "trades" | "punchChecklists">>;
+type SettingsAnswer = { settings: ProjectSettingsView; canEdit: boolean };
+
+const settingsKey = (projectId?: string) => ["projectSettings", projectId ?? ""] as const;
+
+export function useProjectSettings(projectId?: string) {
+  return useQuery({
+    queryKey: settingsKey(projectId),
+    queryFn: () => callFunction<SettingsAnswer>(FUNCTIONS.projects, { action: "settings", projectId }),
+    enabled: Boolean(projectId)
+  });
+}
+
+export function useUpdateProjectSettings(projectId?: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (settings: ProjectSettingsInput) => callFunction<{ settings: ProjectSettingsView; changed: string[] }>(FUNCTIONS.projects, { action: "updateSettings", projectId, settings }),
+    onSuccess: (r) => {
+      queryClient.setQueryData<SettingsAnswer>(settingsKey(projectId), (old) => ({ canEdit: old?.canEdit ?? true, settings: r.settings }));
+      // Project rows carry the settings too (punch due dates, trade colours), so the company read is refreshed.
+      void queryClient.invalidateQueries({ queryKey: KEY });
+      void queryClient.invalidateQueries({ queryKey: ["punch", projectId ?? ""] });
+    }
+  });
+}
