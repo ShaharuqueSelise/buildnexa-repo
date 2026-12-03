@@ -15,6 +15,9 @@
 //   { action: "start" | "markReady" | "close", projectId, itemId }                -> detail
 //   { action: "sendBack" | "reopen" | "void", projectId, itemId, reason }         -> detail
 //   { action: "comment", projectId, itemId, body }                                -> detail
+//   { action: "setChecklist", projectId, itemId, lines: [{ id?, text }] }          -> detail  (GC: the whole list)
+//   { action: "applyTemplate", projectId, itemId, templateId }                     -> detail  (GC: appends a template's lines)
+//   { action: "tickChecklist", projectId, itemId, entryId, done }                  -> detail  (GC or the assigned company)
 //   { action: "bulk", projectId, itemIds (1..50), op: "reassign" | "setDue" | "start" | "markReady" |
 //     "close" | "void", assigneeCompanyId?, assigneeUserId?, dueDate?, reason? }
 //                                                       -> { updated: [itemId], rejected: [{ itemId, number, code, error }] }
@@ -24,6 +27,12 @@
 // refuse anything else; a company's trade text (ProjectMember.trade) is mapped to a code when an
 // item goes to that company without a trade. Items from before the list hold free text; the screens
 // show it as is when it matches no category.
+// Checklists (Block A, Part 2): `checklist` is the handover list on the item ({ id, text, done,
+// doneByUserId, doneByName, doneAt }; doneAt is null until ticked, the gateway refuses "" as a
+// DateTime). The general contractor writes it (setChecklist, or
+// applyTemplate from Project.settings.punchChecklists); the GC and the assigned company tick lines.
+// markReady and close refuse with CHECKLIST_OPEN while a line is open ("2 of 5 still open"), the
+// bulk versions report the same per item. One history line per tick.
 // Pins (part 3): an item's place on a drawing is its live Pin row (not voided, on the sheet's
 // current revision). Pins are placed, moved and removed in the sheet viewer (drawings Function), so
 // `item.sheetId`, `item.pinId` and `item.sheetNumber` are read from the Pin and Sheet rows, and the
@@ -757,6 +766,9 @@ const ACTIVE = ["open", "inProgress", "readyForReview"];
 const PRIORITIES = ["low", "normal", "high"];
 const STATUS_LABEL = { open: "open", inProgress: "in progress", readyForReview: "ready for review", closed: "closed", void: "void" };
 const DEFAULT_DUE_WORKING_DAYS = 7;
+// Checklist limits (the same numbers as src/lib/checklists.ts).
+const CHECKLIST_MAX_LINES = 30;
+const CHECKLIST_LINE_MAX = 120;
 const BULK_MAX = 50;
 const BULK_OPS = ["reassign", "setDue", "start", "markReady", "close", "void"];
 const LINKED_IN_LIST = 300; // items whose thumbnails come with the list
@@ -767,10 +779,10 @@ const ITEM_FIELDS =
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt readyByUserId closedByUserId " +
   "reopenCount lastRejectReason afterPhotoSince photoExpected sheetId pinId notifyPending notifyPendingSince " +
-  "isVoided voidedAt voidedByUserId voidReason";
+  "checklist { id text done doneByUserId doneByName doneAt } isVoided voidedAt voidedByUserId voidReason";
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation trade role status joinedAt";
 const PHOTO_FIELDS = "ItemId linkedRecordType linkedRecordId linkRole fileId previewFileId thumbFileId caption takenAt uploadedAt uploadedByUserId uploadedByName isVoided";
-const COMMENT_FIELDS = "ItemId recordId body authorUserId authorCompanyId authorName postedAt isVoided";
+const COMMENT_FIELDS = "ItemId recordId body authorUserId authorCompanyId authorName postedAt mentionUserIds isVoided";
 const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary reason fromStatus toStatus";
 const PIN_FIELDS = "ItemId sheetId x y linkedRecordId toRevisionIndex isVoided createdAt";
 const SHEET_FIELDS = "ItemId sheetNumber title isVoided currentThumbFileId currentRevisionLabel";
@@ -817,7 +829,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team, companies] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } }", me.tenantRole, { ItemId: id }),
+    db.list("Project", "ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } }", me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id }),
     // The company records, for their trade tags (company admin > Companies); partner roles may not read them.
     db.list("Company", "ItemId tradeCodes", me.tenantRole).catch(() => [])
@@ -843,6 +855,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     archived,
     today: todayIn(project.timezone),
     trades: tradesOf(project.settings),
+    templates: templatesOf(project.settings),
     companyTrades: new Map(companies.map((co) => [co.ItemId, Array.isArray(co.tradeCodes) ? co.tradeCodes : []])),
     seesAll,
     seesAssigned,
@@ -863,6 +876,29 @@ function canSee(item, c) {
   if (c.seesAll) return true;
   if (c.seesAssigned) return ownCompany(item, c) || item.createdByUserId === c.me.userId;
   return false;
+}
+
+// The people a comment may mention: everyone on the team who can open this item (the GC roles, the
+// owner and designer who read every item, the assigned company's people and the item's creator).
+function mentionable(c, item) {
+  return c.active
+    .filter((m) => projectCan(m.role, "punch_item.view") || (projectCan(m.role, "punch_item.view_assigned") && (m.companyId === item.assigneeCompanyId || m.userId === item.createdByUserId)))
+    .map((m) => ({ userId: m.userId, displayName: m.displayName ?? "", role: m.role, companyName: m.companyName ?? "" }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+const MAX_MENTIONS = 10;
+// Cleans what the browser sent: ids as strings, no doubles, at most ten, each a person who can open
+// the item; anyone else is refused by name.
+function mentionsInput(raw, c, item) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((v) => String(v ?? "").trim()).filter(Boolean))];
+  if (ids.length > MAX_MENTIONS) throw new Refused("TOO_MANY_MENTIONS", `At most ${MAX_MENTIONS} people can be mentioned in one comment.`);
+  const allowed = new Set(mentionable(c, item).map((p) => p.userId));
+  for (const id of ids) {
+    if (allowed.has(id)) continue;
+    const who = memberOf(c, id)?.displayName || "That person";
+    throw new Refused("CANT_MENTION", `${who} can't open ${item.number}, so can't be mentioned on it.`);
+  }
+  return ids;
 }
 
 // Photos linked to items: { before: [], after: [] } per item id, newest first. After photos count
@@ -893,6 +929,9 @@ function abilities(item, c, photos) {
   return {
     edit: live && c.assigner,
     reassign: live && c.assigner,
+    setChecklist: live && c.assigner,
+    tickChecklist: live && work,
+    checklistOpen: openLines(item).length,
     start: open && s === "open" && work,
     markReady: open && (s === "open" || s === "inProgress") && work,
     close: live && c.gc,
@@ -904,6 +943,49 @@ function abilities(item, c, photos) {
     addAfterPhoto: open && (s === "open" || s === "inProgress") && work,
     hasAfterPhoto: hasAfter
   };
+}
+
+// ---------- the checklist ----------
+// The stored list, cleaned: Blocks returns null for an unset array and may add nulls.
+function checklistOf(item) {
+  return (Array.isArray(item.checklist) ? item.checklist : []).filter((e) => e && typeof e.text === "string" && e.text.trim()).map((e) => ({
+    id: String(e.id || ""),
+    text: String(e.text),
+    done: e.done === true,
+    doneByUserId: e.doneByUserId ?? "",
+    doneByName: e.doneByName ?? "",
+    doneAt: e.doneAt ?? ""
+  }));
+}
+// The shape the gateway stores: doneAt is a DateTime or null, never "" (the read shape above uses "").
+const storable = (e) => ({ id: e.id, text: e.text, done: !!e.done, doneByUserId: e.doneByUserId || "", doneByName: e.doneByName || "", doneAt: e.doneAt || null });
+
+const openLines = (item) => checklistOf(item).filter((e) => !e.done);
+
+// The templates the PM keeps in Project settings (projects Function templatesInput), cleaned.
+function templatesOf(settings) {
+  const raw = Array.isArray(settings?.punchChecklists) ? settings.punchChecklists : [];
+  return raw
+    .filter((tp) => tp && tp.id && tp.name)
+    .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) }))
+    .filter((tp) => tp.items.length);
+}
+
+// One line of text: 1-120 characters, spaces collapsed.
+function lineText(raw) {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!text) throw new Refused("BAD_CHECKLIST", "A checklist line needs some text.");
+  if (text.length > CHECKLIST_LINE_MAX) throw new Refused("BAD_CHECKLIST", `A checklist line is up to ${CHECKLIST_LINE_MAX} characters.`);
+  return text;
+}
+
+// Marked ready and close wait for the whole list: "2 of 5 still open: Area cleaned, Label fitted".
+function checklistRule(item, what) {
+  const all = checklistOf(item);
+  const open = all.filter((e) => !e.done);
+  if (!open.length) return;
+  const names = open.slice(0, 3).map((e) => e.text).join(", ") + (open.length > 3 ? ", …" : "");
+  throw new Refused("CHECKLIST_OPEN", `${item.number} can't be ${what} yet: ${open.length} of ${all.length} checklist lines still open (${names}).`);
 }
 
 // ---------- the assigned company and the ball ----------
@@ -1131,7 +1213,15 @@ async function detail(db, c, itemOrId) {
     comments: comments
       .filter((x) => !x.isVoided)
       .sort((a, b) => String(a.postedAt).localeCompare(String(b.postedAt)))
-      .map((x) => ({ ItemId: x.ItemId, body: x.body, authorUserId: x.authorUserId, authorName: x.authorName ?? "", postedAt: x.postedAt })),
+      .map((x) => ({
+        ItemId: x.ItemId,
+        body: x.body,
+        authorUserId: x.authorUserId,
+        authorName: x.authorName ?? "",
+        postedAt: x.postedAt,
+        mentions: (Array.isArray(x.mentionUserIds) ? x.mentionUserIds : []).filter(Boolean).map((id) => memberOf(c, id)).filter(Boolean).map((m) => ({ userId: m.userId, displayName: m.displayName ?? "" }))
+      })),
+    people: mentionable(c, item),
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus }))
@@ -1174,6 +1264,7 @@ async function list(db, me, args) {
     },
     defaultDueDate: defaultDue(c),
     defaultDueDays: defaultDueDays(c),
+    checklistTemplates: c.templates,
     companies: c.creator || c.assigner ? companiesOf(c) : [],
     trades: c.trades,
     suggestions: suggestionsOf(visible, c),
@@ -1513,6 +1604,7 @@ async function applyChange(db, c, item, op, args, photos) {
       if (s !== "open" && s !== "inProgress") throw wrongState(item, "marked ready");
       if (!can.markReady) throw new Refused("NOT_ALLOWED", "Only the assigned company or the general contractor marks this item ready.");
       if (!photos.after.length) throw new Refused("AFTER_PHOTO_REQUIRED", `Add an after photo of the fix to ${item.number} first.`);
+      checklistRule(item, "marked ready");
       const next = { ...item, status: "readyForReview" };
       const saved = await save(db, c, item, { status: "readyForReview", readyAt: now, readyByUserId: c.me.userId, ...verifierBall(c, next) }, "markedReady");
       await history(db, c, saved, "markedReady", `${actor(c)} marked ${item.number} ready for review${saved.ballInCourtName ? ` by ${saved.ballInCourtName}` : ""}`, { fromStatus: s, toStatus: "readyForReview" });
@@ -1522,6 +1614,7 @@ async function applyChange(db, c, item, op, args, photos) {
       if (!ACTIVE.includes(s)) throw wrongState(item, "closed");
       if (!can.close) throw new Refused("NOT_ALLOWED", "Only the superintendent or the project manager closes punch items.");
       if (!photos.after.length) throw new Refused("AFTER_PHOTO_REQUIRED", `Add an after photo before closing ${item.number} (you can take it yourself).`);
+      checklistRule(item, "closed");
       const saved = await save(db, c, item, { status: "closed", closedAt: now, closedByUserId: c.me.userId, ...NO_BALL }, "closed");
       await history(db, c, saved, "closed", `${actor(c)} closed ${item.number}`, { fromStatus: s, toStatus: "closed" });
       return saved;
@@ -1613,6 +1706,7 @@ async function comment(db, me, args) {
   }
   const body = longText(args.body, 2000);
   if (!body) throw new Refused("EMPTY_COMMENT", "Write a comment first.");
+  const mentionUserIds = mentionsInput(args.mentionUserIds, c, item);
   await db.insert("Comment", {
     tenantRole: me.tenantRole,
     projectId: c.projectId,
@@ -1626,10 +1720,105 @@ async function comment(db, me, args) {
     authorName: actor(c),
     postedAt: new Date().toISOString(),
     visibility: "all",
-    mentionUserIds: [],
+    mentionUserIds,
     isVoided: false
   });
-  return detail(db, c, item);
+  const [d, notified] = await Promise.all([detail(db, c, item), tellComment(db, c, item, body, mentionUserIds)]);
+  return { ...d, notified };
+}
+
+// Who hears about a comment: each mentioned person gets a bell and an email ("Tom mentioned you on
+// PI-004", with the words and a link); the person holding the ball gets a bell for every comment on
+// their item, no email, unless they were mentioned. The author hears nothing. Never fails the comment.
+async function tellComment(db, c, item, body, mentionUserIds) {
+  const result = { bell: 0, email: 0, failed: [] };
+  try {
+    const quote = `“${body.length > 200 ? `${body.slice(0, 200)}…` : body}”`;
+    const link = itemLink(c.projectId, item);
+    const messages = [];
+    for (const id of mentionUserIds) {
+      const m = memberOf(c, id);
+      if (!m || m.userId === c.me.userId) continue;
+      messages.push({ m, kind: "mention", title: `${actor(c)} mentioned you on ${item.number}`, body: `${headOf(item)} · ${quote}`, link, email: true });
+    }
+    const holder = memberOf(c, item.ballInCourtUserId);
+    if (holder && holder.userId !== c.me.userId && !mentionUserIds.includes(holder.userId)) {
+      messages.push({ m: holder, kind: "comment", title: `New comment on ${item.number}`, body: `${actor(c)}: ${quote}`, link, email: false });
+    }
+    await deliver(db, c.project, messages, result);
+  } catch (error) {
+    result.failed.push(String(error?.message ?? error).slice(0, 200));
+  }
+  return result;
+}
+
+// ---------- the checklist: set, apply a template, tick ----------
+async function checklistContext(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const item = await loadItem(db, c, args.itemId);
+  if (!ACTIVE.includes(item.status)) throw wrongState(item, "given a checklist");
+  return { c, item };
+}
+
+// The GC writes the whole list: lines keep their id (and their tick) when they come back, new ones get one.
+async function setChecklist(db, me, args) {
+  const { c, item } = await checklistContext(db, me, args);
+  if (!c.assigner) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager write the checklist.");
+  if (!Array.isArray(args.lines)) throw new Refused("BAD_CHECKLIST", "Send the checklist as a list of lines.");
+  if (args.lines.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Up to ${CHECKLIST_MAX_LINES} lines per checklist.`);
+  const current = new Map(checklistOf(item).map((e) => [e.id, e]));
+  const seen = new Set();
+  const next = [];
+  for (const raw of args.lines) {
+    const text = lineText(typeof raw === "string" ? raw : raw?.text);
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const kept = raw && typeof raw === "object" && raw.id ? current.get(String(raw.id)) : undefined;
+    next.push(kept ? { ...kept, text } : { id: crypto.randomUUID(), text, done: false, doneByUserId: "", doneByName: "", doneAt: null });
+  }
+  const before = checklistOf(item);
+  if (JSON.stringify(next) === JSON.stringify(before)) return detail(db, c, item);
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: String(before.length), after: String(next.length) });
+  const summary = next.length
+    ? `${actor(c)} set the checklist on ${item.number}: ${next.length} line${next.length === 1 ? "" : "s"}`
+    : `${actor(c)} removed the checklist from ${item.number}`;
+  await history(db, c, saved, "checklistSet", summary, { before: String(before.length), after: String(next.length) });
+  return detail(db, c, saved);
+}
+
+// Appends a template's lines (those not on the list yet).
+async function applyTemplate(db, me, args) {
+  const { c, item } = await checklistContext(db, me, args);
+  if (!c.assigner) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager write the checklist.");
+  const template = c.templates.find((tp) => tp.id === String(args.templateId ?? ""));
+  if (!template) throw new Refused("NOT_FOUND", "That checklist template is not in this project's settings.");
+  const before = checklistOf(item);
+  const have = new Set(before.map((e) => e.text.toLowerCase()));
+  const added = template.items.filter((text) => !have.has(text.toLowerCase())).map((text) => ({ id: crypto.randomUUID(), text, done: false, doneByUserId: "", doneByName: "", doneAt: null }));
+  if (!added.length) throw new Refused("NOTHING_TO_ADD", `Every line of "${template.name}" is on ${item.number} already.`);
+  const next = [...before, ...added];
+  if (next.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Up to ${CHECKLIST_MAX_LINES} lines per checklist; "${template.name}" would make ${next.length}.`);
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: String(before.length), after: String(next.length) });
+  await history(db, c, saved, "checklistSet", `${actor(c)} added the "${template.name}" checklist (${added.length} line${added.length === 1 ? "" : "s"}) to ${item.number}`, { before: String(before.length), after: String(next.length) });
+  return detail(db, c, saved);
+}
+
+// A tick (or untick) by the GC or the assigned company; one history line each.
+async function tickChecklist(db, me, args) {
+  const { c, item } = await checklistContext(db, me, args);
+  if (!(c.gc || (c.worker && ownCompany(item, c)))) throw new Refused("NOT_ALLOWED", "Only the assigned company and the general contractor tick the checklist.");
+  const list = checklistOf(item);
+  const at = list.findIndex((e) => e.id === String(args.entryId ?? ""));
+  if (at < 0) throw new Refused("NOT_FOUND", "That checklist line is gone; the list has been reloaded.");
+  const done = args.done !== false;
+  if (list[at].done === done) return detail(db, c, item);
+  const now = new Date().toISOString();
+  const next = list.map((e, i) => (i === at ? { ...e, done, doneByUserId: done ? c.me.userId : "", doneByName: done ? actor(c) : "", doneAt: done ? now : null } : e));
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: done ? "open" : "done", after: done ? "done" : "open" });
+  const left = next.filter((e) => !e.done).length;
+  await history(db, c, saved, done ? "checklistTicked" : "checklistUnticked", `${actor(c)} ${done ? "ticked" : "unticked"} "${list[at].text}" on ${item.number}${done && !left ? " (checklist complete)" : ""}`, { before: done ? "open" : "done", after: done ? "done" : "open" });
+  return detail(db, c, saved);
 }
 
 // ---------- bulk (up to 50 items per call; the page sends 200 in four calls) ----------
@@ -1877,6 +2066,9 @@ export default async function handler(input, ctx) {
     reopen: (args, { db, me }) => change("reopen")(db, me, args, mode),
     void: (args, { db, me }) => change("void")(db, me, args, mode),
     comment: (args, { db, me }) => comment(db, me, args),
+    setChecklist: (args, { db, me }) => setChecklist(db, me, args),
+    applyTemplate: (args, { db, me }) => applyTemplate(db, me, args),
+    tickChecklist: (args, { db, me }) => tickChecklist(db, me, args),
     bulk: (args, { db, me }) => bulk(db, me, args, mode)
   });
 }

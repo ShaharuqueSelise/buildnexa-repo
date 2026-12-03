@@ -28,6 +28,8 @@ import { personName, useProjects } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { AttachmentList, AttachmentPicker } from "../files/Attachments";
+import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
+import type { MentionPerson } from "../punch/Mentions";
 import type { PickedFile } from "../files/Attachments";
 import type { NewAttachment } from "../files/files";
 import { rfiUploadLinks, useRfi, useRfiAction, useRfiList } from "./rfisApi";
@@ -567,6 +569,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
   const action = useRfiAction(project.ItemId);
   const [tab, setTab] = useState<"responses" | "history">("responses");
   const [reply, setReply] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const [replyFiles, setReplyFiles] = useState<PickedFile[]>([]);
   const [replyUploading, setReplyUploading] = useState(false);
   const replyLinks = useMemo(() => rfiUploadLinks(project.ItemId, rfiId), [project.ItemId, rfiId]);
@@ -608,8 +611,9 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
     if (!text && (asOfficial || !replyFiles.length)) return;
     if (replyUploading) { toast(t("files.wait"), "warn"); return; }
     const attachments = replyFiles.length ? (replyFiles as NewAttachment[]) : undefined;
-    const done = await run({ action: "respond", rfiId: rfi.ItemId, body: text, asOfficial: asOfficial || undefined, attachments }, asOfficial ? t("rfi.toast.officialPosted") : t("rfi.toast.responded"));
-    if (done) { setReply(""); setReplyFiles([]); setAsOfficial(false); }
+    const mentionUserIds = mentionIds(text, mentioned);
+    const done = await run({ action: "respond", rfiId: rfi.ItemId, body: text, asOfficial: asOfficial || undefined, attachments, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined }, asOfficial ? t("rfi.toast.officialPosted") : t("rfi.toast.responded"));
+    if (done) { setReply(""); setMentioned([]); setReplyFiles([]); setAsOfficial(false); }
   }
   const canPost = !busy && !replyUploading && (asOfficial ? Boolean(reply.trim()) : Boolean(reply.trim() || replyFiles.length));
 
@@ -726,7 +730,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                             <span className="m-muted m-small">{fmtDateTime(r.postedAt)}</span>
                           </span>
                         </div>
-                        {r.body ? <p className="m-rfis-msg-text">{r.body}</p> : null}
+                        {r.body ? <p className="m-rfis-msg-text"><MentionText body={r.body} mentions={r.mentions ?? []} /></p> : null}
                         <AttachmentList items={r.attachments} links={detail.data.files} />
                         {mayMark ? (
                           <div className="m-row" style={{ marginTop: 8 }}>
@@ -742,7 +746,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                 </div>
                 {can.respond ? (
                   <div className="m-rfis-composer">
-                    <textarea className="m-input" value={reply} onChange={(e) => setReply(e.target.value)}
+                    <MentionBox t={t} value={reply} onChange={setReply} picked={mentioned} onPick={setMentioned} people={detail.data.people ?? []} disabled={busy}
                       placeholder={rfi.ballInCourtUserId === myUserId && rfi.ballInCourtRole === "assignee" ? t("rfi.replyAnswerPh") : t("rfi.replyPh")} />
                     <AttachmentPicker value={replyFiles} onChange={setReplyFiles} requestLinks={replyLinks} onBusyChange={setReplyUploading} toast={toast} compact />
                     <div className="m-row m-row-wrap m-rfis-composer-actions">

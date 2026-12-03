@@ -39,12 +39,17 @@ const dtos = {
   Discipline: [...str("code", "name", "sheetPrefix")],
   // A trade category for punch items (functions/_shared/trades.js): EL Electrical, #f59e0b, active.
   TradeCategory: [...str("code", "name", "colour"), ...bool("isActive")],
+  // One line of a punch item's checklist (Block A, Part 2): who ticked it and when.
+  ChecklistEntry: [...str("id", "text"), ...bool("done"), ...id("doneByUserId"), ...str("doneByName"), ...date("doneAt")],
+  // A checklist template the PM keeps in Project settings; `items` are the line texts.
+  ChecklistTemplate: [...str("id", "name"), f("items", "String", true)],
   ProjectSettings: [
     ...int("rfiDefaultDueWorkingDays", "submittalReviewWorkingDays", "punchDefaultDueDays"),
     ...id("rfiManagerUserId"),
     f("drawingDistributionUserIds", "ID", true),
     f("disciplines", "Discipline", true),
     f("trades", "TradeCategory", true), // empty = the default list (trades.js DEFAULT_TRADES)
+    f("punchChecklists", "ChecklistTemplate", true), // checklist templates for punch items (none by default)
     ...str("changeOrderApprover") // owner-viewer | project-manager
   ],
   Holiday: [...date("date"), ...str("name", "source")], // source: preset | custom
@@ -225,6 +230,7 @@ const entities = {
     ...date("markedOfficialAt"),
     ...str("source"), // app | email (R3)
     f("attachments", "Attachment", true),
+    f("mentionUserIds", "ID", true), // people named with @ in the response (Block A, part 3)
     ...bool("isVoided"),
     ...str("voidReason")
   ],
@@ -386,6 +392,9 @@ const entities = {
     // Created with a photo still uploading: the item says "photo missing" until one arrives.
     ...bool("photoExpected"),
     ...id("sheetId", "pinId"),
+    // The handover checklist (Block A, Part 2): the GC writes it, the GC and the assigned company tick;
+    // the item can't be marked ready or closed while a line is open.
+    f("checklist", "ChecklistEntry", true),
     // Batched "assigned to your company" notice (every 15 minutes, Part 4).
     ...bool("notifyPending"),
     ...date("notifyPendingSince"),

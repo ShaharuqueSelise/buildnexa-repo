@@ -18,6 +18,9 @@ import { photoRefusal, retryPhoto } from "../photos/photosApi";
 import { PUNCH_ACTIVE, addPunchPhoto, createPunch, dropCreate, refusalText, retryCreate, usePendingCreates, usePunchAction, usePunchItem, usePunchList } from "../punch/punchApi";
 import type { PunchCompany, PunchPhoto } from "../punch/punchApi";
 import { StatusPill } from "../punch/PunchPage";
+import { ChecklistBlock } from "../punch/Checklist";
+import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
+import type { MentionPerson } from "../punch/Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { fmtShortDate } from "../projects/ProjectsPage";
 import { AppBar, PunchLine, fmtWhen, live, sortByDue, toVerify } from "./fieldUi";
@@ -204,10 +207,12 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
 export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
   const { t, project, onNavigate } = ctx;
   const detail = usePunchItem(project.ItemId, id);
+  const list = usePunchList(project.ItemId);
   const action = usePunchAction(project.ItemId);
   const [reason, setReason] = useState<null | "sendBack" | "reopen">(null);
   const [why, setWhy] = useState("");
   const [comment, setComment] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const beforeInput = useRef<HTMLInputElement>(null);
   const afterInput = useRef<HTMLInputElement>(null);
   const d = detail.data;
@@ -242,6 +247,11 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
       ctx.toast(refusalText(e, t("common.error")), "warn");
       return false;
     }
+  };
+  const postComment = async () => {
+    if (!comment.trim() || busy) return;
+    const ok = await run({ action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: mentionIds(comment, mentioned) }, t("punch.commentPosted"));
+    if (ok) { setComment(""); setMentioned([]); }
   };
   const addPhotos = (role: "before" | "after", files: FileList | null) => {
     const good = [...(files ?? [])].filter((f) => !photoRefusal(f));
@@ -298,12 +308,27 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           </button>
         ) : null}
 
+        <ChecklistBlock
+          t={t}
+          entries={p.checklist ?? []}
+          canSet={can.setChecklist}
+          canTick={can.tickChecklist}
+          templates={list.data?.checklistTemplates ?? []}
+          busy={busy}
+          big
+          fmtWhen={fmtWhen}
+          onTick={(e, done) => void run({ action: "tickChecklist", itemId: p.ItemId, entryId: e.id, done }, fmt(t(done ? "punch.checklistTicked" : "punch.checklistUnticked"), { number: p.number }))}
+          onSetLines={(lines) => run({ action: "setChecklist", itemId: p.ItemId, lines }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+          onApplyTemplate={(templateId) => run({ action: "applyTemplate", itemId: p.ItemId, templateId }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+        />
+
         <div className="fld-actions">
           {can.start ? <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}><Play size={20} /> {t("fld.startWork")}</button> : null}
           {can.addAfterPhoto ? <button type="button" className={cx("fld-big", after.length ? "fld-secondary" : "fld-primary")} disabled={busy} onClick={() => afterInput.current?.click()}><Camera size={20} /> {t(after.length ? "fld.anotherAfter" : "punch.addAfter")}</button> : null}
-          {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto} onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
-          {can.close ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto} onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}><ClipboardCheck size={20} /> {t("punch.action.close")}</button> : null}
+          {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
+          {can.close ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}><ClipboardCheck size={20} /> {t("punch.action.close")}</button> : null}
           {(can.markReady || can.close) && !can.hasAfterPhoto ? <p className="fld-muted fld-center">{afterGoingUp ? t("punch.afterUploading") : t("punch.afterFirstNote")}</p> : null}
+          {(can.markReady || can.close) && can.hasAfterPhoto && can.checklistOpen > 0 ? <p className="fld-muted fld-center">{fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 })} · {t("punch.checklistFirst")}</p> : null}
           {(can.sendBack || can.reopen) && !reason ? (
             <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => setReason(can.sendBack ? "sendBack" : "reopen")}><RotateCcw size={20} /> {t(can.sendBack ? "punch.action.sendBack" : "punch.action.reopen")}…</button>
           ) : null}
@@ -328,11 +353,11 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           <div className="fld-card fld-comments">
             <b>{fmt(t("punch.comments"), { count: d.comments.length })}</b>
             {d.comments.slice(-2).map((c) => (
-              <div key={c.ItemId} className="fld-comment"><small>{c.authorName} · {fmtWhen(c.postedAt)}</small><p>{c.body}</p></div>
+              <div key={c.ItemId} className="fld-comment"><small>{c.authorName} · {fmtWhen(c.postedAt)}</small><p><MentionText body={c.body} mentions={c.mentions ?? []} /></p></div>
             ))}
             {can.comment ? (
-              <form className="fld-inline" onSubmit={(e) => { e.preventDefault(); if (comment.trim()) void run({ action: "comment", itemId: p.ItemId, body: comment.trim() }, t("punch.commentPosted")).then((ok) => ok && setComment("")); }}>
-                <input className="m-input fld-input" value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t("punch.commentPh")} maxLength={2000} enterKeyHint="send" />
+              <form className="fld-inline" onSubmit={(e) => { e.preventDefault(); void postComment(); }}>
+                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} disabled={busy} big up onSubmit={() => void postComment()} />
                 <button type="submit" className="fld-icon-btn fld-icon-primary" aria-label={t("punch.post")} disabled={busy || !comment.trim()}><Send size={18} /></button>
               </form>
             ) : null}

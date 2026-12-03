@@ -64,3 +64,26 @@
 .m-punch-pinprev-none { align-items: center; color: #ea580c; display: flex; height: 72px; justify-content: center; }
 .m-punch-pinprev-text { display: grid; gap: 2px; min-width: 0; }
 .m-punch-pinprev-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The handover checklist (Block A, Part 2): the item panel and the field app share it. */
+.m-checklist { background: hsl(var(--secondary) / .4); border-radius: 10px; margin-bottom: 16px; padding: 10px 12px; }
+.m-checklist-head { align-items: center; display: flex; justify-content: space-between; margin-bottom: 6px; }
+.m-checklist-head h4 { align-items: center; display: flex; font-size: 13px; gap: 6px; margin: 0; }
+.m-checklist-complete { color: hsl(var(--m-green-fg)); font-weight: 600; }
+.m-checklist-lines { list-style: none; margin: 0; padding: 0; }
+.m-checklist-lines li { align-items: center; border-top: 1px solid hsl(var(--border)); display: flex; gap: 6px; justify-content: space-between; padding: 6px 0; }
+.m-checklist-lines li:first-child { border-top: 0; }
+.m-checklist-lines .m-check { align-items: flex-start; flex: 1; min-width: 0; }
+.m-checklist-lines .m-check input { flex: none; margin-top: 2px; }
+.m-checklist-text { overflow-wrap: anywhere; }
+.m-checklist-ticked .m-checklist-text { color: hsl(var(--muted-foreground)); text-decoration: line-through; }
+.m-checklist-ticked .m-checklist-text small { text-decoration: none; }
+.m-checklist-edit { margin-top: 8px; }
+.m-checklist-edit textarea { margin-bottom: 8px; min-height: 64px; width: 100%; }
+.m-checklist-template { max-width: 240px; }
+.m-checklist-chip { align-items: center; color: hsl(var(--muted-foreground)); display: inline-flex; font-size: 11.5px; font-weight: 600; gap: 3px; }
+.m-checklist-big { padding: 14px; }
+.m-checklist-big .m-checklist-head h4 { font-size: 15px; }
+.m-checklist-big .m-checklist-lines li { padding: 10px 0; }
+.m-checklist-big .m-check { font-size: 15px; gap: 12px; }
+.m-checklist-big .m-check input { height: 22px; width: 22px; }

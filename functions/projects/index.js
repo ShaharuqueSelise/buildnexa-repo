@@ -993,7 +993,7 @@ async function removeMember(db, me, args) {
 // What a person from a partner company may see: only the projects they are on, those projects'
 // teams, the people on them and the companies involved. Company staff read these records directly
 // (Data Gateway rules allow staff and admins only), so this is the partners' only way in.
-const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } }";
+const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } }";
 const W_TEAM = "ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt";
 const W_PEOPLE = "ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole status joinedAt";
 const W_COMPANY = "ItemId name relation brandColor isVoided address { city } tradeCodes";
@@ -1036,7 +1036,12 @@ async function workspace(db, me) {
 // The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
 // read-only), changed by the project's own Project Manager (project.update). The rest of
 // ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
-const SETTINGS_FIELDS = "ItemId number name status settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } changeOrderApprover }";
+const SETTINGS_FIELDS = "ItemId number name status settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover }";
+// Checklist templates for punch items (Block A, Part 2; the same limits as src/lib/checklists.ts).
+const TEMPLATES_MAX = 20;
+const TEMPLATE_NAME_MAX = 60;
+const CHECKLIST_MAX_LINES = 30;
+const CHECKLIST_LINE_MAX = 120;
 const DAY_RULES = {
   rfiDefaultDueWorkingDays: { min: 1, max: 60, fallback: 7, label: "RFI response due" },
   submittalReviewWorkingDays: { min: 1, max: 60, fallback: 10, label: "Submittal review period" },
@@ -1078,6 +1083,9 @@ function presentSettings(settings) {
     disciplines: Array.isArray(s.disciplines) ? s.disciplines.filter(Boolean) : [],
     trades: tradesOf(s),
     tradesAreDefault: !(Array.isArray(s.trades) && s.trades.length),
+    punchChecklists: (Array.isArray(s.punchChecklists) ? s.punchChecklists : [])
+      .filter((tp) => tp && tp.id && tp.name)
+      .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) })),
     changeOrderApprover: s.changeOrderApprover || "owner-viewer"
   };
 }
@@ -1108,6 +1116,34 @@ function tradesInput(raw) {
   return out;
 }
 
+// The checklist templates people typed: unique names, 1-30 lines of up to 120 characters each.
+// A template keeps its id when it comes back (items pick templates by id), new ones get one.
+function templatesInput(raw, current) {
+  if (!Array.isArray(raw)) throw new Refused("BAD_TEMPLATES", "Send the checklist templates as a list.");
+  if (raw.length > TEMPLATES_MAX) throw new Refused("BAD_TEMPLATES", `Up to ${TEMPLATES_MAX} checklist templates per project.`);
+  const known = new Set(current.map((tp) => tp.id));
+  const names = new Set();
+  const out = [];
+  for (const tp of raw) {
+    const name = String(tp?.name ?? "").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > TEMPLATE_NAME_MAX) throw new Refused("BAD_TEMPLATE_NAME", `"${name}": a template name is 2-${TEMPLATE_NAME_MAX} characters.`);
+    if (names.has(name.toLowerCase())) throw new Refused("DUPLICATE_TEMPLATE", `Template "${name}" is listed twice.`);
+    names.add(name.toLowerCase());
+    const items = [];
+    for (const line of Array.isArray(tp?.items) ? tp.items : []) {
+      const text = String(line ?? "").replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      if (text.length > CHECKLIST_LINE_MAX) throw new Refused("BAD_TEMPLATE", `"${name}": a line is up to ${CHECKLIST_LINE_MAX} characters.`);
+      if (!items.some((x) => x.toLowerCase() === text.toLowerCase())) items.push(text);
+    }
+    if (!items.length) throw new Refused("BAD_TEMPLATE", `"${name}": give the template at least one line.`);
+    if (items.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_TEMPLATE", `"${name}": up to ${CHECKLIST_MAX_LINES} lines per template.`);
+    const id = tp?.id && known.has(String(tp.id)) ? String(tp.id) : crypto.randomUUID();
+    out.push({ id, name, items });
+  }
+  return out;
+}
+
 async function updateSettings(db, me, args) {
   const c = await settingsContext(db, me, args, { write: true });
   const input = args.settings ?? {};
@@ -1130,6 +1166,10 @@ async function updateSettings(db, me, args) {
       if (used.length) throw new Refused("TRADE_IN_USE", `${used.map((t) => `${t.code} ${t.name}`).join(", ")}: punch items use this trade. Switch it off instead of removing it.`);
     }
     if (JSON.stringify(trades) !== JSON.stringify(before.trades)) { next.trades = trades; changed.push("trades"); }
+  }
+  if (input.punchChecklists !== undefined) {
+    const templates = templatesInput(input.punchChecklists, before.punchChecklists);
+    if (JSON.stringify(templates) !== JSON.stringify(before.punchChecklists)) { next.punchChecklists = templates; changed.push("punchChecklists"); }
   }
   if (!changed.length) return { ok: true, settings: before, changed: [] };
   const { tradesAreDefault: _d, ...stored } = next;

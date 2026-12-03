@@ -73,7 +73,12 @@ export type RfiResponseRow = {
   isOfficial?: boolean;
   markedOfficialAt?: string;
   attachments?: Attachment[];
+  /** The people named with @ in the response (names as on the team today). */
+  mentions?: { userId: string; displayName: string }[];
 };
+
+/** Someone a response may mention: a person on the team who can open the RFI. */
+export type RfiPerson = { userId: string; displayName: string; role: string; companyName: string };
 
 export type RfiHistoryRow = {
   ItemId: string;
@@ -100,7 +105,7 @@ export type RfiCan = {
 };
 
 /** `files`: download links for the RFI's and its responses' files (they run out after an hour). */
-export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; history: RfiHistoryRow[]; files?: FileLinks };
+export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; people?: RfiPerson[]; history: RfiHistoryRow[]; files?: FileLinks };
 /** Who was told about a change (the Function sends the bell and emails itself). */
 export type RfiNotified = { bell: number; email: number; failed: string[] };
 export type RfiList = { role: string; canCreate: boolean; seesCost: boolean; seesInternal: boolean; rfis: RfiRow[] };
@@ -198,7 +203,7 @@ type ActionBody =
   | { action: "edit"; rfiId: string; changes: Partial<RfiInput> }
   | { action: "submit"; rfiId: string }
   | { action: "reassign"; rfiId: string; toUserId: string; note?: string }
-  | { action: "respond"; rfiId: string; body: string; asOfficial?: boolean; attachments?: NewAttachment[] }
+  | { action: "respond"; rfiId: string; body: string; asOfficial?: boolean; attachments?: NewAttachment[]; mentionUserIds?: string[] }
   | { action: "markOfficial"; rfiId: string; responseId: string }
   | { action: "askAgain"; rfiId: string; reason: string }
   | { action: "close"; rfiId: string }

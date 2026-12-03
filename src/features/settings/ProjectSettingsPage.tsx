@@ -11,6 +11,8 @@ import { AlertTriangle, Hash, ListChecks, MapPin, Plug, Plus, RotateCcw, Setting
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { DEFAULT_TRADES, MAX_TRADES, TRADE_CODE, TRADE_COLOUR, TRADE_NAME_MAX } from "../../lib/trades";
+import { CHECKLIST_MAX_LINES, TEMPLATES_MAX, TEMPLATE_NAME_MAX, linesOf } from "../../lib/checklists";
+import type { ChecklistTemplate } from "../../lib/checklists";
 import type { TradeCategory } from "../../lib/trades";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
 import { Badge, Button, Empty, KeyValue, Note, PageTitle, Panel, Toasts, Toggle, cx, fmt, useToasts } from "../../shared/m/ui";
@@ -25,12 +27,13 @@ import "./Settings.css";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
-type Section = "general" | "workflow" | "trades" | "numbering" | "costCodes" | "places" | "lists" | "roles" | "integrations" | "danger";
+type Section = "general" | "workflow" | "trades" | "checklists" | "numbering" | "costCodes" | "places" | "lists" | "roles" | "integrations" | "danger";
 
 const SECTIONS: { key: Section; labelKey: TranslationKey; icon: ReactNode; later?: TranslationKey }[] = [
   { key: "general", labelKey: "pset.sec.general", icon: <Settings2 size={16} /> },
   { key: "workflow", labelKey: "pset.sec.workflow", icon: <Timer size={16} /> },
   { key: "trades", labelKey: "pset.sec.trades", icon: <Wrench size={16} /> },
+  { key: "checklists", labelKey: "pset.sec.checklists", icon: <ListChecks size={16} /> },
   { key: "places", labelKey: "pset.sec.places", icon: <MapPin size={16} />, later: "pset.when.next" },
   { key: "numbering", labelKey: "pset.sec.numbering", icon: <Hash size={16} />, later: "coadmin.whenR2" },
   { key: "costCodes", labelKey: "pset.sec.costCodes", icon: <Tags size={16} />, later: "pset.when.budget" },
@@ -85,11 +88,13 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
         <div>
           {current.later ? <Note>{fmt(t("coadmin.notBuilt"), { when: t(current.later) })}</Note> : null}
           {section === "general" ? <General t={t} project={project} myRole={myRole} /> : null}
-          {section === "workflow" || section === "trades" ? (
+          {section === "workflow" || section === "trades" || section === "checklists" ? (
             settings.data ? (
               section === "workflow"
                 ? <Workflow t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
-                : <Trades t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
+                : section === "trades"
+                  ? <Trades t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
+                  : <Checklists t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
             ) : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />
           ) : null}
           {section === "roles" ? <RolesTab /> : null}
@@ -260,6 +265,65 @@ function Trades({ t, projectId, settings, canEdit, toast }: { t: T; projectId: s
       </div>
       {noneOn ? <div style={{ marginTop: 12 }}><Note tone="warn">{t("pset.tr.keepOne")}</Note></div> : null}
       <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{t("pset.tr.offHint")} {t("pset.tr.removeHint")} {fmt(t("pset.tr.max"), { max: MAX_TRADES })}</p>
+    </Panel>
+  );
+}
+
+// ---------- checklist templates (Block A, Part 2) ----------
+type TplRow = { key: number; id?: string; name: string; text: string };
+let nextTpl = 1;
+const tplRows = (list: ChecklistTemplate[]): TplRow[] => list.map((tp) => ({ key: nextTpl++, id: tp.id, name: tp.name, text: tp.items.join("\n") }));
+const tplPlain = (rows: TplRow[]): ChecklistTemplate[] => rows.map((r) => ({ id: r.id ?? "", name: r.name.replace(/\s+/g, " ").trim(), items: linesOf(r.text) }));
+const tplStored = (list: ChecklistTemplate[]) => list.map((tp) => ({ id: tp.id, name: tp.name, items: tp.items }));
+
+function tplProblem(r: TplRow, all: TplRow[], t: T): string {
+  const name = r.name.replace(/\s+/g, " ").trim();
+  if (name.length < 2 || name.length > TEMPLATE_NAME_MAX) return fmt(t("pset.cl.nameRule"), { max: TEMPLATE_NAME_MAX });
+  if (all.some((o) => o.key !== r.key && o.name.replace(/\s+/g, " ").trim().toLowerCase() === name.toLowerCase())) return t("pset.cl.dupName");
+  if (!linesOf(r.text).length) return t("pset.cl.linesRule");
+  return "";
+}
+
+function Checklists({ t, projectId, settings, canEdit, toast }: { t: T; projectId: string; settings: ProjectSettingsView; canEdit: boolean; toast: (text: string, tone?: ToastTone) => void }) {
+  const save = useUpdateProjectSettings(projectId);
+  const [rows, setRows] = useState<TplRow[]>(() => tplRows(settings.punchChecklists));
+  useEffect(() => setRows(tplRows(settings.punchChecklists)), [settings.punchChecklists]);
+  const dirty = JSON.stringify(tplPlain(rows)) !== JSON.stringify(tplStored(settings.punchChecklists));
+  const problems = rows.map((r) => tplProblem(r, rows, t));
+  const valid = problems.every((p) => !p);
+  const set = (key: number, change: Partial<TplRow>) => setRows(rows.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  const submit = () => {
+    save.mutate({ punchChecklists: tplPlain(rows) }, {
+      onSuccess: () => toast(t("pset.cl.saved")),
+      onError: (e) => toast(refusalText(e, t("common.error")), "warn")
+    });
+  };
+  return (
+    <Panel
+      title={t("pset.cl.title")}
+      actions={canEdit ? (
+        <>
+          <Button small variant="secondary" icon={<Plus size={13} />} disabled={rows.length >= TEMPLATES_MAX || save.isPending} onClick={() => setRows([...rows, { key: nextTpl++, name: "", text: "" }])}>{t("pset.cl.add")}</Button>
+          <Button small disabled={!dirty || !valid || save.isPending} onClick={submit}>{t("common.save")}</Button>
+        </>
+      ) : undefined}
+    >
+      <p className="m-muted m-small" style={{ marginTop: 0 }}>{t("pset.cl.text")}</p>
+      {!rows.length ? <Note tone="info">{t("pset.cl.none")}</Note> : null}
+      <div className="m-settings-templates">
+        {rows.map((r, i) => (
+          <div key={r.key} className="m-settings-template">
+            <div className="m-settings-template-head">
+              <input className={cx("m-input", problems[i] && problems[i] !== t("pset.cl.linesRule") && "m-settings-bad")} value={r.name} maxLength={TEMPLATE_NAME_MAX} disabled={!canEdit} placeholder={t("pset.cl.namePh")} aria-label={t("pset.cl.name")} onChange={(e) => set(r.key, { name: e.target.value })} />
+              <span className="m-small m-muted">{fmt(t("pset.cl.count"), { count: linesOf(r.text).length })}</span>
+              {canEdit ? <button type="button" className="m-icon-btn" title={t("pset.cl.remove")} aria-label={t("pset.cl.remove")} onClick={() => setRows(rows.filter((x) => x.key !== r.key))}><X size={15} /></button> : null}
+            </div>
+            <textarea className="m-input" value={r.text} rows={Math.min(Math.max(linesOf(r.text).length + 1, 3), 12)} disabled={!canEdit} placeholder={t("pset.cl.linesPh")} aria-label={t("pset.cl.lines")} onChange={(e) => set(r.key, { text: e.target.value })} />
+            {problems[i] ? <div className="m-small m-settings-bad">{problems[i]}</div> : null}
+          </div>
+        ))}
+      </div>
+      <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{fmt(t("pset.cl.max"), { max: TEMPLATES_MAX, lines: CHECKLIST_MAX_LINES })}</p>
     </Panel>
   );
 }

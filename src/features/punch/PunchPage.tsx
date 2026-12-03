@@ -30,6 +30,9 @@ import {
 import type { Tone, ToastTone } from "../../shared/m/ui";
 import { useProjects } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
+import { ChecklistBlock, ChecklistChip } from "./Checklist";
+import { MentionBox, MentionText, mentionIds } from "./Mentions";
+import type { MentionPerson } from "./Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { photoRefusal, retryPhoto } from "../photos/photosApi";
 import {
@@ -499,6 +502,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
                         <div className="m-strong">{p.title}</div>
                         <div className="m-small m-muted">
                           {p.trade ? <><TradeChip trades={data.trades} value={p.trade} /> · </> : null}
+                          {p.checklist?.length ? <><ChecklistChip entries={p.checklist} t={t} /> · </> : null}
                           {p.assigneeName || p.assigneeCompanyName}
                           {p.afterPhotos ? ` · ${t("punch.afterPhotoTick")}` : ""}
                           {p.reopenCount ? ` · ${fmt(t("punch.sentBackN"), { count: p.reopenCount })}` : ""}
@@ -628,7 +632,7 @@ function BoardView({ ctx, items, trades, photoQueue }: { ctx: Ctx; items: PunchR
                     onClick={() => onNavigate(`/punch/${p.ItemId}`)}
                   >
                     <div className="m-row" style={{ justifyContent: "space-between" }}>
-                      <span className="m-row" style={{ gap: 6 }}><span className="m-mono m-muted">{p.number}</span><TradeChip trades={trades} value={p.trade} /></span>
+                      <span className="m-row" style={{ gap: 6 }}><span className="m-mono m-muted">{p.number}</span><TradeChip trades={trades} value={p.trade} /><ChecklistChip entries={p.checklist} t={t} /></span>
                       {busy.has(p.ItemId) ? <Loader2 size={14} className="spin" /> : <PriorityPill priority={p.priority} t={t} />}
                     </div>
                     <div className="m-row" style={{ alignItems: "flex-start" }}>
@@ -1056,6 +1060,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   const action = usePunchAction(projectId);
   const [reason, setReason] = useState<null | "sendBack" | "reopen" | "void">(null);
   const [comment, setComment] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const [editing, setEditing] = useState(false);
   const [reassign, setReassign] = useState(false);
   const beforeInput = useRef<HTMLInputElement>(null);
@@ -1180,14 +1185,27 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
       </div>
       {d.pin ? <PinPreview pin={d.pin} t={t} onNavigate={onNavigate} /> : null}
 
+      <ChecklistBlock
+        t={t}
+        entries={p.checklist ?? []}
+        canSet={can.setChecklist}
+        canTick={can.tickChecklist}
+        templates={list?.checklistTemplates ?? []}
+        busy={busy}
+        fmtWhen={fmtDateTime}
+        onTick={(e, done) => void run({ action: "tickChecklist", itemId: p.ItemId, entryId: e.id, done }, fmt(t(done ? "punch.checklistTicked" : "punch.checklistUnticked"), { number: p.number }))}
+        onSetLines={(lines) => run({ action: "setChecklist", itemId: p.ItemId, lines }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+        onApplyTemplate={(templateId) => run({ action: "applyTemplate", itemId: p.ItemId, templateId }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+      />
+
       <div className="m-punch-actions">
         {can.start ? <Button icon={<Play size={15} />} disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}>{t("punch.action.start")}</Button> : null}
         {can.markReady ? (
           <Button
             variant="success"
             icon={<CheckCircle2 size={15} />}
-            disabled={busy || !can.hasAfterPhoto}
-            title={can.hasAfterPhoto ? t("punch.markReadyHint") : t("punch.needAfterFirst")}
+            disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0}
+            title={!can.hasAfterPhoto ? t("punch.needAfterFirst") : can.checklistOpen ? fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 }) : t("punch.markReadyHint")}
             onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}
           >
             {t("punch.action.markReady")}
@@ -1196,8 +1214,8 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         {can.close ? (
           <Button
             icon={<ClipboardCheck size={15} />}
-            disabled={busy || !can.hasAfterPhoto}
-            title={can.hasAfterPhoto ? t("punch.closeHint") : t("punch.closeNeedsAfter")}
+            disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0}
+            title={!can.hasAfterPhoto ? t("punch.closeNeedsAfter") : can.checklistOpen ? fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 }) : t("punch.closeHint")}
             onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}
           >
             {t("punch.action.close")}
@@ -1209,6 +1227,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         {busy ? <Loader2 size={16} className="spin" style={{ alignSelf: "center" }} /> : null}
         {!anything ? <span className="m-small m-muted" style={{ alignSelf: "center" }}><Lock size={12} /> {isActive(p.status) ? t("punch.viewOnly") : t("punch.nothingToDo")}</span> : null}
         {(can.markReady || can.close) && !can.hasAfterPhoto ? <span className="m-small m-muted" style={{ alignSelf: "center", flexBasis: "100%" }}>{t("punch.afterFirstNote")}</span> : null}
+        {(can.markReady || can.close) && can.hasAfterPhoto && can.checklistOpen > 0 ? <span className="m-small m-muted" style={{ alignSelf: "center", flexBasis: "100%" }}>{fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 })} · {t("punch.checklistFirst")}</span> : null}
       </div>
 
       <KeyValue items={[
@@ -1240,17 +1259,17 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           {d.comments.map((c) => (
             <div key={c.ItemId} className="m-msg">
               <div className="m-row" style={{ justifyContent: "space-between" }}><b>{c.authorName}</b><span className="m-small m-muted">{fmtDateTime(c.postedAt)}</span></div>
-              <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}>{c.body}</p>
+              <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}><MentionText body={c.body} mentions={c.mentions ?? []} /></p>
             </div>
           ))}
           {!d.comments.length ? <span className="m-muted m-small">{t("punch.noComments")}</span> : null}
         </div>
         {can.comment ? (
           <div className="m-row" style={{ marginTop: 10, alignItems: "flex-end" }}>
-            <textarea className="m-input" style={{ minHeight: 44 }} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t("punch.commentPh")} maxLength={2000} />
+            <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} disabled={busy} />
             <Button
               disabled={!comment.trim() || busy}
-              onClick={() => void run({ action: "comment", itemId: p.ItemId, body: comment.trim() }, t("punch.commentPosted")).then((ok) => ok && setComment(""))}
+              onClick={() => void run({ action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: mentionIds(comment, mentioned) }, t("punch.commentPosted")).then((ok) => { if (ok) { setComment(""); setMentioned([]); } })}
             >
               {t("punch.post")}
             </Button>

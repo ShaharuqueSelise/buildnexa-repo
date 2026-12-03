@@ -39,6 +39,11 @@
       "isArray": true
     },
     {
+      "name": "punchChecklists",
+      "type": "ChecklistTemplate",
+      "isArray": true
+    },
+    {
       "name": "changeOrderApprover",
       "type": "String",
       "isArray": false

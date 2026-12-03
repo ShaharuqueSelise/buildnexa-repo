@@ -312,3 +312,15 @@ button.m-card:hover, a.m-card:hover { box-shadow: 0 10px 26px rgba(15,23,42,.1);
   .m-sk-tr > :nth-child(n+2):not(:last-child) { display: none; }
   .m-sk-gallery { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 }
+
+/* @mentions in comment threads (punch, later RFIs and submittals). */
+.m-mention { background: hsl(var(--primary) / .14); border-radius: 4px; color: hsl(var(--primary)); font-weight: 600; padding: 0 3px; }
+.m-mention-box { flex: 1; min-width: 0; position: relative; }
+.m-mention-box textarea { display: block; width: 100%; }
+.m-mention-box-big textarea { resize: none; }
+.m-mention-menu { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 10px; box-shadow: 0 8px 24px hsl(0 0% 0% / .18); left: 0; margin-top: 4px; max-height: 220px; overflow: auto; position: absolute; right: 0; top: 100%; z-index: 30; }
+.m-mention-menu-up { bottom: 100%; margin-bottom: 4px; margin-top: 0; top: auto; }
+.m-mention-menu button { align-items: center; background: none; border: 0; color: inherit; cursor: pointer; display: flex; font: inherit; gap: 8px; padding: 9px 12px; text-align: left; width: 100%; }
+.m-mention-menu button[aria-selected="true"] { background: hsl(var(--secondary)); }
+.m-mention-menu button small { color: hsl(var(--muted-foreground)); }
+.m-mention-note, .m-mention-empty { color: hsl(var(--muted-foreground)); font-size: 13px; padding: 9px 12px; }

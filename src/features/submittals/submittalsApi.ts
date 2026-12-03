@@ -126,7 +126,7 @@ export type SubmittalStep = {
   dueDate: string;
 };
 
-export type SubmittalComment = { ItemId: string; body: string; attachments: Attachment[]; authorUserId: string; authorName: string; postedAt: string };
+export type SubmittalComment = { ItemId: string; body: string; attachments: Attachment[]; authorUserId: string; authorName: string; postedAt: string; mentions?: { userId: string; displayName: string }[] };
 export type SubmittalHistory = { ItemId: string; action: string; actorName?: string; at: string; summary?: string; reason?: string; fromStatus?: string; toStatus?: string };
 export type SubmittalNotified = { bell: number; email: number; failed: string[] };
 
@@ -138,6 +138,8 @@ export type SubmittalDetail = {
   can: SubmittalCan;
   steps: SubmittalStep[];
   comments: SubmittalComment[];
+  /** The people who can be mentioned in a comment on this submittal. */
+  people?: { userId: string; displayName: string; role: string; companyName: string }[];
   history: SubmittalHistory[];
   files: FileLinks;
 };
@@ -285,7 +287,7 @@ type ActionBody =
   | { action: "returnToSub"; submittalId: string; version?: number; comment: string }
   | { action: "decide"; submittalId: string; version?: number; decision: SubmittalDecision; comment?: string; attachments?: NewAttachment[] }
   | { action: "newRevision" | "void"; submittalId: string; version?: number; reason: string }
-  | { action: "comment"; submittalId: string; body: string; attachments?: NewAttachment[] }
+  | { action: "comment"; submittalId: string; body: string; attachments?: NewAttachment[]; mentionUserIds?: string[] }
   | { action: "distribute"; submittalId: string; userIds: string[]; note?: string };
 
 /** Runs one submittal action; the answer (the submittal's full detail) replaces the cached copy. */

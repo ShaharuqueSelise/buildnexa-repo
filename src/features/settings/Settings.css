@@ -27,3 +27,7 @@
   .m-settings-nav button { white-space: nowrap; }
   .m-settings-rule { grid-template-columns: 1fr; }
 }
+.m-settings-templates { display: grid; gap: 12px; }
+.m-settings-template { border: 1px solid hsl(var(--border)); border-radius: 10px; display: grid; gap: 8px; padding: 10px 12px; }
+.m-settings-template-head { align-items: center; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) auto auto; }
+.m-settings-template textarea { font-family: inherit; min-height: 72px; resize: vertical; width: 100%; }

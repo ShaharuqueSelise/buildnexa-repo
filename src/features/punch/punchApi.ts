@@ -25,6 +25,7 @@ import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
 import { tradesOfProject, useWorkspace } from "../projects/projectsApi";
 import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
 import { tradeCodeOf } from "../../lib/trades";
+import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
 import type { TradeCategory } from "../../lib/trades";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
@@ -49,6 +50,8 @@ export type PunchRow = {
   trade?: string;
   location?: string;
   dueDate?: string;
+  /** The handover checklist (Block A, Part 2); unset or empty = none. */
+  checklist?: ChecklistEntry[] | null;
   assigneeCompanyId: string;
   assigneeCompanyName?: string;
   assigneeUserId?: string;
@@ -98,6 +101,8 @@ export type PunchList = {
   companies: PunchCompany[];
   /** The project's trade categories (Project settings; the defaults when the project has none). */
   trades: TradeCategory[];
+  /** Checklist templates from Project settings (the GC applies one to an item). */
+  checklistTemplates: ChecklistTemplate[];
   suggestions: { titles: string[]; locations: string[]; lastCompanyId: string };
   items: PunchRow[];
 };
@@ -105,6 +110,11 @@ export type PunchList = {
 export type PunchCan = {
   edit: boolean;
   reassign: boolean;
+  /** The GC writes the list; the GC and the assigned company tick it. */
+  setChecklist: boolean;
+  tickChecklist: boolean;
+  /** Lines still open; mark ready and close wait for 0. */
+  checklistOpen: number;
   start: boolean;
   markReady: boolean;
   close: boolean;
@@ -118,7 +128,9 @@ export type PunchCan = {
 };
 
 export type PunchPhoto = { ItemId: string; role: "before" | "after"; caption: string; takenAt?: string; uploadedAt: string; uploadedByName: string; thumbUrl?: string; previewUrl?: string };
-export type PunchComment = { ItemId: string; body: string; authorUserId: string; authorName: string; postedAt: string };
+/** Someone a comment may mention: a person on the team who can open the item. */
+export type PunchPerson = { userId: string; displayName: string; role: string; companyName: string };
+export type PunchComment = { ItemId: string; body: string; authorUserId: string; authorName: string; postedAt: string; mentions: { userId: string; displayName: string }[] };
 export type PunchHistory = { ItemId: string; action: string; actorName?: string; at: string; summary?: string; reason?: string; fromStatus?: string; toStatus?: string };
 
 /** Where the item is pinned: the sheet's current thumbnail and the spot on it (0..1). */
@@ -133,6 +145,8 @@ export type PunchDetail = {
   pin?: PunchPin | null;
   photos: PunchPhoto[];
   comments: PunchComment[];
+  /** The people who can be mentioned in a comment on this item. */
+  people: PunchPerson[];
   history: PunchHistory[];
 };
 
@@ -172,7 +186,7 @@ const ROW_FIELDS =
   "ItemId projectId number seq version title description status priority trade location dueDate " +
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt " +
-  "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason";
+  "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason checklist { id text done doneByUserId doneByName doneAt }";
 const ROWS_QUERY = `query punchRows($input: DynamicQueryInput) { getPunchItems(input: $input) { items { ${ROW_FIELDS} } } }`;
 
 /** A stored item as the gateway returns it: without what the Function works out. */
@@ -277,6 +291,7 @@ function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined
     defaultDueDays: fn?.defaultDueDays ?? dueDays,
     companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active"), c.companies, trades),
     trades,
+    checklistTemplates: fn?.checklistTemplates ?? (c.project.settings?.punchChecklists ?? []).filter((tp) => tp && tp.id && tp.items?.length),
     suggestions: suggestionsOf(items, c.myUserId),
     items
   };
@@ -352,7 +367,10 @@ type ActionBody =
   | { action: "reassign"; itemId: string; assigneeCompanyId: string; assigneeUserId?: string }
   | { action: "start" | "markReady" | "close"; itemId: string }
   | { action: "sendBack" | "reopen" | "void"; itemId: string; reason: string }
-  | { action: "comment"; itemId: string; body: string };
+  | { action: "comment"; itemId: string; body: string; mentionUserIds?: string[] }
+  | { action: "setChecklist"; itemId: string; lines: { id?: string; text: string }[] }
+  | { action: "applyTemplate"; itemId: string; templateId: string }
+  | { action: "tickChecklist"; itemId: string; entryId: string; done: boolean };
 
 /** Runs one action on one item; the answer (the item's full detail) replaces the cached copies. */
 export function usePunchAction(projectId?: string) {

@@ -1,0 +1,37 @@
+{
+  "schemaName": "ChecklistEntry",
+  "collectionName": "ChecklistEntrys",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "id",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "text",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "done",
+      "type": "Boolean",
+      "isArray": false
+    },
+    {
+      "name": "doneByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "doneByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "doneAt",
+      "type": "DateTime",
+      "isArray": false
+    }
+  ]
+}

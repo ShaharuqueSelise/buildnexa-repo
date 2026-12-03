@@ -698,7 +698,7 @@ const SUB_FIELDS =
   "createdAt sentAt submittedAt forwardedAt decidedAt stepStartedAt decidedByUserId decidedByName isVoided voidedAt voidedByUserId voidReason";
 const REVIEW_FIELDS = `ItemId submittalId revision stepOrder stepType outcome comment attachments ${ATT} actorUserId actorName actorRole startedAt completedAt dueDate isVoided`;
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation trade role status joinedAt";
-const COMMENT_FIELDS = `ItemId recordId body attachments ${ATT} authorUserId authorCompanyId authorName postedAt isVoided`;
+const COMMENT_FIELDS = `ItemId recordId body attachments ${ATT} authorUserId authorCompanyId authorName postedAt mentionUserIds isVoided`;
 const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary reason fromStatus toStatus";
 const PREF_FIELDS = "ItemId userId emailEnabled reminderEmails";
 
@@ -811,6 +811,30 @@ function memberSees(m, s) {
   return projectCan(m.role, "submittal.view_own") && ownCompany(s, m.companyId);
 }
 const canSee = (s, c) => memberSees(c.mine, s);
+
+// ---------- @mentions in comments (Block A, part 3) ----------
+// The people a comment may mention: everyone on the team who can open this submittal.
+function mentionable(c, s) {
+  return c.active
+    .filter((m) => memberSees(m, s))
+    .map((m) => ({ userId: m.userId, displayName: m.displayName ?? "", role: m.role, companyName: m.companyName ?? "" }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+const MAX_MENTIONS = 10;
+// Cleans what the browser sent: ids as strings, no doubles, at most ten, each a person who can open
+// the submittal; anyone else is refused by name.
+function mentionsInput(raw, c, s) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((v) => String(v ?? "").trim()).filter(Boolean))];
+  if (ids.length > MAX_MENTIONS) throw new Refused("TOO_MANY_MENTIONS", `At most ${MAX_MENTIONS} people can be mentioned in one comment.`);
+  const allowed = new Set(mentionable(c, s).map((p) => p.userId));
+  for (const id of ids) {
+    if (allowed.has(id)) continue;
+    const who = memberOf(c, id)?.displayName || "That person";
+    throw new Refused("CANT_MENTION", `${who} can't open ${s.number}, so can't be mentioned on it.`);
+  }
+  return ids;
+}
+const mentionsOf = (c, row) => (Array.isArray(row.mentionUserIds) ? row.mentionUserIds : []).filter(Boolean).map((id) => memberOf(c, id)).filter(Boolean).map((m) => ({ userId: m.userId, displayName: m.displayName ?? "" }));
 
 function abilities(s, c) {
   const st = s.status;
@@ -1020,7 +1044,8 @@ async function detail(db, c, sOrId) {
       completedAt: x.completedAt,
       dueDate: x.dueDate ?? ""
     })),
-    comments: liveComments.map((x) => ({ ItemId: x.ItemId, body: x.body, attachments: x.attachments ?? [], authorUserId: x.authorUserId, authorName: x.authorName ?? "", postedAt: x.postedAt })),
+    comments: liveComments.map((x) => ({ ItemId: x.ItemId, body: x.body, attachments: x.attachments ?? [], authorUserId: x.authorUserId, authorName: x.authorName ?? "", postedAt: x.postedAt, mentions: mentionsOf(c, x) })),
+    people: mentionable(c, s),
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus })),
@@ -1548,6 +1573,7 @@ async function comment(db, me, args) {
   }
   const body = longText(args.body, 2000);
   if (!body) throw new Refused("EMPTY_COMMENT", "Write a comment first.");
+  const mentionUserIds = mentionsInput(args.mentionUserIds, c, s);
   const attachments = await acceptAttachments(db, me, c.projectId, args.attachments ?? [], []);
   await db.insert("Comment", {
     tenantRole: me.tenantRole,
@@ -1562,10 +1588,36 @@ async function comment(db, me, args) {
     authorName: actor(c),
     postedAt: new Date().toISOString(),
     visibility: "all",
-    mentionUserIds: [],
+    mentionUserIds,
     isVoided: false
   });
-  return detail(db, c, s);
+  const [d, notified] = await Promise.all([detail(db, c, s), tellComment(db, c, s, body, mentionUserIds)]);
+  return { ...d, notified };
+}
+
+// Who hears about a comment: each mentioned person gets a bell and an email with the words; the
+// person holding the ball gets a bell for every comment on their submittal, no email, unless they
+// were mentioned. The author hears nothing. Never fails the comment.
+async function tellComment(db, c, s, body, mentionUserIds) {
+  const result = { bell: 0, email: 0, failed: [] };
+  try {
+    const quote = `“${body.length > 200 ? `${body.slice(0, 200)}…` : body}”`;
+    const link = itemLink(c.projectId, s);
+    const messages = [];
+    for (const id of mentionUserIds) {
+      const m = memberOf(c, id);
+      if (!m || m.userId === c.me.userId) continue;
+      messages.push({ m, kind: "mention", title: `${actor(c)} mentioned you on ${s.number}`, body: `${headOf(s)} · ${quote}`, link, email: true });
+    }
+    const holder = memberOf(c, s.ballInCourtUserId);
+    if (holder && holder.userId !== c.me.userId && !mentionUserIds.includes(holder.userId) && memberSees(holder, s)) {
+      messages.push({ m: holder, kind: "comment", title: `New comment on ${s.number}`, body: `${actor(c)}: ${quote}`, link, email: false });
+    }
+    await deliver(db, { ...c.project, tenantRole: c.me.tenantRole }, messages, result);
+  } catch (error) {
+    result.failed.push(String(error?.message ?? error).slice(0, 200));
+  }
+  return result;
 }
 
 async function distribute(db, me, args) {

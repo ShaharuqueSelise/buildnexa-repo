@@ -673,7 +673,7 @@ const RFI_FIELDS =
   "createdByUserId createdByCompanyId createdByName createdAt openedDate answeredDate closedDate closedByUserId " +
   "officialResponseId officialAnswerText costImpact scheduleImpact costImpactAmount scheduleImpactDays internalNote " +
   "responseCount lastResponseAt isVoided voidReason " + ATTACHMENT_FIELDS;
-const RESPONSE_FIELDS = "ItemId rfiId rfiNumber body authorUserId authorCompanyId authorName authorRole postedAt isOfficial markedOfficialByUserId markedOfficialAt isVoided " + ATTACHMENT_FIELDS;
+const RESPONSE_FIELDS = "ItemId rfiId rfiNumber body authorUserId authorCompanyId authorName authorRole postedAt isOfficial markedOfficialByUserId markedOfficialAt mentionUserIds isVoided " + ATTACHMENT_FIELDS;
 const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary reason fromStatus toStatus";
 
 const COST_FIELDS = ["costImpact", "scheduleImpact", "costImpactAmount", "scheduleImpactDays"];
@@ -743,6 +743,32 @@ async function loadAnswered(db, c, rfiId) {
   const company = c.mine.companyId;
   c.answered = new Set(rows.filter((x) => !x.isVoided && (x.authorUserId === c.me.userId || (company && x.authorCompanyId === company))).map((x) => x.rfiId));
 }
+
+// ---------- @mentions in responses (Block A, part 3) ----------
+// The people a response may mention: everyone on the team who can open this RFI (the general
+// contractor, the designers and owner who read every RFI, and the subcontractor people it involves).
+function mentionable(c, r) {
+  return c.active
+    .filter((m) => canSee(r, { me: { userId: m.userId }, role: m.role, mine: m }))
+    .map((m) => ({ userId: m.userId, displayName: m.displayName ?? "", role: m.role, companyName: m.companyName ?? "" }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+const MAX_MENTIONS = 10;
+// Cleans what the browser sent: ids as strings, no doubles, at most ten, each a person who can open
+// the RFI; anyone else is refused by name.
+function mentionsInput(raw, c, r) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((v) => String(v ?? "").trim()).filter(Boolean))];
+  if (ids.length > MAX_MENTIONS) throw new Refused("TOO_MANY_MENTIONS", `At most ${MAX_MENTIONS} people can be mentioned in one response.`);
+  const allowed = new Set(mentionable(c, r).map((p) => p.userId));
+  for (const id of ids) {
+    if (allowed.has(id)) continue;
+    const who = memberOf(c, id)?.displayName || "That person";
+    throw new Refused("CANT_MENTION", `${who} can't open ${r.number || "this RFI"}, so can't be mentioned on it.`);
+  }
+  return ids;
+}
+// The mentions of one stored response, with today's names (someone who left the team is dropped).
+const mentionsOf = (c, row) => (Array.isArray(row.mentionUserIds) ? row.mentionUserIds : []).filter(Boolean).map((id) => memberOf(c, id)).filter(Boolean).map((m) => ({ userId: m.userId, displayName: m.displayName ?? "" }));
 
 function abilities(r, c) {
   const u = c.me.userId;
@@ -885,7 +911,8 @@ async function detail(db, c, rfiOrId) {
     rfi: present(r, c),
     can: abilities(r, c),
     files: await fileLinksFor(db, r, responses),
-    responses: responses.map(({ tenantRole: _t, ...x }) => x),
+    responses: responses.map(({ tenantRole: _t, ...x }) => ({ ...x, mentions: mentionsOf(c, x) })),
+    people: mentionable(c, r),
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus }))
@@ -983,6 +1010,12 @@ function notices(c, before, r, event, extra) {
       : r.status === "answered" ? `${num} was answered: please review and close`
       : `${num} is waiting for you`;
     add(r.ballInCourtUserId, "turn", title, `${r.subject}${due} · from ${who}${why}${files}`, true);
+  }
+  // Named with @ in a response: a bell and an email with the words.
+  if (extra.mentionUserIds?.length) {
+    const words = String(extra.body ?? "");
+    const quote = words ? ` · “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”` : "";
+    for (const u of extra.mentionUserIds) add(u, "mention", `${who} mentioned you on ${num}`, `${r.subject}${quote}${files}`, true);
   }
   if (event === "answered") add(r.createdByUserId, "decided", `Your ${num} was answered`, `${r.subject} · answered by ${extra.answeredBy || who}${files}`, true);
   if (event === "closed") add(r.createdByUserId, "decided", `Your ${num} was closed`, `${r.subject} · closed by ${who}`, true);
@@ -1235,6 +1268,7 @@ async function respond(db, me, args) {
   if (!body && (official || !attachments.length)) throw new Refused("BAD_BODY", official ? "Write the answer before marking it official." : "Write a response or add a file first.");
   if (body.length > 10000) throw new Refused("TOO_LONG", "A response can be at most 10 000 characters.");
   if (official && !(can.markOfficial || can.markOfficialOwn)) throw new Refused("OFFICIAL_NOT_ALLOWED", "Your role can't mark an answer as official.");
+  const mentionUserIds = mentionsInput(args.mentionUserIds, c, r);
   const now = new Date().toISOString();
   const responseId = await db.insert("RfiResponse", {
     tenantRole: me.tenantRole,
@@ -1250,6 +1284,7 @@ async function respond(db, me, args) {
     isOfficial: false,
     source: "app",
     attachments,
+    mentionUserIds,
     isVoided: false
   });
   const response = { ItemId: responseId, body, authorUserId: me.userId };
@@ -1270,7 +1305,7 @@ async function respond(db, me, args) {
   }
   const [, notified] = await Promise.all([
     history(db, c, r, official ? "answeredOfficially" : "responded", (official ? `${actor(c)} answered ${label(r)} and marked the answer official` : `${actor(c)} responded`) + withFiles(attachments.length), official ? { toStatus: "answered" } : {}),
-    tell(db, c, before, r, official ? "answered" : "responded", { files: attachments.length })
+    tell(db, c, before, r, official ? "answered" : "responded", { files: attachments.length, mentionUserIds, body })
   ]);
   return { ...(await detail(db, c, r)), notified };
 }
