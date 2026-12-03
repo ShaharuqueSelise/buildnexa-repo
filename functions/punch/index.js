@@ -227,16 +227,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -256,9 +278,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -387,6 +410,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -641,7 +694,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -1381,7 +1435,7 @@ async function deliver(db, project, messages, result, { reminder = false } = {})
       ButtonLabel: x.link.startsWith("/punch/") ? "Open the punch item" : "Open the punch list",
       ButtonUrl: `${db.appUrl}${x.link}`,
       SettingsUrl: `${db.appUrl}/inbox?tab=settings`
-    }).then(() => { result.email += 1; }));
+    }, project.tenantRole).then(() => { result.email += 1; }));
   }
   for (const r of await Promise.allSettled(tasks)) if (r.status === "rejected") result.failed.push(String(r.reason?.message ?? r.reason).slice(0, 200));
 }
@@ -1507,6 +1561,22 @@ async function create(db, me, args, mode = {}) {
   const pinAt = args.pin ? await checkPin(db, c, args.pin) : undefined;
   const withPhoto = args.withPhoto === true;
   if (!withPhoto && !pinAt) throw new Refused("PHOTO_OR_PIN", "Add a photo or pin it on a sheet, so the trade can find it.");
+  let saved = await insertItem(db, c, { v, who, clientRequestId, withPhoto, pinAt });
+  if (pinAt) {
+    const pinId = await placePin(db, c, pinAt, saved);
+    saved = await save(db, c, saved, { pinId }, "pinned");
+  }
+  const where = pinAt ? ` on ${pinAt.sheet.sheetNumber}` : saved.location ? ` at ${saved.location}` : "";
+  await history(db, c, saved, "created", `${actor(c)} created ${saved.number}${where} for ${saved.assigneeCompanyName}, due ${saved.dueDate}`, { toStatus: "open" });
+  if (!c.assignedOnSave) return { ...(await detail(db, c, saved)), created: true };
+  const [d, notified] = await Promise.all([detail(db, c, saved), tellPunch(db, c, [{ item: saved, event: "assigned" }])]);
+  return { ...d, created: true, notified };
+}
+
+// Numbers and writes one new open item (create and the import share it). `v` is itemInput's
+// answer, `who` assignment's. Told on save by the caller, or flagged for the 15-minute digest.
+async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, pinAt, told = c.assignedOnSave }) {
+  const me = c.me;
   const now = new Date().toISOString();
   const n = await allocateNumber(db, me, c.projectId, "punchItem", clientRequestId);
   const { tradeOfCompany, ...assigned } = who;
@@ -1534,8 +1604,8 @@ async function create(db, me, args, mode = {}) {
     photoExpected: withPhoto,
     sheetId: pinAt?.sheet.ItemId ?? "",
     pinId: "",
-    notifyPending: !c.assignedOnSave,
-    ...(c.assignedOnSave ? {} : { notifyPendingSince: now }), // a DateTime: never ""
+    notifyPending: !told,
+    ...(told ? {} : { notifyPendingSince: now }), // a DateTime: never ""
     isVoided: false
   };
   Object.assign(row, assigneeBall(c, row));
@@ -1543,16 +1613,69 @@ async function create(db, me, args, mode = {}) {
   row.lastChange = { kind: "created", nonce: crypto.randomUUID(), fromStatus: "", toStatus: "open", previousBallUserId: "", actorUserId: me.userId, reason: "" };
   // A failed save hands its number back, so the next try gets the same one (no gap).
   const itemId = await db.insert("PunchItem", row).catch((error) => giveBackNumber(db, me, c.projectId, "punchItem", n, error));
-  let saved = { ...row, ItemId: itemId };
-  if (pinAt) {
-    const pinId = await placePin(db, c, pinAt, saved);
-    saved = await save(db, c, saved, { pinId }, "pinned");
+  return { ...row, ItemId: itemId };
+}
+
+// ---------- the CSV import (Block B, part 2) ----------
+// The owner's defect list, pasted or picked as a CSV on the punch list page. The browser parses
+// and previews it and sends the rows in parts of IMPORT_MAX under one batch id; each row's request
+// id is the batch id plus its line, so a retried part returns the items the first try made and
+// never makes one twice. Every row is checked before anything is written: one bad row refuses the
+// whole part by its line number. Imported items have no photo or pin, so each needs a location;
+// the assigned companies hear through the 15-minute digest ("12 new punch items for …"), not one
+// bell per item.
+const IMPORT_MAX = 25;
+
+async function importItems(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.creator) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager import punch items.");
+  const batchId = text(args.batchId, 64);
+  if (!batchId || !/^[\w-]+$/.test(batchId)) throw new Refused("BAD_REQUEST", "Missing batch id. Reload the page and try again.");
+  const rows = Array.isArray(args.rows) ? args.rows : [];
+  if (!rows.length) throw new Refused("NO_ROWS", "There is nothing to import.");
+  if (rows.length > IMPORT_MAX) throw new Refused("TOO_MANY_ROWS", `Import at most ${IMPORT_MAX} rows per call; the page sends a long list in parts.`);
+  const source = text(args.source, 80);
+  // 1. every row checked, nothing written yet
+  const byName = new Map([...companiesOf(c).values()].map((co) => [co.companyName.trim().toLowerCase(), co.companyId]));
+  const seen = new Set();
+  const checked = rows.map((raw, i) => {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const line = Number.isInteger(Number(r.line)) && Number(r.line) > 0 ? Number(r.line) : i + 1;
+    try {
+      if (seen.has(line)) throw new Refused("BAD_REQUEST", "This line is in the list twice.");
+      seen.add(line);
+      const v = itemInput(
+        { title: r.title, description: r.description, priority: text(r.priority, 10) || "normal", location: r.location, trade: r.trade, ...(text(r.dueDate, 10) ? { dueDate: text(r.dueDate, 10) } : {}) },
+        {},
+        c
+      );
+      if (!v.location) throw new Refused("BAD_LOCATION", "Say where it is: an imported item has no photo or pin, so the location is how the trade finds it.");
+      const companyText = text(r.company, 120);
+      const companyId = text(r.companyId, 64) || byName.get(companyText.toLowerCase()) || "";
+      if (!companyId) throw new Refused("COMPANY_NOT_ON_PROJECT", companyText ? `"${companyText}" is not a subcontractor with people on this project's team.` : "Name the company that does the work.");
+      const who = assignment(c, companyId, text(r.assigneeUserId, 64) || undefined);
+      return { line, v, who, clientRequestId: `${batchId}:${line}` };
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      throw new Refused(error.code, `Row ${line}: ${error.message}`);
+    }
+  });
+  // 2. written in list order; a row an earlier try already made is answered as it is
+  const items = [];
+  let created = 0;
+  for (const r of checked) {
+    const earlier = await db.list("PunchItem", "ItemId number", me.tenantRole, { projectId: c.projectId, clientRequestId: r.clientRequestId });
+    if (earlier[0]) {
+      items.push({ line: r.line, itemId: earlier[0].ItemId, number: earlier[0].number, created: false });
+      continue;
+    }
+    const saved = await insertItem(db, c, { v: r.v, who: r.who, clientRequestId: r.clientRequestId, told: false });
+    const from = source ? ` from ${source}` : "";
+    await history(db, c, saved, "created", `${actor(c)} imported ${saved.number}${from} (row ${r.line}) at ${saved.location} for ${saved.assigneeCompanyName}, due ${saved.dueDate}`, { toStatus: "open" });
+    items.push({ line: r.line, itemId: saved.ItemId, number: saved.number, created: true });
+    created += 1;
   }
-  const where = pinAt ? ` on ${pinAt.sheet.sheetNumber}` : row.location ? ` at ${row.location}` : "";
-  await history(db, c, saved, "created", `${actor(c)} created ${row.number}${where} for ${row.assigneeCompanyName}, due ${row.dueDate}`, { toStatus: "open" });
-  if (!c.assignedOnSave) return { ...(await detail(db, c, saved)), created: true };
-  const [d, notified] = await Promise.all([detail(db, c, saved), tellPunch(db, c, [{ item: saved, event: "assigned" }])]);
-  return { ...d, created: true, notified };
+  return { ok: true, items, created, skipped: items.length - created };
 }
 
 async function edit(db, me, args) {
@@ -2057,6 +2180,7 @@ export default async function handler(input, ctx) {
     list: (args, { db, me }) => list(db, me, args),
     get: (args, { db, me }) => get(db, me, args),
     create: (args, { db, me }) => create(db, me, args, mode),
+    importItems: (args, { db, me }) => importItems(db, me, args),
     edit: (args, { db, me }) => edit(db, me, args),
     reassign: (args, { db, me }) => change("reassign")(db, me, args, mode),
     start: (args, { db, me }) => change("start")(db, me, args, mode),

@@ -27,6 +27,9 @@ import { DailyLogsPage } from "../../features/dailyLogs/DailyLogsPage";
 import { InboxPage } from "../../features/inbox/InboxPage";
 import { FieldPage } from "../../features/field/FieldPage";
 import { ProjectSettingsPage } from "../../features/settings/ProjectSettingsPage";
+import { ReportsPage } from "../../features/reports/ReportsPage";
+import { BudgetPage } from "../../features/budget/BudgetPage";
+import { ChangeOrdersPage } from "../../features/changeOrders/ChangeOrdersPage";
 import { setCurrentProject } from "../../features/projects/projectsApi";
 import { navItemFor } from "../layout/navItems";
 
@@ -35,7 +38,7 @@ const LOGIN_NOTICES: Record<string, TranslationKey> = {
   reset: "auth.noticeReset"
 };
 
-type PageProps = { onNavigate: (path: string) => void; params?: string[] };
+type PageProps = { onNavigate: (path: string) => void; params?: string[]; search?: string };
 
 // Pages get the router's navigate function; pages that don't need it ignore it.
 const protectedRoutes: Record<string, ComponentType<PageProps>> = {
@@ -52,6 +55,9 @@ const protectedRoutes: Record<string, ComponentType<PageProps>> = {
   "/projects": ProjectsPage,
   "/directory": DirectoryPage,
   "/settings": ProjectSettingsPage,
+  "/reports": ReportsPage,
+  "/budget": BudgetPage,
+  "/change-orders": ChangeOrdersPage,
   "/company": CompanyAdminPage,
   "/platform": PlatformAdminPage,
   "/spike": SpikePage,
@@ -59,7 +65,7 @@ const protectedRoutes: Record<string, ComponentType<PageProps>> = {
 };
 
 // Pages that also open one record by id: /rfis/<id> renders the /rfis page with params ["<id>"].
-const ROUTES_WITH_ID = new Set(["/rfis", "/submittals", "/photos", "/drawings", "/punch", "/daily-logs"]);
+const ROUTES_WITH_ID = new Set(["/rfis", "/submittals", "/photos", "/drawings", "/punch", "/daily-logs", "/change-orders"]);
 
 function matchRoute(path: string): { base: string; params: string[] } {
   if (protectedRoutes[path]) return { base: path, params: [] };
@@ -141,7 +147,7 @@ export function AppRouter() {
   return (
     <RequireAuth currentPath={`${path}${search}`} onNavigate={navigate}>
       <AppShell activePath={base} onNavigate={navigate}>
-        {Page ? <Page onNavigate={navigate} params={params} /> : <ComingSoonPage path={base} />}
+        {Page ? <Page onNavigate={navigate} params={params} search={search} /> : <ComingSoonPage path={base} />}
       </AppShell>
     </RequireAuth>
   );

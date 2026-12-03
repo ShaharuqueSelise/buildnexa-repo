@@ -13,7 +13,12 @@ export const FUNCTIONS = {
   drawings: "7c0a2741-b718-4e22-9143-4722044e442e",
   punch: "7781b02d-b33f-4d45-94e8-af4b04417c1a",
   dailyLogs: "c569204e-e924-4ea2-91fa-4e78829da33d",
-  submittals: "f990373c-930a-49ab-a4b1-8901f7363c80"
+  submittals: "f990373c-930a-49ab-a4b1-8901f7363c80",
+  // Block B, part 1: the reports Function (PDF reports kept in Storage, send, open).
+  reports: "9af211a9-0055-4758-91b7-c62175ac385f",
+  // Blocks C/D, basic version: the budget (cost codes, lines, lock) and change orders.
+  budget: "052996c3-8afc-4b26-b62f-5eb1311d6fb1",
+  changeOrders: "9baf2d8c-4321-4ba6-9ed3-18ead914b143"
 } as const;
 
 // Every Buildnexa Function answers { ok: true, ... } or { ok: false, code, error }.

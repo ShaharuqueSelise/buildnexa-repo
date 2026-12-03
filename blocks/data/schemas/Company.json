@@ -59,6 +59,16 @@
       "isArray": false
     },
     {
+      "name": "logoUrl",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "letterheadFooter",
+      "type": "String",
+      "isArray": false
+    },
+    {
       "name": "isVoided",
       "type": "Boolean",
       "isArray": false

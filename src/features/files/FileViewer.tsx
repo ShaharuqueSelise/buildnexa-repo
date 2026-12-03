@@ -5,6 +5,7 @@
 //
 // The file is read with the short-lived storage link (`load`); nothing is kept after closing.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { parseCsv } from "../../lib/csv";
 import type { ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, FileQuestion, Loader2, ZoomIn, ZoomOut } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
@@ -280,32 +281,6 @@ function ImageView({ url, name, zoom, onFail }: { url: string; name: string; zoo
       />
     </div>
   );
-}
-
-/** Splits CSV text into rows, keeping quoted commas and line breaks. Semicolon files (German Excel) work too. */
-export function parseCsv(text: string, maxRows: number) {
-  const nl = text.search(/\r?\n/);
-  const first = nl < 0 ? text.slice(0, 4000) : text.slice(0, nl);
-  const sep = (first.match(/;/g)?.length ?? 0) > (first.match(/,/g)?.length ?? 0) ? ";" : ",";
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-  for (let i = 0; i < text.length && rows.length < maxRows; i++) {
-    const ch = text[i]!;
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
-      else if (ch === '"') quoted = false;
-      else cell += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === sep) { row.push(cell); cell = ""; }
-    else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(cell); rows.push(row); row = []; cell = "";
-    } else cell += ch;
-  }
-  if ((cell || row.length) && rows.length < maxRows) { row.push(cell); rows.push(row); }
-  return rows;
 }
 
 function TextView({ url, csv, onFail }: { url: string; csv: boolean; onFail: () => void }) {

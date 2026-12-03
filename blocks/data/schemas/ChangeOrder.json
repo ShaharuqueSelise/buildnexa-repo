@@ -1,0 +1,202 @@
+{
+  "schemaName": "ChangeOrder",
+  "collectionName": "ChangeOrders",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "number",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "seq",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "version",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "revision",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "clientRequestId",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "title",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "description",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "reason",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "type",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "status",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "origin",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "rfiId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "rfiNumber",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "lines",
+      "type": "ChangeOrderLine",
+      "isArray": true
+    },
+    {
+      "name": "total",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "scheduleImpactDays",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "approverUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "approverName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "dueDate",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "submittedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "decidedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "submittedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "decidedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "decidedByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "decisionComment",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "ownerVisible",
+      "type": "Boolean",
+      "isArray": false
+    },
+    {
+      "name": "attachments",
+      "type": "Attachment",
+      "isArray": true
+    },
+    {
+      "name": "internalNote",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "budgetState",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "budgetError",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "budgetAppliedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "voidReason",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "searchText",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "lastChange",
+      "type": "LastChange",
+      "isArray": false
+    }
+  ]
+}

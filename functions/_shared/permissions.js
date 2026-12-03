@@ -101,7 +101,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.

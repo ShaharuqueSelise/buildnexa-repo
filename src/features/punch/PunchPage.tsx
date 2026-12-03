@@ -30,8 +30,10 @@ import {
 import type { Tone, ToastTone } from "../../shared/m/ui";
 import { useProjects } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
+import { visibleModules } from "../../app/layout/navItems";
 import { ChecklistBlock, ChecklistChip } from "./Checklist";
 import { MentionBox, MentionText, mentionIds } from "./Mentions";
+import { ImportDialog } from "./ImportDialog";
 import type { MentionPerson } from "./Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { photoRefusal, retryPhoto } from "../photos/photosApi";
@@ -159,6 +161,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<SortKey>("newest");
   const [quickOpen, setQuickOpen] = useState(() => search.get("new") === "1");
+  const [importOpen, setImportOpen] = useState(false);
 
   const data = list.data;
   const today = data?.today ?? ctx.today;
@@ -166,6 +169,8 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
   const trades = useMemo(() => data?.trades ?? [], [data]);
   const manage = data?.can.bulk ?? false;
   const seesAll = data?.can.seesAllCompanies ?? true;
+  // The PDF is built on the Reports page (Block B, part 1), for the roles whose menu has it.
+  const reportsPage = Boolean(data) && visibleModules({ projectRole: data?.role, isAdmin: false }).has("reports");
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -250,8 +255,9 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
         subtitle={seesAll ? t("punch.subtitle") : t("punch.subtitleSub")}
         actions={
           <>
-            <Button variant="secondary" icon={<FileText size={15} />} disabled title={t("punch.reportLater")}>{t("punch.report")} <ReleaseTag release="R2" /></Button>
+            {reportsPage ? <Button variant="secondary" icon={<FileText size={15} />} onClick={() => onNavigate(`/reports?kind=punch&status=${status === "" ? "all" : status === "closed" ? "closed" : "active"}${company ? `&company=${encodeURIComponent(company)}` : ""}`)} title={t("punch.reportLater")}>{t("punch.report")}</Button> : null}
             <Button variant="secondary" icon={<Download size={15} />} onClick={exportCsv} disabled={!filtered.length}>{t("coadmin.exportCsv")}</Button>
+            {data?.can.create ? <Button variant="secondary" icon={<Upload size={15} />} onClick={() => setImportOpen(true)} title={t("pimp.hint")}>{t("pimp.button")}</Button> : null}
             <Button icon={<Plus size={15} />} onClick={() => setQuickOpen(true)} disabled={!data?.can.create} title={createWhy ?? t("punch.quickHint")}>{t("punch.new")}</Button>
           </>
         }
@@ -329,6 +335,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
 
       {openId ? <PunchDrawer ctx={ctx} itemId={openId} list={data} photoQueue={photoQueue} onClose={() => onNavigate("/punch")} /> : null}
       {quickOpen && data ? <QuickCreate ctx={ctx} data={data} onClose={closeQuick} /> : null}
+      {importOpen && data ? <ImportDialog projectId={ctx.projectId} projectNumber={ctx.projectNumber} today={ctx.today} data={data} onClose={() => setImportOpen(false)} toast={ctx.toast} /> : null}
     </>
   );
 }
@@ -812,7 +819,7 @@ function CompanyView({ ctx, items, onFilter }: { ctx: Ctx; items: PunchRow[]; on
                 <td className="m-num m-hide-mobile">{r.closed}</td>
                 <td className="m-num m-strong">{r.total}</td>
                 <td className="m-hide-mobile" onClick={(e) => e.stopPropagation()}>
-                  <Button small variant="ghost" icon={<FileText size={14} />} disabled title={t("punch.reportLater")}>PDF <ReleaseTag release="R2" /></Button>
+                  <Button small variant="ghost" icon={<FileText size={14} />} onClick={() => ctx.onNavigate(`/reports?kind=punch&status=active&company=${encodeURIComponent(r.cid)}`)} title={t("punch.reportLater")}>PDF</Button>
                 </td>
               </tr>
             ))}

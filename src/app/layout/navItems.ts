@@ -43,10 +43,10 @@ export const navItems: readonly NavItem[] = [
   { href: "/punch", labelKey: "nav.punch", icon: ClipboardCheck, module: "punch", group: "project" },
   { href: "/photos", labelKey: "nav.photos", icon: Images, module: "photos", group: "project" },
   { href: "/documents", labelKey: "nav.documents", icon: FolderOpen, module: "documents", group: "project" },
-  { href: "/budget", labelKey: "nav.budget", icon: Wallet, module: "budget", group: "financials", phase: 4 },
-  { href: "/change-orders", labelKey: "nav.changeOrders", icon: Receipt, module: "changeOrders", group: "financials", phase: 4 },
+  { href: "/budget", labelKey: "nav.budget", icon: Wallet, module: "budget", group: "financials" },
+  { href: "/change-orders", labelKey: "nav.changeOrders", icon: Receipt, module: "changeOrders", group: "financials" },
   { href: "/directory", labelKey: "nav.directory", icon: Users, module: "directory", group: "projectAdmin" },
-  { href: "/reports", labelKey: "nav.reports", icon: LineChart, module: "reports", group: "projectAdmin", phase: 5 },
+  { href: "/reports", labelKey: "nav.reports", icon: LineChart, module: "reports", group: "projectAdmin" },
   { href: "/audit", labelKey: "nav.audit", icon: ScrollText, module: "audit", group: "projectAdmin", phase: 2 },
   { href: "/settings", labelKey: "nav.settings", icon: Settings, module: "settings", group: "projectAdmin" },
   { href: "/projects", labelKey: "nav.projects", icon: LayoutGrid, module: "portfolio", group: "workspace" },
@@ -58,13 +58,18 @@ export const navItems: readonly NavItem[] = [
 
 const ALL_PROJECT: ModuleKey[] = ["home", "drawings", "rfis", "submittals", "logs", "punch", "photos", "documents", "directory", "inbox", "portfolio", "field"];
 
-/** What each project role (ProjectMember.role) may open, as in the demo app. */
+/**
+ * What each project role (ProjectMember.role) may open, as in the demo app. Budget and change
+ * orders follow the permission table (functions/_shared/permissions.js): the budget is the PM's
+ * (the owner sees totals), change orders are read by every contractor role and the owner.
+ */
 const ROLE_MODULES: Record<string, ModuleKey[]> = {
   "project-manager": [...ALL_PROJECT, "budget", "changeOrders", "reports", "audit", "settings"],
-  superintendent: [...ALL_PROJECT, "budget", "changeOrders", "reports"],
-  "document-controller": [...ALL_PROJECT, "reports", "audit"],
-  "field-user": ["home", "drawings", "rfis", "submittals", "logs", "punch", "photos", "documents", "directory", "inbox", "portfolio", "field"],
-  "design-reviewer": ["home", "drawings", "rfis", "submittals", "punch", "photos", "documents", "directory", "inbox", "portfolio"],
+  superintendent: [...ALL_PROJECT, "changeOrders", "reports"],
+  "document-controller": [...ALL_PROJECT, "changeOrders", "reports", "audit"],
+  // Subcontractors and designers hold report.view_relevant: they build from what they see and receive company-filtered reports.
+  "field-user": ["home", "drawings", "rfis", "submittals", "logs", "punch", "photos", "documents", "reports", "directory", "inbox", "portfolio", "field"],
+  "design-reviewer": ["home", "drawings", "rfis", "submittals", "punch", "photos", "documents", "changeOrders", "reports", "directory", "inbox", "portfolio"],
   "owner-viewer": ["home", "drawings", "rfis", "submittals", "logs", "punch", "photos", "documents", "budget", "changeOrders", "reports", "directory", "inbox", "portfolio"]
 };
 const COMPANY_ADMIN: ModuleKey[] = ["portfolio", "companyAdmin", "inbox", "directory", "home"];

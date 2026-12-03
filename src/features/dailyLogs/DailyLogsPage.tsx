@@ -22,6 +22,7 @@ import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import { addDays, isWeekend, todayIso } from "../../lib/workdays";
+import { visibleModules } from "../../app/layout/navItems";
 import {
   Badge, Button, CompanyChip, Dialog, Empty, Field, KeyValue, Note, PageTitle, Panel, ProgressBar, ReleaseTag, Segmented, Select, Timeline, Toasts,
   colorFor, cx, downloadCsv, fmt, useToasts
@@ -122,6 +123,8 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
   const role = month.data?.role ?? day.data?.role ?? "";
   const writer = role === "project-manager" || role === "superintendent";
   const ownerOnly = role === "owner-viewer";
+  // The month's PDF is built on the Reports page (Block B, part 1), for the roles whose menu has it.
+  const reportsPage = Boolean(role) && visibleModules({ projectRole: role, isAdmin: false }).has("reports");
   const go = (d: string) => onNavigate(`/daily-logs/${d}`);
 
   const byDate = useMemo(() => new Map((month.data?.days ?? []).map((d) => [d.date, d] as const)), [month.data]);
@@ -161,7 +164,7 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
         actions={
           <>
             <Button variant="secondary" icon={<Wifi size={15} />} disabled title={t("dlog.offlineLater")}>{t("dlog.offline")} <ReleaseTag release="R3" /></Button>
-            {role !== "field-user" ? <Button variant="secondary" icon={<FileText size={15} />} disabled title={t("dlog.reportLater")}>{t("dlog.report")} <ReleaseTag release="R2" /></Button> : null}
+            {reportsPage ? <Button variant="secondary" icon={<FileText size={15} />} onClick={() => ctx.onNavigate(`/reports?kind=dailyLog&month=${ym}`)} title={t("dlog.reportLater")}>{t("dlog.report")}</Button> : null}
             <Button variant="secondary" icon={<Download size={15} />} onClick={exportMonth} disabled={!month.data}>CSV</Button>
           </>
         }

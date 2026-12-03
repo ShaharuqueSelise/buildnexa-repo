@@ -74,6 +74,8 @@ const dtos = {
   // Revision impact (docs/architecture/02-drawings.md §4.7): one area of a sheet that changed
   // between two revisions, as fractions 0..1 of the page (origin top left, like pins).
   ChangeArea: [f("x", "Float"), f("y", "Float"), f("w", "Float"), f("h", "Float")],
+  // One priced line of a change order (08-change-orders.md): the cost code it moves money on.
+  ChangeOrderLine: [...id("costCodeId"), ...str("costCode", "description"), f("amount", "Float")],
   // One version of a document (newest last). A restored version points at the same file.
   DocVersion: [
     ...int("versionNo"),
@@ -119,6 +121,9 @@ const entities = {
     f("address", "Address"),
     ...str("defaultLanguage", "brandColor", "status"), // status: active | inactive
     ...id("logoFileId"),
+    // Branding (Block B part 3): the logo's public link (a Public Storage file, so emails can show
+    // it) and the footer line on reports and emails ("" = built from legal name, address, VAT id).
+    ...str("logoUrl", "letterheadFooter"),
     ...bool("isVoided")
   ],
   // One row per person in the company organization (staff and outside parties).
@@ -471,6 +476,103 @@ const entities = {
   // live here; each company's crew lives in its own DailyLogCrew, so companies never overwrite each
   // other. Blocks has no unique index: when two people open an empty day at once, the log saved
   // first (CreatedDate, then ItemId) is the day's log and the other gets `duplicateOf`.
+  // A PDF report built in the browser (Block B, part 1): which register, with which filters, the
+  // file in Storage, who built it and who it was sent to. Read and written only through the
+  // reports Function (a report is seen by its builder, its recipients and the PM).
+  Report: [
+    ...PROJECT,
+    ...str("kind"), // punch | rfi | submittal | dailyLog
+    ...str("title", "subtitle", "filtersJson"),
+    ...id("companyId"), // set when the report is filtered to one company (its people may receive it)
+    ...str("companyName"),
+    ...id("fileId"),
+    ...str("fileName"),
+    ...int("sizeBytes", "pages", "rowCount"),
+    ...id("createdByUserId"),
+    ...str("createdByName"),
+    ...date("createdAt"),
+    f("sentToUserIds", "ID", true),
+    ...str("sentToNames"),
+    ...date("sentAt"),
+    ...bool("isVoided")
+  ],
+  // ---------- Budget and change orders (Blocks C/D, basic version; 07-budget.md, 08-change-orders.md) ----------
+  // Every row below is written only by the budget and change-orders Functions. Money is a Float in
+  // whole currency units (the Functions compute in integer cents and round once).
+  // A cost code of one project: "03 30 00 Cast-in-place concrete" in division "03 Concrete".
+  CostCode: [
+    ...PROJECT,
+    ...str("code", "name", "division"),
+    ...bool("isActive"),
+    ...int("sortOrder")
+  ],
+  // The project's one budget: draft while the PM fills it in, locked once approved. After the
+  // lock only approved change orders move it. `rev` +1 on every change (compare-and-set).
+  Budget: [
+    ...PROJECT,
+    ...str("status", "currency"), // status: draft | locked
+    ...int("rev", "lineCount"),
+    f("originalAmount", "Float"),
+    f("approvedChanges", "Float"),
+    f("pendingChanges", "Float"),
+    ...date("lockedAt", "unlockedAt"),
+    ...id("lockedByUserId"),
+    ...str("lockedByName")
+  ],
+  // One line per cost code: the original amount, what approved change orders added (from the
+  // ledger), and what pending ones would add.
+  BudgetLine: [
+    ...PROJECT,
+    ...id("budgetId", "costCodeId"),
+    ...str("costCode", "costCodeName", "division", "description"),
+    f("originalAmount", "Float"),
+    f("approvedChanges", "Float"),
+    f("pendingChanges", "Float"),
+    ...int("sortOrder"),
+    ...bool("createdByChangeOrder", "isVoided")
+  ],
+  // The ledger: one row per change order line applied to (or reversed from) a budget line. `key`
+  // = "<changeOrderId>:<costCodeId>:apply|reversal", so applying twice writes nothing twice.
+  BudgetLineChange: [
+    ...PROJECT,
+    ...str("key", "kind"), // kind: apply | reversal
+    ...id("budgetLineId", "costCodeId", "changeOrderId"),
+    ...str("changeOrderNumber"),
+    f("amount", "Float"),
+    ...date("appliedAt")
+  ],
+  // A change order: priced lines per cost code, sent to one approver (the owner for an owner
+  // change, the PM for an internal one), approved or rejected with a comment. The change event of
+  // the full design is folded in as `origin` + `rfiId` for this basic version.
+  ChangeOrder: [
+    ...PROJECT,
+    ...str("number"), // CO-004; empty while a draft (numbered on first save, like punch items)
+    ...int("seq", "version", "revision"),
+    ...str("clientRequestId", "title", "description", "reason"),
+    ...str("type", "status"), // type: owner | internal; status: draft | pending | approved | rejected | void
+    ...str("origin"), // rfi | owner | design | site | other
+    ...id("rfiId"),
+    ...str("rfiNumber"),
+    f("lines", "ChangeOrderLine", true),
+    f("total", "Float"),
+    ...int("scheduleImpactDays"),
+    ...id("approverUserId"),
+    ...str("approverName"),
+    ...str("dueDate"), // yyyy-MM-dd, five working days after submit
+    ...id("createdByUserId"),
+    ...str("createdByName"),
+    ...date("createdAt", "submittedAt", "decidedAt"),
+    ...id("submittedByUserId", "decidedByUserId"),
+    ...str("decidedByName", "decisionComment"),
+    ...bool("ownerVisible"),
+    f("attachments", "Attachment", true),
+    ...str("internalNote"),
+    // Has the approved amount reached the budget? not_applied | applied | reversed | failed.
+    ...str("budgetState", "budgetError"),
+    ...date("budgetAppliedAt"),
+    ...str("voidReason", "searchText"),
+    f("lastChange", "LastChange")
+  ],
   DailyLog: [
     ...PROJECT,
     ...str("logDate", "status"), // logDate: yyyy-MM-dd in the project's timezone; status: draft | submitted
@@ -586,7 +688,16 @@ const access = {
   DailyLog: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   DailyLogCrew: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Own settings, read and saved through the projects Function (the caller's id from their token).
-  NotificationPreference: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
+  NotificationPreference: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Reports: only through the reports Function (builder, recipients and the PM).
+  Report: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Budget and change orders: only through the budget and change-orders Functions (the PM edits,
+  // the superintendent reads, the owner sees division totals and owner change orders only).
+  CostCode: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  Budget: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  BudgetLine: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  BudgetLineChange: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  ChangeOrder: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
 };
 
 const security = [];

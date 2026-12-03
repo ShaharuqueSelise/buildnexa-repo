@@ -87,3 +87,20 @@
 .m-checklist-big .m-checklist-lines li { padding: 10px 0; }
 .m-checklist-big .m-check { font-size: 15px; gap: 12px; }
 .m-checklist-big .m-check input { height: 22px; width: 22px; }
+
+/* Import CSV dialog (Block B, part 2) */
+.m-import { display: grid; gap: 12px; }
+.m-import-source { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.m-import-paste { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; min-height: 96px; resize: vertical; }
+.m-import-pick { display: grid; gap: 8px; justify-items: start; }
+.m-import-header { display: flex; align-items: center; gap: 6px; color: hsl(var(--muted-foreground)); }
+.m-import-map { display: grid; gap: 8px 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.m-import-preview { max-height: 46vh; overflow: auto; }
+.m-import-preview .m-table td { padding: 8px 12px; vertical-align: top; }
+.m-import-preview .m-table th { padding: 8px 12px; position: sticky; top: 0; z-index: 1; }
+.m-import-bad td { background: hsl(var(--destructive) / .06); }
+.m-import-problem { color: hsl(var(--destructive)); font-size: 12px; }
+.m-import-foot { flex: 1; }
+@media (max-width: 720px) {
+  .m-import-source { grid-template-columns: 1fr; }
+}

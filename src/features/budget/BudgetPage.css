@@ -1,0 +1,46 @@
+/* Budget page (Block D, basic). Prefix: m-budget- (from mock/src/mock/pages/Budget.css). */
+.m-budget-lock { align-items: center; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin-bottom: 16px; padding: 12px 16px; }
+.m-budget-lock-on { background: hsl(var(--m-green-bg)); color: hsl(var(--m-green-fg)); }
+.m-budget-lock-off { background: hsl(var(--m-amber-bg)); color: hsl(var(--m-amber-fg)); }
+.m-budget-lock b { display: block; font-size: 14px; }
+.m-budget-lock span { font-size: 13px; }
+.m-budget-lock-text { align-items: center; display: flex; gap: 12px; }
+
+.m-budget-table td, .m-budget-table th { padding: 8px 10px; }
+.m-budget-table .m-budget-code { white-space: nowrap; }
+.m-budget-table .m-budget-code .m-badge { margin-left: 4px; }
+.m-budget-table .m-budget-desc { max-width: 280px; min-width: 160px; }
+.m-budget-expand { background: transparent; border: 0; border-radius: 6px; color: inherit; display: inline-grid; height: 22px; margin-right: 4px; place-items: center; vertical-align: middle; width: 22px; }
+.m-budget-expand:hover { background: hsl(var(--secondary)); }
+.m-budget-expand:disabled { opacity: .3; cursor: default; }
+.m-budget-detail td { background: hsl(var(--secondary) / .35); }
+.m-budget-colist { display: grid; gap: 6px; padding: 4px 0 4px 26px; }
+.m-budget-colist-row { align-items: center; display: grid; gap: 10px; grid-template-columns: 80px minmax(0, 1fr) auto auto; }
+.m-budget-pos { color: hsl(var(--m-green-fg)); font-weight: 600; }
+.m-budget-neg { color: hsl(var(--m-red-fg)); font-weight: 600; }
+.m-budget-pending { color: hsl(var(--m-amber-fg)); font-weight: 600; }
+.m-budget-edit { height: 30px; max-width: 130px; text-align: right; }
+.m-budget-editbtn { background: transparent; border: 1px dashed transparent; border-radius: 6px; color: inherit; font: inherit; font-variant-numeric: tabular-nums; padding: 2px 6px; }
+.m-budget-editbtn:not(:disabled):hover { border-color: hsl(var(--primary)); cursor: text; }
+.m-budget-editbtn:disabled { cursor: default; }
+.m-budget-seed { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; }
+.m-budget-seed > span { flex: 1 1 260px; }
+
+.m-budget-ownerco { align-items: center; display: flex; gap: 8px; justify-content: space-between; text-align: left; width: 100%; }
+.m-budget-ownerco .m-row { gap: 8px; }
+
+.m-budget-codeform { align-items: end; background: hsl(var(--secondary) / .4); border-radius: 10px; display: grid; gap: 10px; grid-template-columns: 140px minmax(0, 1fr) minmax(0, 1fr) auto; padding: 12px; }
+.m-budget-codes { max-height: 360px; overflow: auto; }
+.m-budget-code-off td { color: hsl(var(--muted-foreground)); text-decoration: line-through; }
+.m-budget-code-off td:nth-child(4), .m-budget-code-off td:nth-child(5) { text-decoration: none; }
+
+.m-budget-map { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.m-budget-row-bad td { background: hsl(var(--m-red-bg) / .55); }
+.m-budget-drop { align-items: center; border: 2px dashed hsl(var(--border)); border-radius: 12px; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 14px; }
+
+@media (max-width: 880px) {
+  .m-budget-map { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .m-budget-codeform { grid-template-columns: 1fr; }
+  .m-budget-colist-row { grid-template-columns: 70px minmax(0, 1fr) auto; }
+  .m-budget-colist-row > :nth-child(3) { display: none; }
+}

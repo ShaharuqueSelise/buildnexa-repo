@@ -1,0 +1,77 @@
+{
+  "schemaName": "BudgetLine",
+  "collectionName": "BudgetLines",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "budgetId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "costCodeId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "costCode",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "costCodeName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "division",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "description",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "originalAmount",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "approvedChanges",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "pendingChanges",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "sortOrder",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "createdByChangeOrder",
+      "type": "Boolean",
+      "isArray": false
+    },
+    {
+      "name": "isVoided",
+      "type": "Boolean",
+      "isArray": false
+    }
+  ]
+}

@@ -386,6 +386,33 @@ export function usePunchAction(projectId?: string) {
   });
 }
 
+// ---------- the CSV import (Block B, part 2) ----------
+export type ImportRow = { line: number; title: string; location: string; company: string; trade?: string; priority?: string; dueDate?: string; description?: string };
+export type ImportResult = { items: { line: number; itemId: string; number: string; created: boolean }[]; created: number; skipped: number };
+export const IMPORT_PER_CALL = 25;
+export const IMPORT_MAX_ROWS = 200;
+
+/**
+ * Sends the rows in parts under one batch id. A part the server refuses stops the run with its
+ * error ("Row 7: …"); the parts before it are kept, and running the same batch again skips what
+ * was made (each row's request id is the batch id plus its line). `onProgress` gets the rows done.
+ */
+export async function runImport(queryClient: QueryClient, projectId: string, batchId: string, source: string, rows: ImportRow[], onProgress?: (done: number) => void): Promise<ImportResult> {
+  const out: ImportResult = { items: [], created: 0, skipped: 0 };
+  try {
+    for (let i = 0; i < rows.length; i += IMPORT_PER_CALL) {
+      const r = await call<ImportResult>({ action: "importItems", projectId, batchId, source, rows: rows.slice(i, i + IMPORT_PER_CALL) });
+      out.items.push(...r.items);
+      out.created += r.created;
+      out.skipped += r.skipped;
+      onProgress?.(Math.min(rows.length, i + IMPORT_PER_CALL));
+    }
+  } finally {
+    if (out.items.length) void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+  }
+  return out;
+}
+
 export type BulkResult = { updated: string[]; rejected: { itemId: string; number: string; code: string; error: string }[] };
 
 /** One change on many items, BULK_PER_CALL per call. Items another call refused are listed, not lost. */
