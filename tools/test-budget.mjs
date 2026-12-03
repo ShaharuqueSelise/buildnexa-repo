@@ -65,6 +65,7 @@ globalThis.fetch = async (url, init) => {
 
 const { default: budget } = await import(pathToFileURL(join(here, "..", "functions", "budget", "index.js")).href);
 const { default: changeOrders } = await import(pathToFileURL(join(here, "..", "functions", "change-orders", "index.js")).href);
+const { guessDivision } = await import(pathToFileURL(join(here, "..", "functions", "_shared", "budget.js")).href);
 
 // ---------- seed: the GC with one person per role, a second PM, a subcontractor, a designer, the owner ----------
 const T = "company-west";
@@ -203,6 +204,14 @@ await test("the import adds lines, makes new cost codes when named, and rejects 
   expect(r.added === 4 && r.updated === 1 && r.unchanged === 0, `counts ${JSON.stringify([r.added, r.updated, r.unchanged])}`);
   expect(r.budget.originalAmount === 8670000 && r.budget.lineCount === 5, `budget ${JSON.stringify(r.budget)}`);
   expect(r.costCodes.some((x) => x.code === "40 10 00" && x.division === "40 Process"), "new cost code made");
+  // A code that comes without a division is filed by its prefix (the unit, then the save path).
+  expect(guessDivision("07 50 00") === "07 Thermal & moisture", "standard code gets its division");
+  expect(guessDivision("07 99 00") === "07 Thermal & moisture", "unknown code gets the prefix's division");
+  expect(guessDivision("40 20 00", [{ code: "40 10 00", division: "40 Process" }]) === "40 Process", "a prefix only this project knows uses the project's division");
+  expect(guessDivision("40 20 00") === "" && guessDivision("ZZ-1") === "", "no match, no division");
+  const manual = await bud("pm", { action: "saveCostCode", code: "09 30 00", name: "Tiling" });
+  expect(manual.costCode.division === "09 Finishes", `Add my own without a division is filed under its prefix (${manual.costCode.division})`);
+  rows("CostCode").splice(rows("CostCode").findIndex((x) => x.ItemId === manual.costCode.ItemId), 1); // keep the counts below as they were
   const same = await bud("pm", { action: "importLines", rows: [{ code: "26 05 00", amount: 1200000 }] });
   expect(same.unchanged === 1 && same.added === 0 && same.updated === 0, "an unchanged row is counted as unchanged");
 });

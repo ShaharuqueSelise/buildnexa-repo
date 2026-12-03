@@ -922,6 +922,21 @@ const DEFAULT_COST_CODES = [
   ["31 23 00", "31 Earthwork", "Excavation & fill"],
   ["32 12 00", "32 Exterior improvements", "Paving"]
 ].map(([code, division, name], i) => ({ code, division, name, sortOrder: (i + 1) * 10 }));
+
+// The division for a cost code that came without one (a CSV row, a quick Add my own): the standard
+// list's division for that exact code, else the division the standard list or this project already
+// uses for the same two-digit prefix ("07 50 00" -> "07 Thermal & moisture"), else nothing.
+function guessDivision(code, projectCodes = []) {
+  const norm = String(code ?? "").trim().toUpperCase();
+  const exact = DEFAULT_COST_CODES.find((d) => d.code.toUpperCase() === norm);
+  if (exact) return exact.division;
+  const prefix = /^(\d{2})(?!\d)/.exec(norm)?.[1];
+  if (!prefix) return "";
+  const std = DEFAULT_COST_CODES.find((d) => d.code.startsWith(prefix));
+  if (std) return std.division;
+  const own = projectCodes.find((d) => String(d.code ?? "").trim().startsWith(prefix) && String(d.division ?? "").trim());
+  return own ? String(own.division).trim() : "";
+}
 // <<< shared budget
 
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation role status";

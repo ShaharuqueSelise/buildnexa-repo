@@ -915,6 +915,21 @@ const DEFAULT_COST_CODES = [
   ["31 23 00", "31 Earthwork", "Excavation & fill"],
   ["32 12 00", "32 Exterior improvements", "Paving"]
 ].map(([code, division, name], i) => ({ code, division, name, sortOrder: (i + 1) * 10 }));
+
+// The division for a cost code that came without one (a CSV row, a quick Add my own): the standard
+// list's division for that exact code, else the division the standard list or this project already
+// uses for the same two-digit prefix ("07 50 00" -> "07 Thermal & moisture"), else nothing.
+function guessDivision(code, projectCodes = []) {
+  const norm = String(code ?? "").trim().toUpperCase();
+  const exact = DEFAULT_COST_CODES.find((d) => d.code.toUpperCase() === norm);
+  if (exact) return exact.division;
+  const prefix = /^(\d{2})(?!\d)/.exec(norm)?.[1];
+  if (!prefix) return "";
+  const std = DEFAULT_COST_CODES.find((d) => d.code.startsWith(prefix));
+  if (std) return std.division;
+  const own = projectCodes.find((d) => String(d.code ?? "").trim().startsWith(prefix) && String(d.division ?? "").trim());
+  return own ? String(own.division).trim() : "";
+}
 // <<< shared budget
 
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation role status";
@@ -1030,9 +1045,9 @@ async function saveCostCode(db, me, args) {
   const codes = await loadCostCodes(db, me.tenantRole, c.projectId);
   const code = normCode(args.code);
   const name = text(args.name, 120);
-  const division = text(args.division, 80);
   if (!code || !CODE_RE.test(code)) throw new Refused("BAD_CODE", "A cost code is up to 20 letters, digits, spaces, dots or dashes (for example 03 30 00).");
   if (!name) throw new Refused("BAD_NAME", "Give the cost code a name.");
+  const division = text(args.division, 80) || guessDivision(code, codes);
   const id = String(args.costCodeId ?? "");
   const existing = id ? codes.find((x) => x.ItemId === id) : undefined;
   if (id && !existing) throw new Refused("NOT_FOUND", "This cost code is not on the project.");
@@ -1142,7 +1157,7 @@ async function importLines(db, me, args) {
     let code = codes.find((x) => normCode(x.code) === p.code);
     if (!code) {
       if (!p.name) throw new Refused("BAD_ROW", `Cost code ${p.code} is new to this project: the file must name it.`);
-      const row = { tenantRole: me.tenantRole, projectId: c.projectId, code: p.code, name: p.name, division: p.division, isActive: true, sortOrder: nextSort };
+      const row = { tenantRole: me.tenantRole, projectId: c.projectId, code: p.code, name: p.name, division: p.division || guessDivision(p.code, codes), isActive: true, sortOrder: nextSort };
       nextSort += 10;
       code = { ...row, ItemId: await db.insert("CostCode", row) };
       codes.push(code);

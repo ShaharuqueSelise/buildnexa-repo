@@ -215,4 +215,19 @@ const DEFAULT_COST_CODES = [
   ["32 12 00", "32 Exterior improvements", "Paving"]
 ].map(([code, division, name], i) => ({ code, division, name, sortOrder: (i + 1) * 10 }));
 
-export { BUDGET_FIELDS, LINE_FIELDS, LEDGER_FIELDS, COST_CODE_FIELDS, DEFAULT_CURRENCY, DEFAULT_COST_CODES, toCents, cents, units, byCode, loadCostCodes, loadBudget, ensureBudget, ensureLine, recomputeBudget, applyChangeOrder, divisionSummary };
+// The division for a cost code that came without one (a CSV row, a quick Add my own): the standard
+// list's division for that exact code, else the division the standard list or this project already
+// uses for the same two-digit prefix ("07 50 00" -> "07 Thermal & moisture"), else nothing.
+function guessDivision(code, projectCodes = []) {
+  const norm = String(code ?? "").trim().toUpperCase();
+  const exact = DEFAULT_COST_CODES.find((d) => d.code.toUpperCase() === norm);
+  if (exact) return exact.division;
+  const prefix = /^(\d{2})(?!\d)/.exec(norm)?.[1];
+  if (!prefix) return "";
+  const std = DEFAULT_COST_CODES.find((d) => d.code.startsWith(prefix));
+  if (std) return std.division;
+  const own = projectCodes.find((d) => String(d.code ?? "").trim().startsWith(prefix) && String(d.division ?? "").trim());
+  return own ? String(own.division).trim() : "";
+}
+
+export { BUDGET_FIELDS, LINE_FIELDS, LEDGER_FIELDS, COST_CODE_FIELDS, DEFAULT_CURRENCY, DEFAULT_COST_CODES, guessDivision, toCents, cents, units, byCode, loadCostCodes, loadBudget, ensureBudget, ensureLine, recomputeBudget, applyChangeOrder, divisionSummary };
