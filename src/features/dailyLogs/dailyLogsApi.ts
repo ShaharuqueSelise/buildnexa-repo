@@ -47,7 +47,7 @@ export type DeliveryRow = { rowId?: string; time?: string; supplier: string; mat
 export type VisitorRow = { rowId?: string; name: string; organisation?: string; purpose?: string; timeIn?: string; timeOut?: string };
 export type DelayRow = { rowId?: string; type: string; description: string; durationHours?: number };
 export type SafetyRow = { rowId?: string; type: string; description: string; actionTaken?: string };
-export type ManpowerRow = { rowId?: string; trade?: string; headcount: number; hours?: number; workDone?: string; location?: string };
+export type ManpowerRow = { rowId?: string; trade?: string; headcount: number; hours?: number; workDone?: string; location?: string; placeCode?: string };
 
 export type RowSectionKey = "equipment" | "deliveries" | "visitors" | "delays" | "safety";
 export type SectionKey = RowSectionKey | "notes" | "siteConditions" | "weatherOverride";
@@ -153,7 +153,7 @@ const ROW_FIELDS: Record<RowSectionKey | "manpower", string[]> = {
   visitors: ["rowId", "name", "organisation", "purpose", "timeIn", "timeOut"],
   delays: ["rowId", "type", "description", "durationHours"],
   safety: ["rowId", "type", "description", "actionTaken"],
-  manpower: ["rowId", "trade", "headcount", "hours", "workDone", "location"]
+  manpower: ["rowId", "trade", "headcount", "hours", "workDone", "location", "placeCode"]
 };
 const ROW_SECTIONS: RowSectionKey[] = ["equipment", "deliveries", "visitors", "delays", "safety"];
 const ROWS = (name: string, fields: string[]) => `${name} { ${fields.join(" ")} }`;

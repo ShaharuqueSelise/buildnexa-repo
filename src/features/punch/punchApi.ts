@@ -22,11 +22,12 @@ import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/funct
 import { projectCan } from "../../lib/permissions";
 import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
-import { tradesOfProject, useWorkspace } from "../projects/projectsApi";
+import { calendarOfProject, placesOfProject, tradesOfProject, useWorkspace } from "../projects/projectsApi";
 import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
 import { tradeCodeOf } from "../../lib/trades";
 import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
 import type { TradeCategory } from "../../lib/trades";
+import type { Place } from "../../lib/places";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
 export type PunchPriority = "low" | "normal" | "high";
@@ -49,6 +50,8 @@ export type PunchRow = {
   priority: PunchPriority;
   trade?: string;
   location?: string;
+  /** A place code from Project settings › Places (Block E, Part 1); the name is looked up when shown. */
+  placeCode?: string;
   dueDate?: string;
   /** The handover checklist (Block A, Part 2); unset or empty = none. */
   checklist?: ChecklistEntry[] | null;
@@ -103,6 +106,8 @@ export type PunchList = {
   trades: TradeCategory[];
   /** Checklist templates from Project settings (the GC applies one to an item). */
   checklistTemplates: ChecklistTemplate[];
+  /** The project's Building › Level › Room tree (Project settings › Places); empty = none. */
+  places?: Place[];
   suggestions: { titles: string[]; locations: string[]; lastCompanyId: string };
   items: PunchRow[];
 };
@@ -156,6 +161,7 @@ export type PunchInput = {
   description?: string;
   priority: PunchPriority;
   location?: string;
+  placeCode?: string;
   dueDate?: string;
   /** A trade code from the project's list (PunchList.trades); empty = the company's trade, if it maps. */
   trade?: string;
@@ -183,7 +189,7 @@ const rowsKey = (projectId?: string) => [...listKey(projectId), "rows"];
 
 // The stored fields (functions/punch ITEM_FIELDS without the tag, request id and notice flags).
 const ROW_FIELDS =
-  "ItemId projectId number seq version title description status priority trade location dueDate " +
+  "ItemId projectId number seq version title description status priority trade location placeCode dueDate " +
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt " +
   "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason checklist { id text done doneByUserId doneByName doneAt }";
@@ -287,11 +293,13 @@ function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined
       void: !archived && projectCan(c.role, "punch_item.void"),
       seesAllCompanies: projectCan(c.role, "punch_item.view")
     },
-    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, dueDays),
+    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, dueDays, calendarOfProject(c.project)),
     defaultDueDays: fn?.defaultDueDays ?? dueDays,
     companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active"), c.companies, trades),
     trades,
     checklistTemplates: fn?.checklistTemplates ?? (c.project.settings?.punchChecklists ?? []).filter((tp) => tp && tp.id && tp.items?.length),
+    // The place tree is in the workspace read too, so the staff path has it before the Function answers.
+    places: fn?.places ?? placesOfProject(c.project),
     suggestions: suggestionsOf(items, c.myUserId),
     items
   };

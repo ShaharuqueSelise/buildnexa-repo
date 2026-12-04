@@ -28,7 +28,8 @@ import {
   colorFor, cx, downloadCsv, fmt, useToasts
 } from "../../shared/m/ui";
 import type { Tone, ToastTone } from "../../shared/m/ui";
-import { useProjects } from "../projects/projectsApi";
+import { placesOfProject, useProjects } from "../projects/projectsApi";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import {
   CONDITIONS, DELAY_TYPES, EQUIPMENT_STATUS, SAFETY_TYPES, SITE_CONDITIONS, addLogPhotos, refusalText, totalsOf, useLogAction, useLogDay, useLogMonth, useLogPhotoQueue
 } from "./dailyLogsApi";
@@ -498,6 +499,8 @@ function Contributors({ ctx, detail }: { ctx: Ctx; detail: LogDetail }) {
 // ---------- one day's log ----------
 function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log: LogView }) {
   const { t, projectId } = ctx;
+  const { project } = useProjects();
+  const places = placesOfProject(project);
   const action = useLogAction(projectId, detail.date);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [correctOpen, setCorrectOpen] = useState(false);
@@ -577,7 +580,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
                         <td>{r.trade || <span className="m-muted">—</span>}</td>
                         <td className="m-num">{r.headcount}</td>
                         <td className="m-num">{r.hours ?? "—"}</td>
-                        <td>{r.workDone || <span className="m-muted">—</span>}{r.location ? <span className="m-small m-muted"> · {r.location}</span> : null}</td>
+                        <td>{r.workDone || <span className="m-muted">—</span>}{placeLabel(r.placeCode, r.location, places) ? <span className="m-small m-muted"> · {placeLabel(r.placeCode, r.location, places)}</span> : null}</td>
                         <td className="m-right">
                           {i === 0 && editable ? (
                             <button className="m-icon-btn" aria-label={fmt(t("dlog.editCrewOf"), { company: c.companyName })} title={t("dlog.editCrew")} disabled={busy} onClick={() => setCrewFor({ company: { companyId: c.companyId, companyName: c.companyName, own: false }, crew: c })}><Pencil size={15} /></button>
@@ -983,11 +986,13 @@ function AddCompanyRow({ t, options, onAdd }: { t: T; options: CrewCompany[]; on
 }
 
 // ---------- one company's crew ----------
-type CrewDraft = { rowId?: string; trade: string; headcount: string; hours: string; workDone: string; location: string };
-const toDraft = (r: ManpowerRow): CrewDraft => ({ rowId: r.rowId, trade: r.trade ?? "", headcount: String(r.headcount ?? 0), hours: r.hours === undefined ? "" : String(r.hours), workDone: r.workDone ?? "", location: r.location ?? "" });
-const fromDraft = (d: CrewDraft): ManpowerRow => ({ rowId: d.rowId, trade: d.trade.trim(), headcount: Math.max(0, Math.round(Number(d.headcount) || 0)), hours: d.hours.trim() === "" ? undefined : Number(d.hours), workDone: d.workDone.trim(), location: d.location.trim() });
+type CrewDraft = { rowId?: string; trade: string; headcount: string; hours: string; workDone: string; location: string; placeCode: string };
+const toDraft = (r: ManpowerRow): CrewDraft => ({ rowId: r.rowId, trade: r.trade ?? "", headcount: String(r.headcount ?? 0), hours: r.hours === undefined ? "" : String(r.hours), workDone: r.workDone ?? "", location: r.location ?? "", placeCode: r.placeCode ?? "" });
+const fromDraft = (d: CrewDraft): ManpowerRow => ({ rowId: d.rowId, trade: d.trade.trim(), headcount: Math.max(0, Math.round(Number(d.headcount) || 0)), hours: d.hours.trim() === "" ? undefined : Number(d.hours), workDone: d.workDone.trim(), location: d.location.trim(), placeCode: d.placeCode || undefined });
 
 function CrewEditor({ t, rows, setRows }: { t: T; rows: CrewDraft[]; setRows: (r: CrewDraft[]) => void }) {
+  const { project } = useProjects();
+  const places = placesOfProject(project);
   const put = (i: number, k: keyof CrewDraft, v: string) => setRows(rows.map((r, n) => (n === i ? { ...r, [k]: v } : r)));
   return (
     <div className="m-dlog-crew">
@@ -997,17 +1002,18 @@ function CrewEditor({ t, rows, setRows }: { t: T; rows: CrewDraft[]; setRows: (r
           <Field label={t("dlog.workers")}><input className="m-input m-dlog-num" type="number" min={0} max={500} value={r.headcount} onChange={(e) => put(i, "headcount", e.target.value)} /></Field>
           <Field label={t("dlog.hoursTotal")}><input className="m-input m-dlog-num" type="number" min={0} step="0.5" value={r.hours} onChange={(e) => put(i, "hours", e.target.value)} /></Field>
           <Field label={t("dlog.workDone")}><input className="m-input" value={r.workDone} maxLength={1000} onChange={(e) => put(i, "workDone", e.target.value)} /></Field>
+          {places.length ? <Field label={t("dlog.place")}><PlacePicker places={places} value={r.placeCode} onChange={(code) => put(i, "placeCode", code)} placeholder={t("common.placePh")} /></Field> : null}
           <Field label={t("dlog.location")}><input className="m-input" value={r.location} maxLength={120} onChange={(e) => put(i, "location", e.target.value)} /></Field>
           <button type="button" className="m-icon-btn" aria-label={t("dlog.removeRow")} onClick={() => setRows(rows.filter((_, n) => n !== i))}><Trash2 size={15} /></button>
         </div>
       ))}
-      <div><Button small variant="ghost" icon={<Plus size={14} />} onClick={() => setRows([...rows, { trade: "", headcount: "1", hours: "8", workDone: "", location: "" }])}>{t("dlog.addRow")}</Button></div>
+      <div><Button small variant="ghost" icon={<Plus size={14} />} onClick={() => setRows([...rows, { trade: "", headcount: "1", hours: "8", workDone: "", location: "", placeCode: "" }])}>{t("dlog.addRow")}</Button></div>
     </div>
   );
 }
 
 function CrewDialog({ t, company, crew, busy, onSave, onClose }: { t: T; company: CrewCompany; crew?: Crew; busy: boolean; onSave: (manpower: ManpowerRow[], notes: string) => void; onClose: () => void }) {
-  const [rows, setRows] = useState<CrewDraft[]>(() => (crew?.manpower.length ? crew.manpower.map(toDraft) : [{ trade: "", headcount: "1", hours: "8", workDone: "", location: "" }]));
+  const [rows, setRows] = useState<CrewDraft[]>(() => (crew?.manpower.length ? crew.manpower.map(toDraft) : [{ trade: "", headcount: "1", hours: "8", workDone: "", location: "", placeCode: "" }]));
   const [notes, setNotes] = useState(crew?.notes ?? "");
   const total = totalsOf(rows.map(fromDraft));
   return (
@@ -1032,7 +1038,7 @@ function CorrectionDialog({ ctx, detail, log, busy, onRun, onClose }: { ctx: Ctx
   const crewTargets = detail.companies.map((c) => ({ company: c, crew: detail.crews.find((x) => x.companyId === c.companyId) }));
   const [target, setTarget] = useState(crewTargets[0] ? `crew:${crewTargets[0].company.companyId}` : "notes");
   const chosen = target.startsWith("crew:") ? crewTargets.find((c) => `crew:${c.company.companyId}` === target) : undefined;
-  const startRows = (c?: Crew) => (c?.manpower.length ? c.manpower.map(toDraft) : [{ trade: "", headcount: "0", hours: "", workDone: "", location: "" }]);
+  const startRows = (c?: Crew) => (c?.manpower.length ? c.manpower.map(toDraft) : [{ trade: "", headcount: "0", hours: "", workDone: "", location: "", placeCode: "" }]);
   const [rows, setRows] = useState<CrewDraft[]>(() => startRows(chosen?.crew));
   const [crewNotes, setCrewNotes] = useState(chosen?.crew?.notes ?? "");
   const [notes, setNotes] = useState(log.notes ?? "");

@@ -9,7 +9,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
-import { todayIso, workingDaysBetween } from "../../lib/workdays";
+import { calendarOf, todayIso, workingDaysBetween } from "../../lib/workdays";
 import { Badge, Button, Empty, Kpi, Note, Panel, cx, fmt } from "../../shared/m/ui";
 import { useCurrentUser } from "../profile/useCurrentUser";
 import { hueOf, stageOf, timeElapsed, useProjects } from "../projects/projectsApi";
@@ -97,7 +97,9 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
     ? "—"
     : now < start
       ? fmt(t("home.startsIn"), { days: daysBetween(now, start), total: totalDays })
-      : fmt(daysBetween(now, end) >= 0 ? t("home.dayOf") : t("home.pastEnd"), { day: Math.min(daysBetween(start, now), totalDays), total: totalDays, left: Math.abs(daysBetween(now, end)) });
+      : daysBetween(now, end) >= 0
+        ? fmt(t("home.workingDaysLeft"), { day: Math.min(daysBetween(start, now), totalDays), total: totalDays, left: workingDaysBetween(todayIso(), String(project.endDate).slice(0, 10), calendarOf(project.calendar)) })
+        : fmt(t("home.pastEnd"), { day: Math.min(daysBetween(start, now), totalDays), total: totalDays, left: Math.abs(daysBetween(now, end)) });
   const elapsed = timeElapsed(project);
   const greeting = new Date().getHours() < 12 ? t("home.morning") : t("home.hello");
 

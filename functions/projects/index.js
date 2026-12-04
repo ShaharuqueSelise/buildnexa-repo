@@ -12,13 +12,21 @@
 //   { action: "setNotificationSettings", emailEnabled?, reminderEmails? } -> { emailEnabled, reminderEmails }
 //     The caller's own notification settings (one row per person per company). Email is on unless
 //     they turn it off; the bell is always on. The rfis Function reads them before it emails.
-//   { action: "settings", projectId }                        -> { settings, canEdit }
+//   { action: "settings", projectId }                        -> { settings, general, calendar, canEdit }
 //   { action: "updateSettings", projectId, settings: { rfiDefaultDueWorkingDays?,
 //     submittalReviewWorkingDays?, punchDefaultDueDays?, trades?: [{ code, name, colour, isActive }] } }
 //                                                            -> { settings }
 //     Project settings (Block A, Part 1): the due-date defaults and the trade categories punch items
 //     use. The project's own Project Manager only (project.update). A trade code used by punch items
 //     can be switched off but not removed. An empty trade list means the defaults (trades.js).
+//   { action: "saveGeneral", projectId, general: { name?, clientName?, projectType?, street?, postalCode?,
+//     city?, country?, stage?, startDate?, endDate?, currency?, timezone?, locale? } } -> { general, changed }
+//     Block E, Part 1: the project's facts, PM only; the currency is fixed while the budget is locked.
+//   { action: "saveCalendar", projectId, calendar: { country?, region?, weekendDays?: [0..6],
+//     holidays?: [{ date, name, source }] } }                 -> { calendar, changed }
+//     The working days every due-date rule reads (functions/_shared/calendar.js); at least one working day.
+//   { action: "savePlaces", projectId, places: [{ code, name, level, parentCode, sortOrder }] } -> { places, changed }
+//     The Building › Level › Room tree; a code punch items or RFIs carry can be renamed, not removed.
 //
 // Security (docs/architecture/01 §3, §4.3, §4.4):
 // - The caller's company is taken from THEIR token (their one `co-` role). Every read is filtered
@@ -783,6 +791,126 @@ function tradeCodeOf(trades, value) {
 }
 // <<< shared trades
 
+// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
+// Working days and places per project (Block E, Part 1). A project's WorkingCalendar says which weekdays are
+// off (weekendDays, 0 = Sunday … 6 = Saturday; default Saturday and Sunday) and which dates are
+// holidays (a public-holiday preset, custom days, site shutdown days). Every due-date rule in the
+// Functions goes through these helpers with the project's calendar, so an RFI due "in 5 working
+// days" skips Good Friday in Berlin and the Christmas shutdown alike. With no calendar the rules
+// are the old ones: Monday to Friday, no holidays.
+//
+// Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
+// Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
+
+const CAL_FIELDS = "calendar { country region weekendDays holidays { date name source } }";
+const DEFAULT_WEEKEND = [0, 6];
+const MAX_HOLIDAYS = 400;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
+/** The calendar a project row carries, cleaned: a Set of off weekdays and a Set of holiday dates. */
+function calendarOf(project) {
+  const cal = project?.calendar ?? {};
+  const weekend = Array.isArray(cal.weekendDays) && cal.weekendDays.length ? cal.weekendDays.map(Number).filter((n) => n >= 0 && n <= 6) : DEFAULT_WEEKEND;
+  const safeWeekend = weekend.length >= 7 ? DEFAULT_WEEKEND : weekend;
+  const holidays = new Set((Array.isArray(cal.holidays) ? cal.holidays : []).map((h) => String(h?.date ?? "").slice(0, 10)).filter((d) => DATE_RE.test(d)));
+  return { weekend: new Set(safeWeekend), holidays, country: cal.country ?? "", region: cal.region ?? "" };
+}
+
+const NO_CALENDAR = { weekend: new Set(DEFAULT_WEEKEND), holidays: new Set(), country: "", region: "" };
+
+function addDays(iso, n) {
+  const d = dayOf(iso);
+  d.setUTCDate(d.getUTCDate() + n);
+  return isoOf(d);
+}
+
+function isWorkingDay(iso, cal = NO_CALENDAR) {
+  const day = String(iso).slice(0, 10);
+  return !cal.weekend.has(dayOf(day).getUTCDay()) && !cal.holidays.has(day);
+}
+
+/** The same day if it is a working day, else the next one that is. */
+function nextWorkingDay(iso, cal = NO_CALENDAR) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, 1);
+  return d;
+}
+
+/** The same day if it is a working day, else the previous one that is. */
+function previousWorkingDay(iso, cal = NO_CALENDAR) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, -1);
+  return d;
+}
+
+/** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
+function addWorkingDays(iso, n, cal = NO_CALENDAR) {
+  let d = String(iso).slice(0, 10);
+  let left = Math.abs(Number(n) || 0);
+  const step = n < 0 ? -1 : 1;
+  let guard = 0;
+  while (left > 0 && guard++ < 5000) {
+    d = addDays(d, step);
+    if (isWorkingDay(d, cal)) left -= 1;
+  }
+  return d;
+}
+
+/** Working days after `from` up to and including `to` (0 when `to` is not later). */
+function workingDaysBetween(from, to, cal = NO_CALENDAR) {
+  let count = 0;
+  let d = String(from).slice(0, 10);
+  const end = String(to).slice(0, 10);
+  let guard = 0;
+  while (d < end && guard++ < 20000) {
+    d = addDays(d, 1);
+    if (isWorkingDay(d, cal)) count += 1;
+  }
+  return count;
+}
+
+// ---------- places (Project settings › Places): the Building › Level › Room tree ----------
+// Punch items, RFIs and crew rows carry a place's code; the name and the path are looked up when shown.
+const PLACES_FIELDS = "places { code name level parentCode sortOrder }";
+const PLACE_CODE = /^[A-Z0-9][A-Z0-9.\-]{0,23}$/;
+const MAX_PLACES = 500;
+
+/** The places a project's settings carry, cleaned and in order. */
+function sitePlacesOf(settings) {
+  const rows = Array.isArray(settings?.places) ? settings.places : [];
+  return rows
+    .filter((p) => p && typeof p.code === "string" && p.code)
+    .map((p) => ({ code: String(p.code), name: String(p.name ?? ""), level: Number(p.level) || 1, parentCode: String(p.parentCode ?? ""), sortOrder: Number(p.sortOrder) || 0 }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+/** A place code someone chose: "" clears it; anything else must be in the project's tree. */
+function placeCodeInput(value, places) {
+  const code = String(value ?? "").trim().toUpperCase().slice(0, 24);
+  if (!code) return "";
+  if (!places.some((p) => p.code === code)) throw new Refused("BAD_PLACE", `"${code}" is not one of this project's places. The project manager keeps the tree in Project settings.`);
+  return code;
+}
+
+/** "Building A › Level 2 › Room 2.04" for a code ("" when unknown). */
+function placePathOf(code, places) {
+  const byCode = new Map(places.map((p) => [p.code, p]));
+  const parts = [];
+  let cur = byCode.get(code);
+  let guard = 0;
+  while (cur && guard++ < 5) {
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parentCode ? byCode.get(cur.parentCode) : undefined;
+  }
+  return parts.join(" › ");
+}
+// <<< shared calendar
+
 const STAGES = ["preconstruction", "construction", "closeout"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -1090,7 +1218,12 @@ async function workspace(db, me) {
 // The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
 // read-only), changed by the project's own Project Manager (project.update). The rest of
 // ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
-const SETTINGS_FIELDS = "ItemId number name status settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover }";
+const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover ${PLACES_FIELDS} } ${CAL_FIELDS}`;
+const fieldText = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const CURRENCY = /^[A-Z]{3}$/;
+const LOCALE = /^[a-z]{2}(-[A-Z]{2})?$/;
+const HOLIDAY_SOURCE = /^(preset:[a-z0-9-]{1,24}|custom|shutdown)$/;
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 // Checklist templates for punch items (Block A, Part 2; the same limits as src/lib/checklists.ts).
 const TEMPLATES_MAX = 20;
 const TEMPLATE_NAME_MAX = 60;
@@ -1140,13 +1273,193 @@ function presentSettings(settings) {
     punchChecklists: (Array.isArray(s.punchChecklists) ? s.punchChecklists : [])
       .filter((tp) => tp && tp.id && tp.name)
       .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) })),
+    places: sitePlacesOf(s),
     changeOrderApprover: s.changeOrderApprover || "owner-viewer"
   };
 }
 
+// The project's facts as the General section edits them (dates as yyyy-MM-dd).
+function presentGeneral(project) {
+  const a = project.address ?? {};
+  return {
+    number: project.number ?? "",
+    name: project.name ?? "",
+    clientName: project.clientName ?? "",
+    projectType: project.projectType ?? "",
+    street: a.street ?? "",
+    postalCode: a.postalCode ?? "",
+    city: a.city ?? "",
+    country: a.country ?? "DE",
+    startDate: String(project.startDate ?? "").slice(0, 10),
+    endDate: String(project.endDate ?? "").slice(0, 10),
+    stage: project.stage ?? "preconstruction",
+    currency: project.currency || "EUR",
+    timezone: project.timezone || "Europe/Berlin",
+    locale: project.locale || "de-DE"
+  };
+}
+
+// The working calendar as the page shows it: the off weekdays and the holidays, sorted.
+function presentCalendar(project) {
+  const cal = calendarOf(project);
+  const rows = Array.isArray(project.calendar?.holidays) ? project.calendar.holidays : [];
+  const holidays = rows
+    .filter((h) => h && cal.holidays.has(String(h.date ?? "").slice(0, 10)))
+    .map((h) => ({ date: String(h.date).slice(0, 10), name: String(h.name ?? ""), source: String(h.source ?? "custom") }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { country: cal.country, region: cal.region, weekendDays: [...cal.weekend].sort(), holidays };
+}
+
 async function settings(db, me, args) {
   const c = await settingsContext(db, me, args);
-  return { ok: true, canEdit: c.canEdit, settings: presentSettings(c.project.settings) };
+  return { ok: true, canEdit: c.canEdit, settings: presentSettings(c.project.settings), general: presentGeneral(c.project), calendar: presentCalendar(c.project) };
+}
+
+async function settingsAudit(db, me, c, action, changed, before, after, summary) {
+  await db.audit(me, {
+    projectId: c.projectId, recordType: "project", recordId: c.projectId, recordNumber: c.project.number, action, actorName: c.actor,
+    changedFields: changed,
+    before: Object.fromEntries(changed.map((k) => [k, before[k]])),
+    after: Object.fromEntries(changed.map((k) => [k, after[k]])),
+    summary
+  });
+}
+
+// ---------- General: the project's facts (Block E, Part 1) ----------
+// The number stays (every RFI-007 and PI-014 carries it); everything else the PM may correct.
+// The currency can't change while the budget is locked (its lines are in that currency).
+async function saveGeneral(db, me, args) {
+  const c = await settingsContext(db, me, args, { write: true });
+  const g = args.general && typeof args.general === "object" ? args.general : {};
+  const before = presentGeneral(c.project);
+  const next = { ...before };
+  const has = (k) => g[k] !== undefined;
+  for (const k of ["name", "clientName", "projectType", "street", "postalCode", "city", "stage", "startDate", "endDate"]) if (has(k)) next[k] = fieldText(g[k], k === "name" ? 120 : 200);
+  if (has("country")) next.country = fieldText(g.country, 10).toUpperCase();
+  if (has("currency")) next.currency = fieldText(g.currency, 10).toUpperCase();
+  if (has("timezone")) next.timezone = fieldText(g.timezone, 60);
+  if (has("locale")) next.locale = fieldText(g.locale, 10);
+  if (next.name.length < 2) throw new Refused("BAD_NAME", "Give the project a name (at least 2 characters).");
+  if (!next.street) throw new Refused("BAD_ADDRESS", "The address needs a street.");
+  if (!/^[A-Z]{2}$/.test(next.country)) throw new Refused("BAD_ADDRESS", "Country: a 2-letter code (DE, AT, CH).");
+  if (!DATE.test(next.startDate) || !DATE.test(next.endDate)) throw new Refused("BAD_DATES", "Enter a start date and a planned completion date.");
+  if (next.endDate <= next.startDate) throw new Refused("BAD_DATES", "The planned completion must be after the start.");
+  if (!STAGES.includes(next.stage)) throw new Refused("BAD_STAGE", "Choose a stage.");
+  if (!CURRENCY.test(next.currency)) throw new Refused("BAD_CURRENCY", "Currency: a 3-letter code (EUR, CHF).");
+  if (!LOCALE.test(next.locale)) throw new Refused("BAD_LOCALE", "Number format: a locale like de-DE or en-GB.");
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: next.timezone });
+  } catch {
+    throw new Refused("BAD_TIMEZONE", `"${next.timezone}" is not a timezone (Europe/Berlin, Europe/Zurich).`);
+  }
+  const changed = Object.keys(next).filter((k) => next[k] !== before[k]);
+  if (!changed.length) return { ok: true, general: before, changed: [] };
+  if (changed.includes("currency")) {
+    const budgets = await db.list("Budget", "ItemId status lockedAt currency", me.tenantRole, { projectId: c.projectId });
+    if (budgets.some((b) => b.status === "locked")) throw new Refused("BUDGET_LOCKED", `The budget is locked in ${before.currency}. Unlock it before changing the project's currency.`);
+    // A draft budget follows the project's currency.
+    for (const b of budgets) if (b.currency !== next.currency) await db.update("Budget", b.ItemId, me.tenantRole, { currency: next.currency });
+  }
+  const a = c.project.address ?? {};
+  await db.update("Project", c.projectId, me.tenantRole, {
+    name: next.name,
+    clientName: next.clientName || undefined,
+    projectType: next.projectType || undefined,
+    address: { ...a, street: next.street, postalCode: next.postalCode || undefined, city: next.city || undefined, country: next.country },
+    stage: next.stage,
+    startDate: `${next.startDate}T00:00:00Z`,
+    endDate: `${next.endDate}T00:00:00Z`,
+    currency: next.currency,
+    timezone: next.timezone,
+    locale: next.locale
+  });
+  await settingsAudit(db, me, c, "generalChanged", changed, before, next, `${c.actor ?? "The project manager"} changed the project's facts (${changed.join(", ")})`);
+  return { ok: true, general: next, changed };
+}
+
+// ---------- Working days: off weekdays and holidays (Block E, Part 1) ----------
+// Every due-date rule in the Functions reads this calendar (functions/_shared/calendar.js).
+async function saveCalendar(db, me, args) {
+  const c = await settingsContext(db, me, args, { write: true });
+  const cal = args.calendar && typeof args.calendar === "object" ? args.calendar : {};
+  const before = presentCalendar(c.project);
+  const country = fieldText(cal.country ?? before.country, 10).toUpperCase();
+  const region = fieldText(cal.region ?? before.region, 10).toUpperCase();
+  if (country && !/^[A-Z]{2}$/.test(country)) throw new Refused("BAD_CALENDAR", "Country: a 2-letter code (DE, AT, CH).");
+  const rawDays = cal.weekendDays === undefined ? before.weekendDays : cal.weekendDays;
+  if (!Array.isArray(rawDays)) throw new Refused("BAD_WEEKEND", "Send the days off as a list of weekdays (0 = Sunday … 6 = Saturday).");
+  const weekendDays = [...new Set(rawDays.map(Number))].sort();
+  if (weekendDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw new Refused("BAD_WEEKEND", "A weekday is 0 (Sunday) to 6 (Saturday).");
+  if (weekendDays.length > 6) throw new Refused("BAD_WEEKEND", "Keep at least one working day.");
+  const rawHolidays = cal.holidays === undefined ? before.holidays : cal.holidays;
+  if (!Array.isArray(rawHolidays)) throw new Refused("BAD_HOLIDAYS", "Send the holidays as a list of { date, name, source }.");
+  if (rawHolidays.length > MAX_HOLIDAYS) throw new Refused("BAD_HOLIDAYS", `Up to ${MAX_HOLIDAYS} holidays per project.`);
+  const seen = new Set();
+  const holidays = [];
+  for (const h of rawHolidays) {
+    const date = String(h?.date ?? "").slice(0, 10);
+    if (!DATE.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00Z`))) throw new Refused("BAD_HOLIDAYS", `"${h?.date ?? ""}" is not a date.`);
+    const source = fieldText(h?.source ?? "custom", 32).toLowerCase() || "custom";
+    if (!HOLIDAY_SOURCE.test(source)) throw new Refused("BAD_HOLIDAYS", `${date}: the source is a preset, custom or shutdown.`);
+    if (seen.has(date)) continue; // the same day twice (a preset and a custom entry): the first wins
+    seen.add(date);
+    holidays.push({ date, name: fieldText(h?.name, 80), source });
+  }
+  holidays.sort((a, b) => a.date.localeCompare(b.date));
+  const next = { country, region, weekendDays, holidays };
+  const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
+  if (!changed.length) return { ok: true, calendar: before, changed: [] };
+  await db.update("Project", c.projectId, me.tenantRole, { calendar: { ...next, holidays: holidays.map((h) => ({ ...h, date: `${h.date}T00:00:00Z` })) } });
+  const off = weekendDays.map((d) => WEEKDAY_NAMES[d]).join(", ") || "none";
+  await settingsAudit(db, me, c, "calendarChanged", changed, before, next, `${c.actor ?? "The project manager"} changed the working days (off: ${off}; ${holidays.length} holidays)`);
+  return { ok: true, calendar: next, changed };
+}
+
+// ---------- Places: the Building › Level › Room tree (Block E, Part 1) ----------
+// Codes are what punch items and RFIs carry, so a code they use can be renamed but not removed.
+async function savePlaces(db, me, args) {
+  const c = await settingsContext(db, me, args, { write: true });
+  const raw = args.places;
+  if (!Array.isArray(raw)) throw new Refused("BAD_PLACES", "Send the places as a list.");
+  if (raw.length > MAX_PLACES) throw new Refused("BAD_PLACES", `Up to ${MAX_PLACES} places per project.`);
+  const before = sitePlacesOf(c.project.settings);
+  const codes = new Set();
+  const next = [];
+  raw.forEach((p, i) => {
+    const code = fieldText(p?.code, 24).toUpperCase();
+    const name = fieldText(p?.name, 80);
+    const level = Number(p?.level);
+    const parentCode = fieldText(p?.parentCode, 24).toUpperCase();
+    if (!PLACE_CODE.test(code)) throw new Refused("BAD_PLACE_CODE", `"${code || name}": a place code is 1-24 letters, digits, dots or dashes (A, A.2, A.2.04).`);
+    if (codes.has(code)) throw new Refused("DUPLICATE_PLACE", `Place code ${code} is listed twice.`);
+    if (!name) throw new Refused("BAD_PLACE_NAME", `${code}: give the place a name.`);
+    if (![1, 2, 3].includes(level)) throw new Refused("BAD_PLACE_LEVEL", `${code}: a place is a building (1), a level (2) or a room (3).`);
+    if (level === 1 && parentCode) throw new Refused("BAD_PLACE_PARENT", `${code}: a building has no parent.`);
+    if (level > 1) {
+      const parent = next.find((q) => q.code === parentCode);
+      if (!parent || parent.level !== level - 1) throw new Refused("BAD_PLACE_PARENT", `${code}: its parent ${parentCode || "(none)"} must be listed before it, one level up.`);
+    }
+    codes.add(code);
+    next.push({ code, name, level, parentCode, sortOrder: Number.isInteger(Number(p?.sortOrder)) ? Number(p.sortOrder) : i });
+  });
+  const dropped = before.filter((p) => !codes.has(p.code)).map((p) => p.code);
+  if (dropped.length) {
+    const [items, rfis] = await Promise.all([
+      db.list("PunchItem", "ItemId placeCode", me.tenantRole, { projectId: c.projectId }),
+      db.list("Rfi", "ItemId placeCode", me.tenantRole, { projectId: c.projectId })
+    ]);
+    const used = dropped.filter((code) => items.some((r) => r.placeCode === code) || rfis.some((r) => r.placeCode === code));
+    if (used.length) throw new Refused("PLACE_IN_USE", `${used.join(", ")}: punch items or RFIs are at this place. Rename it instead of removing it.`);
+  }
+  if (JSON.stringify(next) === JSON.stringify(before)) return { ok: true, places: before, changed: false };
+  const { tradesAreDefault: _d, ...stored } = presentSettings(c.project.settings);
+  await db.update("Project", c.projectId, me.tenantRole, { settings: { ...stored, places: next } });
+  await db.audit(me, {
+    projectId: c.projectId, recordType: "project", recordId: c.projectId, recordNumber: c.project.number, action: "placesChanged", actorName: c.actor,
+    changedFields: ["places"], before: { count: before.length }, after: { count: next.length, removed: dropped },
+    summary: `${c.actor ?? "The project manager"} changed the places (${next.length} now${dropped.length ? `, removed ${dropped.join(", ")}` : ""})`
+  });
+  return { ok: true, places: next, changed: true };
 }
 
 // The trade list people typed: codes 2-3 capital letters and unique, names short, colours #rrggbb.
@@ -1275,6 +1588,9 @@ export default async function handler(input, ctx) {
     notificationSettings: (args, { db, me }) => notificationSettings(db, me),
     setNotificationSettings: (args, { db, me }) => setNotificationSettings(db, me, args),
     settings: (args, { db, me }) => settings(db, me, args),
-    updateSettings: (args, { db, me }) => updateSettings(db, me, args)
+    updateSettings: (args, { db, me }) => updateSettings(db, me, args),
+    saveGeneral: (args, { db, me }) => saveGeneral(db, me, args),
+    saveCalendar: (args, { db, me }) => saveCalendar(db, me, args),
+    savePlaces: (args, { db, me }) => savePlaces(db, me, args)
   });
 }

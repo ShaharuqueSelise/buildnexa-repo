@@ -2,7 +2,9 @@
 // markers below (Blocks uploads only index.js + package.json, so a Function cannot import a sibling
 // file). A Function that also carries the "shared trades" markers gets functions/_shared/trades.js
 // there (projects, punch, drawings); one with the "shared budget" markers gets
-// functions/_shared/budget.js (budget, change-orders).
+// functions/_shared/budget.js (budget, change-orders); one with the "shared calendar" markers gets
+// functions/_shared/calendar.js (working days and places: projects, punch, rfis, submittals,
+// change-orders, daily-logs).
 //   node tools/sync-functions.mjs          rewrite the copies
 //   node tools/sync-functions.mjs --check  exit 1 if a copy is out of date (run before deploy)
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
@@ -16,6 +18,8 @@ const START_TRADES = "// >>> shared trades: functions/_shared/trades.js (copied 
 const END_TRADES = "// <<< shared trades";
 const START_BUDGET = "// >>> shared budget: functions/_shared/budget.js (copied by tools/sync-functions.mjs, do not edit here)";
 const END_BUDGET = "// <<< shared budget";
+const START_CAL = "// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)";
+const END_CAL = "// <<< shared calendar";
 
 // blocks.js (service identity, data access, handler) + permissions.js (the permission table, also
 // imported by the screens), with `export ` removed.
@@ -33,6 +37,9 @@ ${END_TRADES}`;
 const budgetBlock = `${START_BUDGET}
 ${read("budget.js").replace(/^export \{[^}]*\};?\s*$/m, "").trimEnd()}
 ${END_BUDGET}`;
+const calendarBlock = `${START_CAL}
+${read("calendar.js").replace(/^export \{[^}]*\};?\s*$/m, "").trimEnd()}
+${END_CAL}`;
 
 // The text with one marked block replaced; unchanged when the markers are absent.
 function replaceBlock(text, start, end, next) {
@@ -49,7 +56,8 @@ for (const name of readdirSync(root)) {
   if (name.startsWith("_") || !existsSync(file)) continue;
   const text = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
   if (text.indexOf(START) < 0) continue; // this Function does not use the shared code
-  const next = replaceBlock(replaceBlock(replaceBlock(text, START, END, block), START_TRADES, END_TRADES, tradesBlock), START_BUDGET, END_BUDGET, budgetBlock);
+  const withShared = replaceBlock(replaceBlock(replaceBlock(text, START, END, block), START_TRADES, END_TRADES, tradesBlock), START_BUDGET, END_BUDGET, budgetBlock);
+  const next = replaceBlock(withShared, START_CAL, END_CAL, calendarBlock);
   if (next === text) continue;
   stale += 1;
   if (check) console.log(`out of date: ${name}`);

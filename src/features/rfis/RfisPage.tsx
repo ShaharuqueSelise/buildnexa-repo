@@ -19,12 +19,14 @@ import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS, FunctionRefused } from "../../lib/blocks/functions";
 import { projectCan } from "../../lib/permissions";
 import { addWorkingDays, todayIso, workingDaysBetween } from "../../lib/workdays";
+import { placePath } from "../../lib/places";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import {
   Avatar, Badge, Button, Checkbox, Dialog, Empty, Field, Kpi, KeyValue, Note, PageTitle, Panel, PersonChip, ReleaseTag, SearchInput,
   Segmented, Select, Tabs, Timeline, Toasts, colorFor, cx, downloadCsv, fmt, useToasts
 } from "../../shared/m/ui";
 import type { Tone, ToastTone } from "../../shared/m/ui";
-import { personName, useProjects } from "../projects/projectsApi";
+import { personName, placesOfProject, useProjects } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { AttachmentList, AttachmentPicker } from "../files/Attachments";
@@ -168,6 +170,7 @@ type SortKey = "number" | "due" | "status";
 
 function RfiListView({ ctx }: { ctx: Ctx }) {
   const { t, project, myUserId, today, nameOf, onNavigate } = ctx;
+  const places = placesOfProject(project);
   const list = useRfiList(project.ItemId);
   const [status, setStatus] = useState<StatusFilter>("all");
   const [q, setQ] = useState("");
@@ -327,7 +330,7 @@ function RfiListView({ ctx }: { ctx: Ctx }) {
                     <div className="m-rfis-subject">
                       {r.priority === "high" ? <Badge tone="red">{t("rfi.priority.high")}</Badge> : null} {r.subject}
                       {r.attachments?.length ? <span className="m-rfis-clip" title={fmt(t("files.count"), { count: r.attachments.length })}><Paperclip size={12} />{r.attachments.length}</span> : null}
-                      {r.location ? <small>{r.location}</small> : null}
+                      {placeLabel(r.placeCode, r.location, places) ? <small>{placeLabel(r.placeCode, r.location, places)}</small> : null}
                     </div>
                   </td>
                   <td className="m-rfis-c-status"><StatusPill status={r.status} t={t} /></td>
@@ -393,6 +396,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
   prefill?: Partial<RfiInput>; pin?: RfiPin; pinLabel?: string;
 }) {
   const { t, project, team, myUserId, today, toast } = ctx;
+  const places = placesOfProject(project);
   const action = useRfiAction(project.ItemId);
   const [requestId] = useState(newRequestId);
   const answerers = team.filter((r) => r.role !== "owner-viewer");
@@ -404,6 +408,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
     priority: initial?.priority ?? "normal",
     discipline: initial?.discipline ?? "",
     location: initial?.location ?? "",
+    placeCode: initial?.placeCode ?? "",
     dueDate: initial?.dueDate ?? addWorkingDays(today, 7),
     ...(initial ? {} : { discipline: prefill?.discipline ?? "", location: prefill?.location ?? "" }),
     assigneeUserIds: initial?.assigneeUserIds ?? (firstDesigner ? [firstDesigner] : []),
@@ -495,6 +500,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
           <textarea className="m-input" value={v.suggestedAnswer} onChange={(e) => set("suggestedAnswer", e.target.value)} placeholder={t("rfi.form.suggestedPh")} style={{ minHeight: 60 }} />
         </Field>
         <Field label={t("rfi.discipline")}><Select value={v.discipline} onChange={(x) => set("discipline", x)} placeholder={t("rfi.form.choose")} options={DISCIPLINES} /></Field>
+        {places.length ? <Field label={t("rfi.place")}><PlacePicker places={places} value={v.placeCode ?? ""} onChange={(code) => set("placeCode", code)} placeholder={t("common.placePh")} /></Field> : null}
         <Field label={t("rfi.location")}><input className="m-input" value={v.location} maxLength={120} onChange={(e) => set("location", e.target.value)} placeholder={t("rfi.form.locationPh")} /></Field>
         <Field label={`${t("rfi.form.due")} *`} hint={fmt(t("rfi.form.dueHint"), { date: fmtShortDate(addWorkingDays(today, 7)) })}>
           <input className="m-input" type="date" value={v.dueDate} min={today} onChange={(e) => set("dueDate", e.target.value)} />
@@ -565,6 +571,7 @@ const HISTORY_KEYS = new Set(Object.keys(HISTORY_TONE));
 
 function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
   const { t, project, team, myUserId, myRole, today, nameOf, companyOf, toast, onNavigate } = ctx;
+  const places = placesOfProject(project);
   const detail = useRfi(project.ItemId, rfiId);
   const action = useRfiAction(project.ItemId);
   const [tab, setTab] = useState<"responses" | "history">("responses");
@@ -643,7 +650,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
           <h1>{rfi.subject}</h1>
           <span className="m-muted m-small">
             {fmt(t("rfi.raisedBy"), { name: nameOf(rfi.createdByUserId, rfi.createdByName), company: companyOf(rfi.createdByUserId) || "—", date: fmtDate(rfi.createdAt) })}
-            {rfi.location ? ` · ${rfi.location}` : ""}
+            {placeLabel(rfi.placeCode, rfi.location, places) ? ` · ${placeLabel(rfi.placeCode, rfi.location, places)}` : ""}
           </span>
         </div>
         {rfi.ballInCourtUserId && LIVE.includes(rfi.status) ? (
@@ -780,6 +787,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
               [t("rfi.priority"), t(`rfi.priority.${rfi.priority ?? "normal"}` as TranslationKey)],
               [t("rfi.col.due"), <DueLabel key="d" due={rfi.dueDate} done={rfi.status !== "open" && rfi.status !== "draft"} today={today} t={t} />],
               [t("rfi.discipline"), rfi.discipline || "—"],
+              ...(places.length || rfi.placeCode ? [[t("rfi.place"), placePath(rfi.placeCode, places) || rfi.placeCode || "—"] as [ReactNode, ReactNode]] : []),
               [t("rfi.location"), rfi.location || "—"],
               [t("rfi.created"), fmtDate(rfi.createdAt)],
               [t("rfi.submitted"), rfi.openedDate ? fmtDate(rfi.openedDate) : "—"],

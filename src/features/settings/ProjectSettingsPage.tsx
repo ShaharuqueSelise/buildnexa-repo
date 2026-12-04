@@ -1,13 +1,15 @@
 // Project settings (Block A, Part 1), built from the demo app's Settings page (mock/src/mock/pages/
-// SettingsPage.tsx): the same left list of sections. Real now: General (the project's facts, read-
-// only), Workflow defaults (the due-date defaults new RFIs, punch items and submittals get) and
-// Trades (the trade categories punch items carry; the pin on a drawing takes the trade's colour).
-// Roles shows the shared permission table. The other sections say when they come.
+// SettingsPage.tsx): the same left list of sections. Real now: General (the project's facts, the PM
+// edits them; Block E), Workflow defaults (the due-date defaults new RFIs, punch items and submittals
+// get), Working days (the calendar every due date reads; Block E), Trades (the trade categories punch
+// items carry; the pin on a drawing takes the trade's colour), Checklists and Places (the Building ›
+// Level › Room tree; Block E, in ProjectSettingsSections.tsx). Roles shows the shared permission
+// table. The other sections say when they come.
 // Everyone on the team may look; the project's own Project Manager saves (projects Function,
 // updateSettings, permission project.update). The Function decides; the page only hides or explains.
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, Hash, ListChecks, MapPin, Plug, Plus, RotateCcw, Settings2, ShieldCheck, Tags, Timer, Wrench, X } from "lucide-react";
+import { AlertTriangle, CalendarDays, Hash, ListChecks, MapPin, Plug, Plus, RotateCcw, Settings2, ShieldCheck, Tags, Timer, Wrench, X } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { DEFAULT_TRADES, MAX_TRADES, TRADE_CODE, TRADE_COLOUR, TRADE_NAME_MAX } from "../../lib/trades";
@@ -23,18 +25,20 @@ import { stageOf, useProjectSettings, useProjects, useUpdateProjectSettings } fr
 import type { ProjectRow, ProjectSettingsView } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
 import { refusalText } from "../punch/punchApi";
+import { GeneralSection, PlacesSection, WorkingDaysSection } from "./ProjectSettingsSections";
 import "./Settings.css";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
-type Section = "general" | "workflow" | "trades" | "checklists" | "numbering" | "costCodes" | "places" | "lists" | "roles" | "integrations" | "danger";
+type Section = "general" | "workflow" | "calendar" | "trades" | "checklists" | "numbering" | "costCodes" | "places" | "lists" | "roles" | "integrations" | "danger";
 
 const SECTIONS: { key: Section; labelKey: TranslationKey; icon: ReactNode; later?: TranslationKey }[] = [
   { key: "general", labelKey: "pset.sec.general", icon: <Settings2 size={16} /> },
   { key: "workflow", labelKey: "pset.sec.workflow", icon: <Timer size={16} /> },
+  { key: "calendar", labelKey: "pset.sec.calendar", icon: <CalendarDays size={16} /> },
   { key: "trades", labelKey: "pset.sec.trades", icon: <Wrench size={16} /> },
   { key: "checklists", labelKey: "pset.sec.checklists", icon: <ListChecks size={16} /> },
-  { key: "places", labelKey: "pset.sec.places", icon: <MapPin size={16} />, later: "pset.when.next" },
+  { key: "places", labelKey: "pset.sec.places", icon: <MapPin size={16} /> },
   { key: "numbering", labelKey: "pset.sec.numbering", icon: <Hash size={16} />, later: "coadmin.whenR2" },
   { key: "costCodes", labelKey: "pset.sec.costCodes", icon: <Tags size={16} />, later: "pset.when.budget" },
   { key: "lists", labelKey: "pset.sec.lists", icon: <ListChecks size={16} />, later: "pset.when.next" },
@@ -87,7 +91,9 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
         </nav>
         <div>
           {current.later ? <Note>{fmt(t("coadmin.notBuilt"), { when: t(current.later) })}</Note> : null}
-          {section === "general" ? <General t={t} project={project} myRole={myRole} /> : null}
+          {section === "general" ? <GeneralSection t={t} project={project} general={settings.data?.general} canEdit={canEdit} myRole={myRole} toast={toast} /> : null}
+          {section === "calendar" ? (settings.data ? <WorkingDaysSection t={t} project={project} calendar={settings.data.calendar} canEdit={canEdit} toast={toast} /> : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />) : null}
+          {section === "places" ? (settings.data ? <PlacesSection t={t} project={project} places={settings.data.settings.places ?? []} canEdit={canEdit} toast={toast} /> : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />) : null}
           {section === "workflow" || section === "trades" || section === "checklists" ? (
             settings.data ? (
               section === "workflow"
@@ -102,26 +108,6 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
       </div>
       <Toasts items={toasts} />
     </div>
-  );
-}
-
-// ---------- General: the project's facts, as the create form set them ----------
-function General({ t, project, myRole }: { t: T; project: ProjectRow; myRole?: string }) {
-  return (
-    <Panel title={t("pset.general.title")}>
-      <KeyValue items={[
-        [t("pset.general.number"), <span key="n" className="m-mono m-strong">{project.number}</span>],
-        [t("pset.general.name"), project.name],
-        [t("pset.general.client"), project.clientName || <span className="m-muted">—</span>],
-        [t("pset.general.type"), project.projectType || <span className="m-muted">—</span>],
-        [t("pset.general.address"), [project.address?.street, project.address?.city].filter(Boolean).join(", ") || <span className="m-muted">—</span>],
-        [t("pset.general.dates"), `${fmtDate(project.startDate)} → ${fmtDate(project.endDate)}`],
-        [t("pset.general.stage"), t(`prj.stage.${stageOf(project)}` as TranslationKey)],
-        [t("pset.general.timezone"), project.timezone || "Europe/Berlin"],
-        [t("pset.general.myRole"), isProjectRole(myRole) ? t(ROLE_LABEL[myRole].label) : <span className="m-muted">—</span>]
-      ]} />
-      <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 14 }}>{t("pset.general.note")}</p>
-    </Panel>
   );
 }
 

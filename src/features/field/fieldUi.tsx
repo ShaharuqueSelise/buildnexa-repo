@@ -4,7 +4,9 @@ import { AlertTriangle, ArrowLeft, Camera, Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import type { ToastTone } from "../../shared/m/ui";
+import { placesOfProject } from "../projects/projectsApi";
 import type { ProjectRow } from "../projects/projectsApi";
+import { placeName } from "../../lib/places";
 import { PUNCH_ACTIVE } from "../punch/punchApi";
 import type { PunchRow, usePunchPhotoQueue } from "../punch/punchApi";
 import { StatusPill } from "../punch/PunchPage";
@@ -86,7 +88,8 @@ export function PunchLine({ p, ctx }: { p: PunchRow; ctx: Ctx }) {
       <span className="fld-thumb">{p.beforeThumbUrl ? <img src={p.beforeThumbUrl} alt="" loading="lazy" /> : <Camera size={18} />}</span>
       <span className="fld-row-main">
         <b>{p.title}</b>
-        <small>{p.number}{p.location ? ` · ${p.location}` : ""}{ctx.isSub || !p.assigneeCompanyName ? "" : ` · ${p.assigneeCompanyName}`}</small>
+        {/* The room (not the whole path: the row is narrow), then the free-text location. */}
+        <small>{p.number}{[placeName(p.placeCode, placesOfProject(ctx.project)) || p.placeCode, p.location].filter(Boolean).map((x) => ` · ${x}`).join("")}{ctx.isSub || !p.assigneeCompanyName ? "" : ` · ${p.assigneeCompanyName}`}</small>
         {q?.failed.length ? <small className="fld-over"><AlertTriangle size={11} /> {t("fld.photoFailed")}</small>
           : q?.uploading ? <small><Loader2 size={11} className="spin" /> {t("punch.photoUploading")}</small>
           : <small><DueLabel due={p.dueDate} done={done} today={today} t={t} /></small>}

@@ -207,6 +207,20 @@ await test("create checks title, company, person, photo-or-pin and due date", as
   expect(w.item.ballInCourtUserId === "sub2", "the named person holds the ball");
 });
 
+await test("create keeps the place (Block E): a code from the project's tree is stored, an unknown one refused", async () => {
+  const project = rows("Project").find((r) => r.ItemId === P);
+  project.settings = { ...(project.settings ?? {}), places: [{ code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 }, { code: "A.1", name: "Level 1", level: 2, parentCode: "A", sortOrder: 1 }] };
+  try {
+    const r = await create("supt", { placeCode: "a.1", location: "Grid C/5" });
+    ok(r, "created with a place");
+    expect(r.item.placeCode === "A.1", `placeCode stored and upper-cased: ${r.item.placeCode}`);
+    expect(rows("PunchItem").find((x) => x.ItemId === r.item.ItemId)?.placeCode === "A.1", "the row carries the code");
+    refused(await create("supt", { placeCode: "B.9" }), "BAD_PLACE", "a code outside the tree");
+  } finally {
+    delete project.settings.places;
+  }
+});
+
 await test("create from a sheet pin: the pin links to the item, on the current revision only", async () => {
   refused(await create("supt", { withPhoto: false, pin: { sheetId: "sheet-a", revisionIndex: 1, x: 0.5, y: 0.5 } }), "NOT_CURRENT", "old revision");
   refused(await create("supt", { withPhoto: false, pin: { sheetId: "sheet-a", revisionIndex: 2, x: 1.5, y: 0.5 } }), "BAD_POINT", "off the sheet");

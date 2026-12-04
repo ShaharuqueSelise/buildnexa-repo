@@ -11,7 +11,7 @@
 // Not real yet: the bell and emails for punch changes and the overdue digest (Part 4), walkthrough
 // mode, the punch report PDF and offline capture (R2).
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, ReactNode } from "react";
 import {
   AlertTriangle, Camera, CheckCircle2, ClipboardCheck, Download, FileText, ImageOff, Kanban, Loader2, Lock, MapPin, MessageSquare, Pencil,
   Play, Plus, RefreshCw, RotateCcw, Table2, Timer, Upload, UserRoundCog, Users, Wrench, XCircle
@@ -21,6 +21,9 @@ import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import { addDays, todayIso } from "../../lib/workdays";
+import { placeAndDescendants, placePath, placeTree, placesOf } from "../../lib/places";
+import type { Place } from "../../lib/places";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { activeTrades, tradeOf } from "../../lib/trades";
 import type { TradeCategory } from "../../lib/trades";
 import {
@@ -138,7 +141,8 @@ export function PunchPage({ onNavigate, params = [] }: Nav) {
 }
 
 // ---------- list ----------
-type View = "table" | "board" | "company" | "trade";
+type View = "table" | "board" | "company" | "trade" | "place";
+const NO_PLACE = "__none__";
 type StatusFilter = "" | "active" | PunchStatus;
 type SortKey = "newest" | "due" | "priority";
 
@@ -167,6 +171,8 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
   const today = data?.today ?? ctx.today;
   const items = useMemo(() => data?.items ?? [], [data]);
   const trades = useMemo(() => data?.trades ?? [], [data]);
+  const places = useMemo(() => placesOf(data?.places), [data]);
+  const [place, setPlace] = useState("");
   const manage = data?.can.bulk ?? false;
   const seesAll = data?.can.seesAllCompanies ?? true;
   // The PDF is built on the Reports page (Block B, part 1), for the roles whose menu has it.
@@ -179,6 +185,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       (status === "" || (status === "active" ? isActive(p.status) : p.status === status)) &&
       (!company || p.assigneeCompanyId === company) &&
       (!location || p.location === location) &&
+      (!place || placeAndDescendants(place, places).has(p.placeCode ?? "")) &&
       (!priority || p.priority === priority) &&
       (!trade || (trade === NO_TRADE ? !tradeKeyOf(trades, p) : tradeKeyOf(trades, p) === trade)) &&
       (!ball || p.ballInCourtUserId === ball) &&
@@ -190,7 +197,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
     else if (sort === "priority") out.sort((a, b) => rank[a.priority] - rank[b.priority] || Number(b.seq ?? 0) - Number(a.seq ?? 0));
     else out.sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0));
     return out;
-  }, [items, status, company, location, priority, trade, trades, ball, overdueOnly, mine, q, sort, myUserId]);
+  }, [items, status, company, location, place, places, priority, trade, trades, ball, overdueOnly, mine, q, sort, myUserId]);
 
   const count = (s: PunchStatus) => items.filter((p) => p.status === s).length;
   const weekAgo = addDays(today, -6);
@@ -226,7 +233,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       status: t(`punch.status.${p.status}` as TranslationKey),
       priority: t(`punch.priority.${p.priority}` as TranslationKey),
       trade: tradeOf(trades, p.trade) ? `${tradeOf(trades, p.trade)!.code} ${tradeOf(trades, p.trade)!.name}` : p.trade ?? "",
-      location: p.location ?? "",
+      location: placeLabel(p.placeCode, p.location, places),
       company: p.assigneeCompanyName ?? "",
       assignee: p.assigneeName ?? "",
       ball: isActive(p.status) ? p.ballInCourtName ?? "" : "",
@@ -285,7 +292,8 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
                 { key: "table", label: <span className="m-row" style={{ gap: 5 }}><Table2 size={14} />{t("punch.view.table")}</span> },
                 { key: "board", label: <span className="m-row" style={{ gap: 5 }}><Kanban size={14} />{t("punch.view.board")}</span> },
                 { key: "company", label: <span className="m-row" style={{ gap: 5 }}><Users size={14} />{t("punch.view.company")}</span> },
-                { key: "trade", label: <span className="m-row" style={{ gap: 5 }}><Wrench size={14} />{t("punch.view.trade")}</span> }
+                { key: "trade", label: <span className="m-row" style={{ gap: 5 }}><Wrench size={14} />{t("punch.view.trade")}</span> },
+                ...(places.length ? [{ key: "place" as View, label: <span className="m-row" style={{ gap: 5 }}><MapPin size={14} />{t("punch.view.place")}</span> }] : [])
               ]}
             />
           </div>
@@ -298,6 +306,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
             options={[{ value: "", label: t("punch.allStatuses") }, { value: "active", label: t("punch.activeOnly") }, ...PUNCH_STATUSES.map((s) => ({ value: s, label: t(`punch.status.${s}` as TranslationKey) }))]}
           />
           {seesAll ? <Select value={company} onChange={setCompany} placeholder={t("punch.allCompanies")} options={companies} /> : null}
+          {places.length ? <Select value={place} onChange={setPlace} placeholder={t("punch.allPlaces")} options={places.map((x) => ({ value: x.code, label: placePath(x.code, places) }))} /> : null}
           <Select value={location} onChange={setLocation} placeholder={t("punch.allLocations")} options={locations} />
           <Select value={priority} onChange={setPriority} placeholder={t("punch.anyPriority")} options={PRIORITIES.map((p) => ({ value: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
           <Select value={trade} onChange={setTrade} placeholder={t("punch.allTrades")} options={tradeOptions} />
@@ -326,7 +335,9 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       ) : view === "table" ? (
         <TableView ctx={ctx} items={filtered} data={data!} photoQueue={photoQueue} />
       ) : view === "board" ? (
-        <BoardView ctx={ctx} items={filtered} trades={trades} photoQueue={photoQueue} />
+        <BoardView ctx={ctx} items={filtered} trades={trades} places={places} photoQueue={photoQueue} />
+      ) : view === "place" ? (
+        <PlaceView ctx={ctx} items={filtered} places={places} onFilter={(code) => { setPlace(code); setView("table"); }} />
       ) : view === "trade" ? (
         <TradeView ctx={ctx} items={filtered} trades={trades} onFilter={(key) => { setTrade(key); setView("table"); }} />
       ) : (
@@ -388,6 +399,7 @@ function rowThumb(p: PunchRow, queue: PhotoQueueState): { url?: string; state?: 
 
 // ---------- table + bulk changes ----------
 function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow[]; data: PunchList; photoQueue: PhotoQueueState }) {
+  const places = useMemo(() => placesOf(data.places), [data.places]);
   const { t, projectId, today, onNavigate } = ctx;
   const queryClient = useQueryClient();
   const action = usePunchAction(projectId);
@@ -518,7 +530,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
                       </div>
                     </div>
                   </td>
-                  <td className="m-small m-hide-mobile">{p.location || <span className="m-muted">—</span>}</td>
+                  <td className="m-small m-hide-mobile">{placeLabel(p.placeCode, p.location, places) || <span className="m-muted">—</span>}</td>
                   <td className="m-hide-mobile">{p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : null}</td>
                   <td className="m-hide-mobile"><PriorityPill priority={p.priority} t={t} /></td>
                   <td><StatusPill status={p.status} t={t} /></td>
@@ -576,7 +588,7 @@ function moveOf(from: PunchStatus, to: PunchStatus): { op: "start" | "markReady"
   return { why: "punch.move.notThere" };
 }
 
-function BoardView({ ctx, items, trades, photoQueue }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; photoQueue: PhotoQueueState }) {
+function BoardView({ ctx, items, trades, places, photoQueue }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; places: Place[]; photoQueue: PhotoQueueState }) {
   const { t, projectId, today, onNavigate } = ctx;
   const action = usePunchAction(projectId);
   const [over, setOver] = useState<PunchStatus | null>(null);
@@ -650,7 +662,7 @@ function BoardView({ ctx, items, trades, photoQueue }: { ctx: Ctx; items: PunchR
                       {p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : <span />}
                       <DueLabel due={p.dueDate} done={!isActive(p.status)} today={today} t={t} />
                     </div>
-                    {p.location ? <span className="m-small m-muted">{p.location}</span> : null}
+                    {placeLabel(p.placeCode, p.location, places) ? <span className="m-small m-muted">{placeLabel(p.placeCode, p.location, places)}</span> : null}
                   </button>
                 ))}
                 {col.length > 60 ? <span className="m-small m-muted">{fmt(t("punch.boardMore"), { count: col.length - 60 })}</span> : null}
@@ -772,6 +784,102 @@ function TradeView({ ctx, items, trades, onFilter }: { ctx: Ctx; items: PunchRow
 }
 
 // ---------- by company ----------
+// By place (Block E, Part 1): the buildings and their levels (rooms counted into their level), with
+// the items that have no place last. A row filters the table to that place and everything under it.
+function PlaceView({ ctx, items, places, onFilter }: { ctx: Ctx; items: PunchRow[]; places: Place[]; onFilter: (code: string) => void }) {
+  const { t } = ctx;
+  const rows = useMemo(() => {
+    type Row = { key: string; code: string; name: string; depth: number; open: number; prog: number; ready: number; closed: number; overdue: number; total: number };
+    const count = (mine: PunchRow[], key: string, code: string, name: string, depth: number): Row => ({
+      key, code, name, depth,
+      open: mine.filter((p) => p.status === "open").length,
+      prog: mine.filter((p) => p.status === "inProgress").length,
+      ready: mine.filter((p) => p.status === "readyForReview").length,
+      closed: mine.filter((p) => p.status === "closed").length,
+      overdue: mine.filter((p) => p.overdue).length,
+      total: mine.length
+    });
+    const out: Row[] = [];
+    for (const b of placeTree(places)) {
+      const under = placeAndDescendants(b.code, places);
+      const mine = items.filter((p) => p.placeCode && under.has(p.placeCode));
+      if (!mine.length) continue;
+      out.push(count(mine, b.code, b.code, b.name || b.code, 0));
+      for (const l of b.children) {
+        const lu = placeAndDescendants(l.code, places);
+        const lm = mine.filter((p) => lu.has(p.placeCode!));
+        if (lm.length) out.push(count(lm, l.code, l.code, l.name || l.code, 1));
+      }
+    }
+    const none = items.filter((p) => !p.placeCode || !places.some((x) => x.code === p.placeCode));
+    if (none.length) out.push(count(none, NO_PLACE, "", t("punch.noPlace"), 0));
+    return out;
+  }, [items, places, t]);
+  const tops = rows.filter((r) => r.depth === 0);
+  const max = Math.max(1, ...tops.map((r) => r.open + r.prog + r.ready));
+  const maxOver = Math.max(1, ...tops.map((r) => r.overdue));
+  return (
+    <div className="m-grid m-grid-main">
+      <div className="m-table-wrap">
+        <table className="m-table">
+          <thead>
+            <tr>
+              <th>{t("punch.place")}</th>
+              <th className="m-num">{t("punch.status.open")}</th>
+              <th className="m-num">{t("punch.status.inProgress")}</th>
+              <th className="m-num">{t("punch.readyShort")}</th>
+              <th className="m-num">{t("punch.kpi.overdue")}</th>
+              <th className="m-num m-hide-mobile">{t("punch.status.closed")}</th>
+              <th className="m-num">{t("punch.total")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className="m-clickable" onClick={() => onFilter(r.key === NO_PLACE ? "" : r.key)}>
+                <td style={{ paddingLeft: r.depth ? 34 : undefined }} className={r.depth ? "m-small" : undefined}>
+                  <span className="m-row" style={{ gap: 7 }}>{r.code ? <b className="m-mono">{r.code}</b> : null}<span>{r.name}</span></span>
+                </td>
+                <td className="m-num">{r.open}</td>
+                <td className="m-num">{r.prog}</td>
+                <td className="m-num">{r.ready}</td>
+                <td className="m-num">{r.overdue ? <span className="m-due-over">{r.overdue}</span> : 0}</td>
+                <td className="m-num m-hide-mobile">{r.closed}</td>
+                <td className="m-num m-strong">{r.total}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Panel title={t("punch.openByPlace")}>
+        <div className="m-punch-bars">
+          {tops.map((r) => (
+            <button key={r.key} type="button" onClick={() => onFilter(r.key === NO_PLACE ? "" : r.key)}>
+              <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+              <span className="m-punch-bar"><i style={{ width: `${((r.open + r.prog + r.ready) / max) * 100}%`, background: "hsl(var(--m-blue-fg))" }} /></span>
+              <b>{r.open + r.prog + r.ready}</b>
+            </button>
+          ))}
+        </div>
+        {tops.some((r) => r.overdue) ? (
+          <>
+            <hr className="m-sep" />
+            <h4 className="m-small m-muted" style={{ margin: "0 0 8px" }}>{t("punch.overdueByPlace")}</h4>
+            <div className="m-punch-bars">
+              {tops.filter((r) => r.overdue).map((r) => (
+                <button key={r.key} type="button" onClick={() => onFilter(r.key === NO_PLACE ? "" : r.key)}>
+                  <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+                  <span className="m-punch-bar"><i style={{ width: `${(r.overdue / maxOver) * 100}%`, background: "hsl(var(--m-red-fg))" }} /></span>
+                  <b>{r.overdue}</b>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </Panel>
+    </div>
+  );
+}
+
 function CompanyView({ ctx, items, onFilter }: { ctx: Ctx; items: PunchRow[]; onFilter: (companyId: string) => void }) {
   const { t } = ctx;
   const rows = useMemo(() => {
@@ -874,6 +982,8 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
   const [companyId, setCompanyId] = useState(() => (data.companies.some((c) => c.companyId === data.suggestions.lastCompanyId) ? data.suggestions.lastCompanyId : ""));
   const [personId, setPersonId] = useState("");
   const [location, setLocation] = useState("");
+  const [placeCode, setPlaceCode] = useState("");
+  const places = useMemo(() => placesOf(data.places), [data.places]);
   const [priority, setPriority] = useState<PunchPriority>("normal");
   const [due, setDue] = useState(data.defaultDueDate);
   const [description, setDescription] = useState("");
@@ -914,6 +1024,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
       description: description.trim() || undefined,
       priority,
       location: location.trim() || undefined,
+      placeCode: placeCode || undefined,
       dueDate: due || undefined,
       trade: trade || undefined,
       assigneeCompanyId: company.companyId,
@@ -993,6 +1104,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
               options={(company?.people ?? []).map((p) => ({ value: p.userId, label: p.displayName }))}
             />
           </Field>
+          {places.length ? <Field label={t("punch.place")}><PlacePicker places={places} value={placeCode} onChange={setPlaceCode} placeholder={t("common.placePh")} /></Field> : null}
           <Field label={t("punch.location")}>
             <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="punch-locations" maxLength={120} />
             <datalist id="punch-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
@@ -1238,6 +1350,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
       </div>
 
       <KeyValue items={[
+        ...(list?.places?.length || p.placeCode ? [[t("punch.place"), placePath(p.placeCode, placesOf(list?.places)) || p.placeCode || <span className="m-muted">—</span>] as [ReactNode, ReactNode]] : []),
         [t("punch.location"), p.location || <span className="m-muted">—</span>],
         [t("punch.company"), p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : "—"],
         [t("punch.person"), p.assigneeName || <span className="m-muted">{t("punch.anyoneThere")}</span>],
@@ -1315,6 +1428,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           today={today}
           busy={busy}
           locations={list?.suggestions.locations ?? []}
+          places={placesOf(list?.places)}
           trades={list?.trades ?? []}
           onClose={() => setEditing(false)}
           onSave={(changes) => void run({ action: "edit", itemId: p.ItemId, version: p.version, changes }, fmt(t("punch.savedChanges"), { number: p.number })).then((ok) => ok && setEditing(false))}
@@ -1343,10 +1457,11 @@ function TradeSelect({ trades, value, placeholder, onChange }: { trades: readonl
   return <Select value={current?.code ?? value} onChange={onChange} placeholder={placeholder} options={options} />;
 }
 
-function EditDialog({ t, item, today, busy, locations, trades, onClose, onSave }: {
-  t: T; item: PunchRow; today: string; busy: boolean; locations: string[]; trades: TradeCategory[]; onClose: () => void;
-  onSave: (changes: { title?: string; description?: string; priority?: PunchPriority; location?: string; dueDate?: string; trade?: string }) => void;
+function EditDialog({ t, item, today, busy, locations, places, trades, onClose, onSave }: {
+  t: T; item: PunchRow; today: string; busy: boolean; locations: string[]; places: Place[]; trades: TradeCategory[]; onClose: () => void;
+  onSave: (changes: { title?: string; description?: string; priority?: PunchPriority; location?: string; placeCode?: string; dueDate?: string; trade?: string }) => void;
 }) {
+  const [placeCode, setPlaceCode] = useState(item.placeCode ?? "");
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description ?? "");
   const [priority, setPriority] = useState<PunchPriority>(item.priority);
@@ -1359,6 +1474,7 @@ function EditDialog({ t, item, today, busy, locations, trades, onClose, onSave }
     ...(description.trim() !== (item.description ?? "") ? { description: description.trim() } : {}),
     ...(priority !== item.priority ? { priority } : {}),
     ...(location.trim() !== (item.location ?? "") ? { location: location.trim() } : {}),
+    ...(placeCode !== (item.placeCode ?? "") ? { placeCode } : {}),
     ...(due && due !== item.dueDate ? { dueDate: due } : {}),
     ...(trade !== tradeNow ? { trade } : {})
   };
@@ -1372,6 +1488,7 @@ function EditDialog({ t, item, today, busy, locations, trades, onClose, onSave }
     >
       <div className="m-form">
         <Field label={t("punch.whatsWrong")} wide><input className="m-input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={140} /></Field>
+        {places.length ? <Field label={t("punch.place")}><PlacePicker places={places} value={placeCode} onChange={setPlaceCode} placeholder={t("common.placePh")} /></Field> : null}
         <Field label={t("punch.location")}>
           <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} list="punch-edit-locations" maxLength={120} />
           <datalist id="punch-edit-locations">{locations.map((x) => <option key={x} value={x} />)}</datalist>
