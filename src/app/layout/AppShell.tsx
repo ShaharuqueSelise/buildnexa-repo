@@ -1,11 +1,12 @@
 // The app shell, as in the demo app (mock/src/mock/MockApp.tsx): grouped sidebar filtered by the
 // person's role on the current project, top bar with the project switcher, search (R2), the bell
 // and the user menu. Hiding a menu item is never the only control: pages and Functions check too.
-import { ClipboardList, Eye, Menu, PanelLeft, RefreshCw } from "lucide-react";
+import { Eye, Menu, PanelLeft, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { SkNav } from "./ShellSkeleton";
+import { BrandMark, BrandWord } from "../../shared/m/Brand";
 import { NAV_GROUPS, navItemFor, navItems, visibleModules } from "./navItems";
 import { NotificationsMenu } from "./NotificationsMenu";
 import { UserMenu } from "./UserMenu";
@@ -108,8 +109,8 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
       {phone && menuOpen ? <div className="m-side-scrim" onClick={() => setMenuOpen(false)} aria-hidden="true" /> : null}
       <aside className={cx("m-side", !phone && collapsed && "m-side-collapsed", phone && menuOpen && "m-side-open")} aria-hidden={phone && !menuOpen ? true : undefined}>
         <a className="m-side-brand" href={startPath} onClick={(e) => { e.preventDefault(); onNavigate(startPath); }} style={{ textDecoration: "none" }}>
-          <span className="m-logo"><ClipboardList size={18} /></span>
-          <div>{t("app.name")}<small>{t("app.tagline")}</small></div>
+          <BrandMark size={26} className="m-logo" />
+          <div><BrandWord /><small>{t("app.tagline")}</small></div>
         </a>
         <nav>
           {/* Until roles are known the menu would grow item by item, so show grey rows instead. */}

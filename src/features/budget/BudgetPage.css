@@ -40,7 +40,7 @@
 
 @media (max-width: 880px) {
   .m-budget-map { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .m-budget-codeform { grid-template-columns: 1fr; }
+  .m-budget-codeform { border-radius: 10px; grid-template-columns: 1fr; }
   .m-budget-colist-row { grid-template-columns: 70px minmax(0, 1fr) auto; }
   .m-budget-colist-row > :nth-child(3) { display: none; }
 }

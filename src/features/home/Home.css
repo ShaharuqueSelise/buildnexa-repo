@@ -1,18 +1,22 @@
 /* Project home page. Prefix: m-home- */
-.m-home-hero { border-radius: 14px; color: #fff; display: flex; flex-wrap: wrap; gap: 20px; justify-content: space-between; margin-bottom: 16px; overflow: hidden; padding: 22px 24px; position: relative; }
-.m-home-hero::after { background: radial-gradient(circle at 85% 20%, rgba(255,255,255,.18), transparent 55%); content: ""; inset: 0; pointer-events: none; position: absolute; }
-.m-home-hero h1 { font-size: 26px; font-weight: 600; margin: 10px 0 6px; }
-.m-home-hero p { margin: 0 0 4px; opacity: .92; }
-.m-home-hero-main { min-width: 0; position: relative; z-index: 1; }
-.m-home-hero-greet { font-size: 13px; margin-top: 10px !important; opacity: .8 !important; }
-.m-home-chip { align-items: center; background: rgba(255,255,255,.18); border-radius: 999px; display: inline-flex; font-size: 11.5px; font-weight: 600; gap: 4px; padding: 4px 9px; }
-.m-home-hero-side { display: flex; flex-wrap: wrap; gap: 12px; position: relative; z-index: 1; }
-.m-home-hero-stat { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18); border-radius: 12px; display: grid; gap: 3px; min-width: 150px; padding: 10px 14px; }
-.m-home-hero-stat span { font-size: 11px; font-weight: 600; letter-spacing: .05em; opacity: .8; text-transform: uppercase; }
-.m-home-hero-stat strong { font-size: 18px; }
-.m-home-hero-stat small { font-size: 12px; opacity: .8; }
-.m-home-hero-bar { background: rgba(255,255,255,.25); border-radius: 999px; height: 6px; margin-top: 4px; overflow: hidden; }
-.m-home-hero-bar i { background: #fff; display: block; height: 100%; }
+/* The hero is a drawing title block (Look A): a white sheet with an ink border, the project's hue as a
+   thin tag on its left edge, the name and client on the left, the schedule, progress (a dimension
+   line) and contract value as ruled cells on the right. --hue is set by HomePage.tsx. */
+.m-home-hero { border-radius: 14px; --hue: 220; background: hsl(var(--card)); border: 1px solid hsl(var(--ink)); border-left: 5px solid hsl(var(--hue) 55% 45%); color: hsl(var(--ink)); display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-bottom: 16px; }
+.m-home-hero h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; margin: 8px 0 4px; }
+.m-home-hero p { color: hsl(var(--ink-2)); font-size: 13px; margin: 0 0 4px; }
+.m-home-hero-main { border-right: 1px solid hsl(var(--ink)); min-width: 0; padding: 16px 20px; }
+.m-home-hero-greet { color: hsl(var(--ink-3)) !important; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .08em; margin-top: 10px !important; text-transform: uppercase; }
+.m-home-chip { border-radius: 999px; align-items: center; border: 1px solid hsl(var(--rule)); color: hsl(var(--ink-2)); display: inline-flex; font-family: var(--font-mono); font-size: 10px; font-weight: 500; gap: 4px; letter-spacing: .08em; padding: 2px 6px; text-transform: uppercase; }
+.m-home-hero-side { display: grid; grid-auto-columns: minmax(150px, auto); grid-auto-flow: column; }
+.m-home-hero-stat { align-content: start; border-left: 1px solid hsl(var(--rule)); display: grid; gap: 3px; padding: 14px 18px; }
+.m-home-hero-stat:first-child { border-left: 0; }
+.m-home-hero-stat span { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
+.m-home-hero-stat strong { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.m-home-hero-stat small { color: hsl(var(--ink-2)); font-size: 12px; }
+/* Time elapsed as a track: the whole schedule in grey, the part gone in orange (same shape as .m-progress). */
+.m-home-hero-bar { background: hsl(var(--rule-2)); border-radius: 999px; height: 6px; margin-top: 8px; overflow: hidden; width: 100%; }
+.m-home-hero-bar i { background: hsl(var(--marker)); border-radius: 999px; display: block; height: 100%; min-width: 6px; transition: width .4s ease; }
 .m-home .m-note { margin-bottom: 12px; }
 .m-home-quick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 
@@ -45,9 +49,13 @@
 .m-home-photos { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 @media (max-width: 880px) {
-  .m-home-hero { padding: 18px; }
-  .m-home-hero h1 { font-size: 21px; }
-  .m-home-hero-stat { flex: 1 1 140px; min-width: 0; }
+  .m-home-hero { border-radius: 14px; grid-template-columns: 1fr; }
+  .m-home-hero-main { border-bottom: 1px solid hsl(var(--ink)); border-right: 0; padding: 14px 16px; }
+  .m-home-hero h1 { font-size: 20px; }
+  .m-home-hero-side { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+  .m-home-hero-stat { border-radius: 12px; border-top: 1px solid hsl(var(--rule)); min-width: 0; padding: 10px 14px; }
+  .m-home-hero-stat:nth-child(-n+2) { border-top: 0; }
+  .m-home-hero-stat:nth-child(odd) { border-left: 0; }
   .m-home-mine-row { grid-template-columns: 28px minmax(0, 1fr); }
   .m-home-mine-meta { grid-column: 2; justify-items: start; display: flex; flex-wrap: wrap; align-items: center; }
 }

@@ -6,7 +6,7 @@
 // their panels say which phase brings them.
 import { CalendarDays, Camera, CheckCircle2, ClipboardCheck, FileQuestion, FileStack, HardHat, Lock, MapPin, Plus, Users } from "lucide-react";
 import { useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
 import { calendarOf, todayIso, workingDaysBetween } from "../../lib/workdays";
@@ -145,7 +145,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
 
   return (
     <div className="m-home">
-      <div className="m-home-hero" style={{ background: `linear-gradient(120deg, hsl(${hue} 65% 38%), hsl(${(hue + 35) % 360} 55% 24%))` }}>
+      <div className="m-home-hero" style={{ "--hue": hue } as CSSProperties}>
         <div className="m-home-hero-main">
           <div className="m-row m-row-wrap" style={{ gap: 6 }}>
             <span className="m-home-chip">{project.number}</span>

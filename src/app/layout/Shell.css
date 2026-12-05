@@ -1,62 +1,68 @@
-/* The app shell (sidebar, top bar, content area), copied from the demo app's shell in
-   mock/src/mock/mock.css so the real app looks like the approved demo. Popovers, the project
-   switcher and icon buttons are in shared/m/m.css. */
+/* The app shell (sidebar, top bar, content area), Look A "Drafting table": an ink sidebar (the one dark
+   surface, so the paper content reads as the sheet) with the brand as a title block and the pages
+   numbered like a sheet index (CSS counters, so the markup in AppShell.tsx is unchanged), a mono top
+   bar, and plain paper behind the content (the study's drafting grid was dropped on 4 Dec 2026).
+   Popovers, the project switcher and icon buttons are in shared/m/m.css. */
 
 .m-root {
-  --m-sidebar: 222 47% 11%;
-  --m-sidebar-fg: 215 25% 80%;
-  --m-sidebar-active: 217 33% 20%;
+  --m-sidebar: var(--ink);
+  --m-sidebar-fg: 44 25% 84%;
+  --m-sidebar-active: 215 38% 22%;
   background: hsl(var(--m-surface));
   color: hsl(var(--foreground));
   display: flex;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.45;
   height: 100vh;
   overflow: hidden;
 }
-@media (prefers-color-scheme: dark) {
-  .m-root {
-    --m-sidebar: 222 47% 7%;
-    --m-sidebar-active: 217 33% 16%;
-  }
-}
 
-.m-side { background: hsl(var(--m-sidebar)); color: hsl(var(--m-sidebar-fg)); display: flex; flex: 0 0 248px; flex-direction: column; overflow: hidden; transition: flex-basis .2s; }
-.m-side.m-side-collapsed { flex-basis: 64px; }
-.m-side-brand { align-items: center; color: #fff; display: flex; flex-shrink: 0; font-weight: 600; gap: 10px; min-height: 60px; padding: 10px 16px; white-space: nowrap; }
-.m-side-brand .m-logo { align-items: center; background: linear-gradient(135deg, #f59e0b, #ea580c); border-radius: 8px; color: #fff; display: grid; flex: 0 0 32px; height: 32px; place-items: center; }
-.m-side-brand small { color: hsl(var(--m-sidebar-fg)); display: block; font-size: 11px; font-weight: 500; line-height: 1.3; white-space: normal; }
-.m-side nav { display: block; flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: hsl(var(--m-sidebar-active)) transparent; }
-.m-side-group { color: hsl(215 16% 55%); font-size: 11px; font-weight: 600; letter-spacing: .06em; margin: 22px 10px 8px; text-transform: uppercase; white-space: nowrap; }
+.m-side { background: hsl(var(--m-sidebar)); border-right: 1px solid hsl(var(--m-sidebar-active)); color: hsl(var(--m-sidebar-fg)); display: flex; flex: 0 0 240px; flex-direction: column; overflow: hidden; transition: flex-basis .2s; }
+.m-side.m-side-collapsed { flex-basis: 60px; }
+/* The brand is a title block: the word mark, letter-spaced, with the ink-and-marker square; the
+   tagline in the cell below. */
+.m-side-brand { align-items: center; border-bottom: 1px solid hsl(var(--m-sidebar-active)); color: hsl(var(--paper)); display: flex; flex-shrink: 0; font-size: 14px; font-weight: 800; gap: 10px; letter-spacing: .16em; min-height: 60px; padding: 12px 16px; text-transform: uppercase; white-space: nowrap; }
+.m-side-brand .m-logo { color: hsl(var(--paper)); display: block; flex: 0 0 26px; height: 26px; width: 26px; }
+.m-side-brand .m-brand-word { font-size: 15px; }
+.m-side-brand small { color: hsl(var(--m-sidebar-fg) / .65); display: block; font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: .08em; line-height: 1.3; margin-top: 2px; text-transform: uppercase; white-space: normal; }
+.m-side nav { counter-reset: sheet; display: block; flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: hsl(var(--m-sidebar-active)) transparent; }
+.m-side-group { color: hsl(var(--m-sidebar-fg) / .55); font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: .12em; margin: 18px 8px 6px; text-transform: uppercase; white-space: nowrap; }
 .m-side-collapsed .m-side-group { visibility: hidden; height: 4px; margin: 8px 0; }
-.m-side a { align-items: center; border-radius: 8px; color: hsl(var(--m-sidebar-fg)); display: flex; gap: 12px; height: 40px; margin-bottom: 2px; padding: 0 12px; position: relative; text-decoration: none; white-space: nowrap; }
-.m-side a:hover { background: hsl(var(--m-sidebar-active)); color: #fff; }
-.m-side a.m-active { background: hsl(var(--m-sidebar-active)); color: #fff; font-weight: 500; }
-.m-side a.m-active::before { background: #f59e0b; border-radius: 3px; content: ""; height: 18px; left: -10px; position: absolute; width: 3px; }
-.m-side a .m-side-count { background: hsl(var(--m-sidebar-active)); border-radius: 999px; color: #fff; font-size: 11px; font-style: normal; font-weight: 600; margin-left: auto; padding: 1px 7px; }
-.m-side a.m-active .m-side-count { background: #f59e0b; color: #111; }
+.m-side a { align-items: center; border-radius: 8px; color: hsl(var(--m-sidebar-fg)); display: flex; font-weight: 500; gap: 10px; height: 34px; margin-bottom: 1px; padding: 0 8px; position: relative; text-decoration: none; white-space: nowrap; }
+/* The sheet number, 01 to 14, in the mono. */
+.m-side nav a::before { color: hsl(var(--m-sidebar-fg) / .5); content: counter(sheet, decimal-leading-zero); counter-increment: sheet; flex: 0 0 18px; font-family: var(--font-mono); font-size: 10.5px; }
+.m-side a svg { flex-shrink: 0; }
+.m-side a:hover { background: hsl(var(--m-sidebar-active)); color: hsl(var(--paper)); }
+.m-side a.m-active { background: hsl(var(--paper)); color: hsl(var(--ink)); font-weight: 600; }
+.m-side a.m-active::before { border-radius: 3px; color: hsl(var(--ink-3)); }
+.m-side a .m-side-count { border-radius: 999px; color: hsl(var(--m-sidebar-fg) / .75); font-family: var(--font-mono); font-size: 10.5px; font-style: normal; font-weight: 600; margin-left: auto; }
+.m-side a.m-active .m-side-count { color: hsl(var(--marker)); }
 /* Modules not built yet: still listed, as in the demo, but quieter. */
 .m-side a.m-side-later { opacity: .55; }
-.m-side a .m-side-phase { border: 1px solid hsl(var(--m-sidebar-active)); border-radius: 999px; font-size: 10px; font-style: normal; font-weight: 600; margin-left: auto; padding: 0 6px; }
+.m-side a .m-side-phase { border: 1px solid hsl(var(--m-sidebar-active)); border-radius: 999px; font-family: var(--font-mono); font-size: 9.5px; font-style: normal; font-weight: 600; margin-left: auto; padding: 0 5px; }
 .m-side-collapsed a { justify-content: center; padding: 0; }
-.m-side-collapsed a span, .m-side-collapsed .m-side-count, .m-side-collapsed .m-side-phase, .m-side-collapsed .m-side-brand div { display: none; }
+.m-side-collapsed a::before, .m-side-collapsed a span, .m-side-collapsed .m-side-count, .m-side-collapsed .m-side-phase, .m-side-collapsed .m-side-brand div { display: none; }
+.m-side-collapsed .m-side-brand { justify-content: center; padding: 12px 0; }
 .m-side-foot { border-top: 1px solid hsl(var(--m-sidebar-active)); font-size: 12px; padding: 10px 16px; }
 .m-side-collapsed .m-side-foot { display: none; }
 
 .m-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.m-top { align-items: center; background: hsl(var(--background)); border-bottom: 1px solid hsl(var(--border)); display: flex; flex-shrink: 0; gap: 12px; height: 64px; padding: 0 24px; }
+.m-top { align-items: center; background: hsl(var(--paper)); border-bottom: 1px solid hsl(var(--rule)); display: flex; flex-shrink: 0; gap: 10px; height: 56px; padding: 0 20px; }
 .m-top-spacer { flex: 1; }
-.m-top-area { font-size: 15px; font-weight: 600; white-space: nowrap; }
-.m-top-search { max-width: 340px; width: 100%; }
-.m-content { flex: 1; overflow-y: auto; padding: 32px 40px 64px; }
+.m-top-area { font-family: var(--font-mono); font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.m-top-search { max-width: 320px; width: 100%; }
+.m-top-search .m-input { font-size: 12.5px; height: 32px; }
+/* Plain paper behind the content. */
+.m-content { flex: 1; overflow-y: auto; padding: 28px 32px 64px; }
 .m-content-inner { margin: 0 auto; max-width: 1360px; }
-.m-bell-dot { background: #ef4444; border: 2px solid hsl(var(--background)); border-radius: 999px; color: #fff; font-size: 10px; font-weight: 600; min-width: 18px; padding: 0 4px; position: absolute; right: -2px; top: -2px; }
+.m-bell-dot { background: hsl(var(--marker)); border: 2px solid hsl(var(--paper)); border-radius: 999px; color: #fff; font-family: var(--font-mono); font-size: 9.5px; font-weight: 600; min-width: 17px; padding: 0 4px; position: absolute; right: -2px; top: -2px; }
 
 @media (max-width: 880px) {
-  .m-side { flex-basis: 64px; }
-  .m-side a span, .m-side .m-side-count, .m-side .m-side-phase, .m-side-brand div, .m-side-foot { display: none; }
-  .m-side a { justify-content: center; padding: 0; }
+  .m-side { flex-basis: 60px; }
+  .m-side a::before, .m-side a span, .m-side .m-side-count, .m-side .m-side-phase, .m-side-brand div, .m-side-foot { display: none; }
+  .m-side a { border-radius: 8px; justify-content: center; padding: 0; }
+  .m-side-brand { justify-content: center; padding: 12px 0; }
   .m-side-group { visibility: hidden; height: 4px; margin: 8px 0; }
   .m-top { gap: 8px; padding: 0 12px; }
   .m-content { padding: 20px 16px 48px; }
@@ -65,17 +71,19 @@
 
 /* Phones (RFI Part 3): the sidebar leaves the screen and opens as a menu from the top-left button,
    with full labels and counts; tapping outside, Escape or opening a page closes it. */
-.m-side-scrim { animation: m-fade .15s; background: rgba(15, 23, 42, .45); inset: 0; position: fixed; z-index: 80; }
-.m-menu-dot { background: #f59e0b; border: 2px solid hsl(var(--background)); border-radius: 999px; height: 10px; position: absolute; right: 2px; top: 2px; width: 10px; }
+.m-side-scrim { animation: m-fade .15s; background: hsl(var(--ink) / .5); inset: 0; position: fixed; z-index: 80; }
+.m-menu-dot { background: hsl(var(--marker)); border: 2px solid hsl(var(--paper)); border-radius: 999px; height: 10px; position: absolute; right: 2px; top: 2px; width: 10px; }
 @media (max-width: 640px) {
   .m-side { bottom: 0; box-shadow: 0 0 40px rgba(15, 23, 42, .35); left: 0; position: fixed; top: 0; transform: translateX(-105%); transition: transform .2s ease; width: min(280px, 84vw); z-index: 90; }
   .m-side.m-side-open { transform: none; }
+  .m-side a::before { display: block; }
   .m-side a span, .m-side-brand div { display: block; }
   .m-side .m-side-count, .m-side .m-side-phase { display: inline-block; }
   .m-side-foot { display: block; }
-  .m-side a { justify-content: flex-start; padding: 0 12px; }
-  .m-side-group { height: auto; margin: 18px 10px 8px; visibility: visible; }
-  .m-top { gap: 6px; height: 56px; padding: 0 10px; }
+  .m-side a { border-radius: 8px; justify-content: flex-start; padding: 0 8px; }
+  .m-side-brand { justify-content: flex-start; padding: 12px 16px; }
+  .m-side-group { height: auto; margin: 18px 8px 6px; visibility: visible; }
+  .m-top { gap: 6px; height: 54px; padding: 0 10px; }
   /* The project switcher takes what is left and shortens its name; bell and avatar always fit. */
   .m-top > .m-rel:has(.m-project-switch) { flex: 1 1 auto; min-width: 0; }
   .m-top .m-project-switch { max-width: none; min-width: 0; width: 100%; }

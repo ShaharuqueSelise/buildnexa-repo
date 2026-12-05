@@ -4,13 +4,13 @@
 .m-dlog-cal-head { align-items: center; display: flex; gap: 6px; justify-content: space-between; margin-bottom: 10px; }
 .m-dlog-cal-head strong { font-size: 15px; }
 .m-dlog-cal { display: grid; gap: 6px; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 4px 2px 6px; }
-.m-dlog-dow { color: hsl(var(--muted-foreground)); font-size: 11px; font-weight: 600; padding: 2px 0 4px; text-align: center; }
-.m-dlog-day { --lift: 0 6px 14px -6px hsl(var(--foreground) / .35); align-items: center; aspect-ratio: 1 / 1; background: hsl(var(--secondary) / .45); border: 1px solid transparent; box-shadow: var(--lift); transform: translateY(-2px); border-radius: 10px; color: inherit; cursor: pointer; display: flex; flex-direction: column; font-size: 13px; font-weight: 600; gap: 1px; justify-content: center; overflow: hidden; padding: 2px; position: relative; transition: transform .12s ease, box-shadow .12s ease, opacity .15s ease, background-color .15s ease; }
+.m-dlog-dow { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; padding: 2px 0 4px; text-align: center; }
+.m-dlog-day { align-items: center; aspect-ratio: 1 / 1; background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 10px; color: inherit; cursor: pointer; display: flex; flex-direction: column; font-size: 13px; font-weight: 600; gap: 1px; justify-content: center; overflow: hidden; padding: 2px; position: relative; transition: transform .12s ease, box-shadow .12s ease, opacity .15s ease, background-color .15s ease; }
 .m-dlog-day::after { border-radius: 0 0 10px 10px; bottom: 0; content: ""; height: 3px; left: 0; position: absolute; right: 0; }
-/* Every tile sits raised (the look it used to get only on hover); hover lifts it a little more. */
-.m-dlog-day:not(:disabled):hover, .m-dlog-day:focus-visible { --lift: 0 12px 20px -8px hsl(var(--foreground) / .45); outline: none; transform: translateY(-4px); }
-.m-dlog-day:focus-visible { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--primary)), var(--lift); }
-.m-dlog-day:disabled { background: transparent; box-shadow: none; cursor: default; opacity: .35; transform: none; }
+/* Tiles are ruled cells; hover and focus firm up the rule. */
+.m-dlog-day:not(:disabled):hover, .m-dlog-day:focus-visible { border-color: hsl(var(--ink)); outline: none; }
+.m-dlog-day:focus-visible { box-shadow: 0 0 0 2px hsl(var(--marker)); }
+.m-dlog-day:disabled { background: transparent; border-color: hsl(var(--rule-2)); cursor: default; opacity: .35; }
 .m-dlog-day.m-dlog-off { background: hsl(var(--card)); border-color: hsl(var(--border)); color: hsl(var(--muted-foreground)); }
 .m-dlog-day.m-dlog-submitted { background: hsl(var(--m-green-bg)); color: hsl(var(--m-green-fg)); }
 .m-dlog-day.m-dlog-submitted::after { background: hsl(var(--m-green-fg)); }
@@ -19,15 +19,15 @@
 .m-dlog-day.m-dlog-missing { background: hsl(var(--m-red-bg)); color: hsl(var(--m-red-fg)); }
 .m-dlog-day.m-dlog-missing::after { background: hsl(var(--m-red-fg)); }
 .m-dlog-day.m-dlog-pending { background: hsl(var(--m-gray-bg)); color: hsl(var(--m-gray-fg)); }
-.m-dlog-day-n { line-height: 1; }
+.m-dlog-day-n { font-family: var(--font-mono); font-size: 12px; line-height: 1; }
 .m-dlog-day-wx { opacity: .85; }
-.m-dlog-day-fix { background: hsl(var(--m-purple-fg, 271 60% 45%)); border-radius: 999px; height: 6px; position: absolute; right: 4px; top: 4px; width: 6px; }
-.m-dlog-day.m-dlog-today { box-shadow: inset 0 0 0 2px hsl(var(--primary)), var(--lift); }
-.m-dlog-day.m-dlog-sel { --lift: 0 8px 18px -6px hsl(var(--primary) / .8); background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); box-shadow: var(--lift); }
+.m-dlog-day-fix { background: hsl(var(--marker)); border-radius: 999px; height: 6px; position: absolute; right: 4px; top: 4px; width: 6px; }
+.m-dlog-day.m-dlog-today { box-shadow: inset 0 0 0 2px hsl(var(--ink)); }
+.m-dlog-day.m-dlog-sel { background: hsl(var(--ink)); border-color: hsl(var(--ink)); color: hsl(var(--paper)); }
 .m-dlog-day.m-dlog-sel::after { background: hsl(var(--primary-foreground) / .6); }
 .m-dlog-day.m-dlog-sel .m-dlog-day-fix { background: hsl(var(--primary-foreground)); }
-.m-dlog-day.m-dlog-dim { box-shadow: none; opacity: .22; transform: none; }
-.m-dlog-day.m-dlog-glow { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 3px currentColor, var(--lift); }
+.m-dlog-day.m-dlog-dim { opacity: .22; }
+.m-dlog-day.m-dlog-glow { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 3px currentColor; }
 .m-dlog-busy { opacity: .6; transition: opacity .2s; }
 .m-dlog-slide-left { animation: m-dlog-in-left .22s ease; }
 .m-dlog-slide-right { animation: m-dlog-in-right .22s ease; }
@@ -46,7 +46,7 @@
 .m-dlog-ring { transform: rotate(-90deg); }
 .m-dlog-ring circle { fill: none; stroke-width: 6; }
 .m-dlog-ring-bg { stroke: hsl(var(--secondary)); }
-.m-dlog-ring-fg { stroke-linecap: round; transition: stroke-dashoffset .5s ease; }
+.m-dlog-ring-fg { stroke-linecap: butt; transition: stroke-dashoffset .5s ease; }
 .m-dlog-ring-green .m-dlog-ring-fg { stroke: hsl(var(--m-green-fg)); }
 .m-dlog-ring-amber .m-dlog-ring-fg { stroke: hsl(var(--m-amber-fg)); }
 .m-dlog-ring-red .m-dlog-ring-fg { stroke: hsl(var(--m-red-fg)); }
@@ -65,7 +65,7 @@
 .m-dlog-chip-amber.m-on { background: hsl(var(--m-amber-bg)); border-color: hsl(var(--m-amber-fg)); color: hsl(var(--m-amber-fg)); }
 .m-dlog-chip-red.m-on { background: hsl(var(--m-red-bg)); border-color: hsl(var(--m-red-fg)); color: hsl(var(--m-red-fg)); }
 .m-dlog-chip-gray.m-on { background: hsl(var(--m-gray-bg)); border-color: hsl(var(--m-gray-fg)); color: hsl(var(--m-gray-fg)); }
-.m-dlog-peek { align-items: center; background: hsl(var(--secondary) / .5); border-radius: 12px; display: flex; gap: 10px; margin-top: 12px; min-height: 52px; overflow: hidden; padding: 8px 10px 8px 0; }
+.m-dlog-peek { align-items: center; background: transparent; border: 1px solid hsl(var(--rule)); border-radius: 12px; display: flex; gap: 10px; margin-top: 12px; min-height: 52px; overflow: hidden; padding: 8px 10px 8px 0; }
 .m-dlog-peek-bar { align-self: stretch; background: hsl(var(--border)); border-radius: 0 3px 3px 0; flex: none; width: 4px; }
 .m-dlog-peek-submitted .m-dlog-peek-bar { background: hsl(var(--m-green-fg)); }
 .m-dlog-peek-draft .m-dlog-peek-bar { background: hsl(var(--m-amber-fg)); }
@@ -86,8 +86,8 @@
 .m-dlog-sections { display: grid; gap: 0 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .m-dlog-sections > .m-dlog-wide { grid-column: 1 / -1; }
 .m-dlog-weather { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.m-dlog-wx { background: hsl(var(--secondary) / .6); border-radius: 10px; padding: 10px; }
-.m-dlog-wx small { color: hsl(var(--muted-foreground)); display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; }
+.m-dlog-wx { background: transparent; border: 1px solid hsl(var(--rule)); border-radius: 10px; padding: 10px; }
+.m-dlog-wx small { color: hsl(var(--ink-3)); display: block; font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
 .m-dlog-wx b { font-size: 16px; }
 .m-dlog-num { text-align: right; width: 72px; }
 .m-dlog-inline { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); margin-top: 10px; }
@@ -99,7 +99,7 @@
 @media (max-width: 1100px) {
   .m-dlog-layout { grid-template-columns: minmax(0, 1fr); }
   /* One column: the calendar spans the page, so tiles keep a fixed height instead of squares. */
-  .m-dlog-day { aspect-ratio: auto; height: 56px; }
+  .m-dlog-day { border-radius: 10px; aspect-ratio: auto; height: 56px; }
   .m-dlog-side { position: static; }
 }
 @media (max-width: 760px) {

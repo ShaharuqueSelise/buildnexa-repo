@@ -24,10 +24,24 @@
 @media (max-width: 880px) {
   .m-settings-layout { grid-template-columns: 1fr; }
   .m-settings-nav { display: flex; overflow-x: auto; position: static; }
-  .m-settings-nav button { white-space: nowrap; }
+  .m-settings-nav button { border-radius: 8px; white-space: nowrap; }
   .m-settings-rule { grid-template-columns: 1fr; }
 }
 .m-settings-templates { display: grid; gap: 12px; }
 .m-settings-template { border: 1px solid hsl(var(--border)); border-radius: 10px; display: grid; gap: 8px; padding: 10px 12px; }
 .m-settings-template-head { align-items: center; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) auto auto; }
 .m-settings-template textarea { font-family: inherit; min-height: 72px; resize: vertical; width: 100%; }
+
+/* Block E, Part 1: General (edit form), Working days and Places. */
+.m-settings-days { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.m-settings-hol td { vertical-align: middle; }
+.m-settings-hol .m-settings-past td { opacity: .55; }
+.m-settings-addrow { align-items: end; display: grid; gap: 8px; grid-template-columns: auto auto minmax(0, 1fr) auto; margin-top: 10px; }
+.m-settings-places textarea { font-family: var(--font-mono); font-size: 13px; line-height: 1.55; min-height: 280px; resize: vertical; tab-size: 2; white-space: pre; width: 100%; }
+.m-settings-places-side { display: grid; gap: 10px; }
+.m-settings-tree { font-size: 13px; line-height: 1.6; margin: 0; padding: 0; list-style: none; }
+.m-settings-tree li { padding-left: calc(var(--depth, 0) * 16px); }
+.m-settings-tree .m-mono { margin-right: 6px; }
+@media (max-width: 880px) {
+  .m-settings-addrow { grid-template-columns: 1fr 1fr; }
+}
