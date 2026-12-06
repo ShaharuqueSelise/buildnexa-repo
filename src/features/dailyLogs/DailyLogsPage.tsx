@@ -40,6 +40,7 @@ import { usePhotoPins } from "../drawings/drawingsApi";
 import { PinPhotoDialog, PinnedChip } from "../drawings/PhotoPin";
 import "./DailyLogsPage.css";
 import { Sk, SkPanel, SkStatus, SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -47,12 +48,12 @@ type Ctx = { t: T; projectId: string; startDate: string; city: string; toast: (t
 type DayState = "submitted" | "draft" | "missing" | "pending" | "future" | "off";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const fmtShort = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const weekdayName = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
-const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const fmtShort = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", timeZone: "UTC" });
+const weekdayName = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "long", timeZone: "UTC" });
+const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString(uiLocale(), { month: "long", year: "numeric", timeZone: "UTC" });
 const fmtDateTime = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const nowTime = () => new Date().toTimeString().slice(0, 5);
 const workersText = (t: T, n: number) => fmt(t(n === 1 ? "dlog.worker1" : "dlog.workersN"), { count: n });
 const totalsText = (t: T, x: { headcount: number; hours: number }) => fmt(t("dlog.totals"), { workers: workersText(t, x.headcount), hours: fmt(t(x.hours === 1 ? "dlog.hour1" : "dlog.hoursN"), { count: x.hours }) });
@@ -696,7 +697,7 @@ function WeatherCard({ ctx, log, editable, busy, onSave, onRefresh }: { ctx: Ctx
           </div>
           {w.source === "open-meteo" ? (
             <p className="m-small m-muted" style={{ margin: "8px 0 0" }}>
-              {w.fetchedAt ? `${fmt(t("dlog.wxFetched"), { when: new Date(w.fetchedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })} · ` : ""}
+              {w.fetchedAt ? `${fmt(t("dlog.wxFetched"), { when: new Date(w.fetchedAt).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })} · ` : ""}
               <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">{t("dlog.wxCredit")}</a>
             </p>
           ) : null}

@@ -59,7 +59,7 @@
 .m-top-search { max-width: 320px; width: 100%; }
 .m-top-search .m-input { font-size: 12.5px; height: 32px; }
 /* Plain paper behind the content. */
-.m-content { flex: 1; overflow-y: auto; padding: 28px 32px 64px; }
+.m-content { flex: 1; overflow-y: auto; padding: 28px 32px; }
 .m-content-inner { margin: 0 auto; max-width: 1360px; }
 .m-bell-dot { background: hsl(var(--marker)); border: 2px solid hsl(var(--paper)); border-radius: 999px; color: #fff; font-family: var(--font-mono); font-size: 9.5px; font-weight: 600; min-width: 17px; padding: 0 4px; position: absolute; right: -2px; top: -2px; }
 
@@ -70,7 +70,7 @@
   .m-side-brand { justify-content: center; padding: 12px 0; }
   .m-side-group { visibility: hidden; height: 4px; margin: 8px 0; }
   .m-top { gap: 8px; padding: 0 12px; }
-  .m-content { padding: 20px 16px 48px; }
+  .m-content { padding: 20px 16px; }
   .m-top-search { display: none; }
 }
 
@@ -95,5 +95,5 @@
   .m-top .m-project-switch small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .m-top > * { flex-shrink: 0; }
   .m-top > .m-rel:has(.m-project-switch), .m-top > .m-top-spacer { flex-shrink: 1; }
-  .m-content { padding: 16px 12px 40px; }
+  .m-content { padding: 16px 12px; }
 }

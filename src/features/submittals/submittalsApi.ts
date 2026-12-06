@@ -17,6 +17,7 @@ import { addDays, addWorkingDays, todayIso } from "../../lib/workdays";
 import type { Attachment, FileLinks, NewAttachment, UploadRequest, UploadSlot } from "../files/files";
 import { useWorkspace } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
+import { deviceTimeZone } from "../../lib/region";
 
 export type SubmittalStatus = "draft" | "awaitingSubmission" | "inGcReview" | "inDesignReview" | "closed" | "void";
 export type SubmittalDecision = "approved" | "approvedAsNoted" | "reviseResubmit" | "rejected";
@@ -188,7 +189,7 @@ const MAX_REVIEW_DAYS = 60;
 /** Today in the project's timezone, as the Function counts it. */
 function todayIn(timeZone?: string): string {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || deviceTimeZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return todayIso();
   }

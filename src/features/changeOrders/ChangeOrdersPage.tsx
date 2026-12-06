@@ -22,6 +22,7 @@ import { money, signed } from "../budget/budgetApi";
 import { CO_ORIGINS, CO_STATUSES, coTotal, coUploadLinks, mayViewChangeOrders, refusalText, useChangeOrder, useChangeOrderAction, useChangeOrderList } from "./changeOrdersApi";
 import type { ChangeOrderRow, CoDetail, CoList, CoOrigin, CoStatus, CoType, SaveInput } from "./changeOrdersApi";
 import "./ChangeOrdersPage.css";
+import { uiLocale } from "../../lib/region";
 
 type T = (key: TranslationKey, fallback?: string) => string;
 type Nav = { onNavigate: (path: string) => void; params?: string[]; search?: string };
@@ -29,7 +30,7 @@ type Toast = (text: string, tone?: ToastTone) => void;
 
 const typeKey = (type: CoType): TranslationKey => (type === "owner" ? "co.type.owner" : "co.type.internal");
 const originKey = (o: CoOrigin): TranslationKey => `co.origin.${o}` as TranslationKey;
-const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
+const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
 export function ChangeOrdersPage({ onNavigate, params = [], search }: Nav) {
   const { t } = useT();

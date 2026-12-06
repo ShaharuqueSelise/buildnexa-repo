@@ -35,6 +35,7 @@ import type { Revision, SheetDetail, SheetPin } from "./drawingsApi";
 import { DEFAULT_SET, UploadDialog, errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
 import { SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 const PAPER_W = 1200; // the page's width on the stage at 100 %; its height follows the page size
 const RFI_TONE: Record<string, Tone> = { draft: "gray", open: "blue", answered: "amber", closed: "green" };
@@ -47,8 +48,8 @@ const statusOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.badge") : t((
 const labelOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.label") : p.number || t(isPunch(p) ? "drw.v.newPunch" : "drw.v.draftRfi"));
 /** "a site photo" for photo pins in toasts, the record number for the rest. */
 const nameOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.aPhoto") : p.number);
-const dayOf = (iso?: string) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
-const whenOf = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+const dayOf = (iso?: string) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
+const whenOf = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
 type View = { s: number; tx: number; ty: number };
 type SideTab = "revisions" | "changes" | "pins" | "info";

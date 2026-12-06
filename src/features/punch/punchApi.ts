@@ -22,12 +22,13 @@ import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/funct
 import { projectCan } from "../../lib/permissions";
 import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
-import { calendarOfProject, placesOfProject, tradesOfProject, useWorkspace } from "../projects/projectsApi";
+import { placesOfProject, tradesOfProject, useWorkspace } from "../projects/projectsApi";
 import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
 import { tradeCodeOf } from "../../lib/trades";
 import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
 import type { TradeCategory } from "../../lib/trades";
 import type { Place } from "../../lib/places";
+import { deviceTimeZone } from "../../lib/region";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
 export type PunchPriority = "low" | "normal" | "high";
@@ -212,7 +213,7 @@ async function loadRows(projectId: string): Promise<StoredRow[]> {
 /** Today in the project's timezone, as the Function counts it. */
 function todayIn(timeZone?: string): string {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || deviceTimeZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return todayIso();
   }
@@ -293,7 +294,7 @@ function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined
       void: !archived && projectCan(c.role, "punch_item.void"),
       seesAllCompanies: projectCan(c.role, "punch_item.view")
     },
-    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, dueDays, calendarOfProject(c.project)),
+    defaultDueDate: fn?.defaultDueDate ?? addWorkingDays(today, dueDays),
     defaultDueDays: fn?.defaultDueDays ?? dueDays,
     companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active"), c.companies, trades),
     trades,

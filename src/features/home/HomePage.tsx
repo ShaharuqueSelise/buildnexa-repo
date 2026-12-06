@@ -11,7 +11,7 @@ import { useT } from "../../lib/i18n/LocalizationProvider";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { projectCan } from "../../lib/permissions";
-import { calendarOf, isWorkingDay, todayIso, workingDaysBetween } from "../../lib/workdays";
+import { isWorkingDay, todayIso, workingDaysBetween } from "../../lib/workdays";
 import { Badge, Button, Empty, Kpi, Note, Panel, Timeline, cx, fmt } from "../../shared/m/ui";
 import { useCurrentUser } from "../profile/useCurrentUser";
 import { hueOf, stageOf, timeElapsed, useProjects } from "../projects/projectsApi";
@@ -35,6 +35,7 @@ import { mayViewBudget, money as budgetMoney, useBudget } from "../budget/budget
 import { mayViewChangeOrders, useChangeOrderList } from "../changeOrders/changeOrdersApi";
 import "./Home.css";
 import { Sk, SkRows, SkeletonPage } from "../../shared/m/Skeleton";
+import { fmtMoney, uiLocale } from "../../lib/region";
 
 // What the person does next on an RFI that waits on them.
 function rfiAction(r: RfiRow): "finish" | "review" | "pass" | "respond" {
@@ -61,7 +62,7 @@ type MineRow = { key: string; kind: "rfi" | "submittal" | "punch"; number: strin
 
 const DAY = 86_400_000;
 const daysBetween = (a: number, b: number) => Math.round((b - a) / DAY);
-const money = (n: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR", notation: "compact", maximumFractionDigits: 1 }).format(n);
+const money = (n: number, currency: string) => fmtMoney(n, currency, { compact: true });
 // Recent activity: how many lines are read, and how many show before "more".
 const ACTIVITY_ROWS = 15;
 const ACTIVITY_SHOWN = 2;
@@ -108,7 +109,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   const stage = stageOf(project);
   const hue = hueOf(project);
   const todayLog = logDay.data?.log ?? null;
-  const offDay = !isWorkingDay(today, calendarOf(project.calendar));
+  const offDay = !isWorkingDay(today);
   const openToday = () => onNavigate(`/daily-logs/${today}`);
 
   const now = Date.now();
@@ -120,7 +121,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
     : now < start
       ? fmt(t("home.startsIn"), { days: daysBetween(now, start), total: totalDays })
       : daysBetween(now, end) >= 0
-        ? fmt(t("home.workingDaysLeft"), { day: Math.min(daysBetween(start, now), totalDays), total: totalDays, left: workingDaysBetween(todayIso(), String(project.endDate).slice(0, 10), calendarOf(project.calendar)) })
+        ? fmt(t("home.workingDaysLeft"), { day: Math.min(daysBetween(start, now), totalDays), total: totalDays, left: workingDaysBetween(todayIso(), String(project.endDate).slice(0, 10)) })
         : fmt(t("home.pastEnd"), { day: Math.min(daysBetween(start, now), totalDays), total: totalDays, left: Math.abs(daysBetween(now, end)) });
   const elapsed = timeElapsed(project);
   const greeting = new Date().getHours() < 12 ? t("home.morning") : t("home.hello");
@@ -187,7 +188,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
           <div className="m-home-hero-stat"><span>{t("home.schedule")}</span><strong>{fmtShortDate(project.startDate)} → {fmtShortDate(project.endDate)}</strong><small>{schedule}</small></div>
           <div className="m-home-hero-stat" title={t("prj.progressTitle")}><span>{t("prj.col.progress")}</span><strong>{elapsed} %</strong><div className="m-home-hero-bar"><i style={{ width: `${elapsed}%` }} /></div></div>
           {cost && project.contractValue !== undefined && project.contractValue !== null ? (
-            <div className="m-home-hero-stat"><span>{t("prj.contract")}</span><strong>{money(project.contractValue)}</strong><small>EUR · {project.timezone ?? "Europe/Berlin"}</small></div>
+            <div className="m-home-hero-stat"><span>{t("prj.contract")}</span><strong>{money(project.contractValue, project.currency ?? "")}</strong><small>{project.currency ?? ""} · {project.timezone ?? "UTC"}</small></div>
           ) : null}
         </div>
       </div>
@@ -440,7 +441,7 @@ function TodayLog({ detail, log, companies }: { detail: LogDetail; log: LogView;
 }
 
 // ---------- Recent activity ----------
-const fmtWhen = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
+const fmtWhen = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
 function ActivityList({ events, onNavigate }: { events: ActivityEvent[]; onNavigate: (path: string) => void }) {
   const { t } = useT();

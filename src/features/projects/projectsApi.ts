@@ -12,8 +12,6 @@ import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { useCurrentUser, useMyRoles } from "../profile/useCurrentUser";
 import { accountCan, projectCan } from "../../lib/permissions";
 import { tradesOf } from "../../lib/trades";
-import { calendarOf } from "../../lib/workdays";
-import type { HolidayRow, WorkingCalendarRow } from "../../lib/workdays";
 import { placesOf } from "../../lib/places";
 import type { Place } from "../../lib/places";
 import type { TradeCategory } from "../../lib/trades";
@@ -38,8 +36,6 @@ export type ProjectRow = {
   contractValue?: number;
   createdByUserId?: string;
   settings?: ProjectSettingsRow;
-  /** Working days (Project settings › Working days): off weekdays and holidays; missing = Mon-Fri. */
-  calendar?: WorkingCalendarRow | null;
 };
 
 /** Project.settings as the gateway returns it (the Function fills in defaults; see ProjectSettingsView). */
@@ -57,8 +53,6 @@ export type ProjectSettingsRow = {
 
 /** The project's places, cleaned (empty when the project has no tree). */
 export const placesOfProject = (p?: Pick<ProjectRow, "settings"> | null) => placesOf(p?.settings?.places);
-/** The project's working calendar (Mon-Fri, no holidays, when none is set). */
-export const calendarOfProject = (p?: Pick<ProjectRow, "calendar"> | null) => calendarOf(p?.calendar);
 
 /** The project's trade categories: its own list, else the defaults. */
 export const tradesOfProject = (p?: Pick<ProjectRow, "settings"> | null) => tradesOf(p?.settings);
@@ -105,7 +99,7 @@ export type CompanyRow = { ItemId: string; name: string; relation: string; brand
 type Workspace = { projects: ProjectRow[]; team: TeamRow[]; people: OrgMemberRow[]; companies: CompanyRow[] };
 
 const QUERY = `query workspace($input: DynamicQueryInput) {
-  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone currency locale contractValue createdByUserId settings { rfiDefaultDueWorkingDays punchDefaultDueDays submittalReviewWorkingDays trades { code name colour isActive } punchChecklists { id name items } places { code name level parentCode sortOrder } } calendar { country region weekendDays holidays { date name source } } } }
+  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone currency locale contractValue createdByUserId settings { rfiDefaultDueWorkingDays punchDefaultDueDays submittalReviewWorkingDays trades { code name colour isActive } punchChecklists { id name items } places { code name level parentCode sortOrder } } } }
   getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation trade role status joinedAt } }
   getOrgMembers(input: $input) { items { ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole isCompanyAdmin canCreateProjects status invitedAt joinedAt } }
   getCompanys(input: $input) { items { ItemId name relation brandColor isVoided address { city } tradeCodes } }
@@ -264,7 +258,10 @@ export type NewProject = {
   city: string;
   startDate: string;
   endDate: string;
+  country: string;
   timezone: string;
+  currency: string;
+  locale: string;
   stage: "preconstruction" | "construction";
   contractValue?: number;
   team: { orgMemberId: string; role: string }[];
@@ -304,10 +301,8 @@ export type ProjectGeneralView = {
   number: string; name: string; clientName: string; projectType: string; street: string; postalCode: string; city: string; country: string;
   startDate: string; endDate: string; stage: string; currency: string; timezone: string; locale: string;
 };
-/** Project settings › Working days: off weekdays (0 = Sunday … 6 = Saturday) and the holiday rows. */
-export type ProjectCalendarView = { country: string; region: string; weekendDays: number[]; holidays: HolidayRow[] };
 export type ProjectSettingsInput = Partial<Pick<ProjectSettingsView, "rfiDefaultDueWorkingDays" | "submittalReviewWorkingDays" | "punchDefaultDueDays" | "trades" | "punchChecklists">>;
-type SettingsAnswer = { settings: ProjectSettingsView; canEdit: boolean; general?: ProjectGeneralView; calendar?: ProjectCalendarView };
+type SettingsAnswer = { settings: ProjectSettingsView; canEdit: boolean; general?: ProjectGeneralView };
 
 const settingsKey = (projectId?: string) => ["projectSettings", projectId ?? ""] as const;
 
@@ -339,18 +334,6 @@ export function useSaveGeneral(projectId?: string) {
     mutationFn: (general: Partial<ProjectGeneralView>) => callFunction<{ general: ProjectGeneralView; changed: string[] }>(FUNCTIONS.projects, { action: "saveGeneral", projectId, general }),
     onSuccess: (r) => {
       queryClient.setQueryData<SettingsAnswer>(settingsKey(projectId), (old) => (old ? { ...old, general: r.general } : old));
-      void queryClient.invalidateQueries({ queryKey: KEY });
-    }
-  });
-}
-
-/** Project settings › Working days: every due-date rule and the home page's day count read it. */
-export function useSaveCalendar(projectId?: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (calendar: Partial<ProjectCalendarView>) => callFunction<{ calendar: ProjectCalendarView; changed: string[] }>(FUNCTIONS.projects, { action: "saveCalendar", projectId, calendar }),
-    onSuccess: (r) => {
-      queryClient.setQueryData<SettingsAnswer>(settingsKey(projectId), (old) => (old ? { ...old, calendar: r.calendar } : old));
       void queryClient.invalidateQueries({ queryKey: KEY });
     }
   });

@@ -21,6 +21,7 @@ import { punchOnMe, usePunchList } from "../../features/punch/punchApi";
 import { todayIso } from "../../lib/workdays";
 import { useQueryClient } from "@tanstack/react-query";
 import { cx } from "../../shared/m/ui";
+import { setProjectLocale } from "../../lib/region";
 
 const COLLAPSED_KEY = "buildnexa:sidebar-collapsed";
 
@@ -60,6 +61,9 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
   const { roles, myRole, isAdmin, isPlatformAdmin, platformOnly, query, project, myUserId } = useProjects();
+  // Dates and money everywhere follow the project's number/date format (Project settings › General).
+  useEffect(() => { setProjectLocale(project?.locale); }, [project?.locale]);
+  // Due labels on every page count the project's working days (Project settings › Working days).
   const unread = useNotifications().data?.unread ?? 0;
   // RFIs waiting on me in the current project (the same list the RFI page uses, so one call).
   const rfiList = useRfiList(myRole ? project?.ItemId : undefined);

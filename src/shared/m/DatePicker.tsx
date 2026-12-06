@@ -1,4 +1,5 @@
-// The app's date field: a masked dd / mm / yyyy input with a calendar popover
+// The app's date field: a masked date input (dd/mm/yyyy in Europe, mm/dd/yyyy in the US, after the
+// project's locale) with a calendar popover
 // (docs/design/research/DATE_PICKER_OPTIONS.md; react-day-picker v10 in a Radix popover, chosen
 // 6 Dec 2026 over React Aria for weight). Values stay the ISO "yyyy-mm-dd" strings the forms, the
 // Functions and the schemas already use, so swapping an <input type="date"> for this changes nothing
@@ -10,6 +11,8 @@ import { useEffect, useRef, useState } from "react";
 import { DayPicker } from "react-day-picker";
 import { enGB } from "react-day-picker/locale";
 import { cx, useFieldLabelId } from "./ui";
+import { dateOrder, uiLocale, weekStartsOn } from "../../lib/region";
+import type { DateOrder } from "../../lib/region";
 
 const ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 /** ISO string to a local Date at noon (no DST edge); anything else is undefined. */
@@ -24,22 +27,35 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export function dateToIso(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
-/** "2026-12-15" → "15/12/2026" for the field. */
-function isoToMask(s: string): string {
+const SEP: Record<DateOrder, string> = { dmy: "/", mdy: "/", ymd: "-" };
+const PLACEHOLDER: Record<DateOrder, string> = { dmy: "dd/mm/yyyy", mdy: "mm/dd/yyyy", ymd: "yyyy-mm-dd" };
+/** "2026-12-15" → "15/12/2026", "12/15/2026" or "2026-12-15" for the field, after the locale's order. */
+function isoToMask(s: string, order: DateOrder): string {
   const m = ISO.exec(s);
-  return m ? `${m[3] ?? ""}/${m[2] ?? ""}/${m[1] ?? ""}` : "";
+  if (!m) return "";
+  const [y, mo, d] = [m[1] ?? "", m[2] ?? "", m[3] ?? ""];
+  const sep = SEP[order];
+  return order === "mdy" ? `${mo}${sep}${d}${sep}${y}` : order === "ymd" ? `${y}${sep}${mo}${sep}${d}` : `${d}${sep}${mo}${sep}${y}`;
 }
-/** Digits typed so far → "dd/mm/yyyy" with the slashes put in as the person types. */
-function digitsToMask(digits: string): string {
+/** Digits typed so far → the masked text with the separators put in as the person types. */
+function digitsToMask(digits: string, order: DateOrder): string {
   const d = digits.slice(0, 8);
+  const sep = SEP[order];
+  if (order === "ymd") {
+    if (d.length <= 4) return d;
+    if (d.length <= 6) return `${d.slice(0, 4)}${sep}${d.slice(4)}`;
+    return `${d.slice(0, 4)}${sep}${d.slice(4, 6)}${sep}${d.slice(6)}`;
+  }
   if (d.length <= 2) return d;
-  if (d.length <= 4) return `${d.slice(0, 2)}/${d.slice(2)}`;
-  return `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}`;
+  if (d.length <= 4) return `${d.slice(0, 2)}${sep}${d.slice(2)}`;
+  return `${d.slice(0, 2)}${sep}${d.slice(2, 4)}${sep}${d.slice(4)}`;
 }
 /** Eight typed digits → ISO when they make a real date, else null. */
-function digitsToIso(digits: string): string | null {
+function digitsToIso(digits: string, order: DateOrder): string | null {
   if (digits.length !== 8) return null;
-  const iso = `${digits.slice(4, 8)}-${digits.slice(2, 4)}-${digits.slice(0, 2)}`;
+  const iso = order === "ymd" ? `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`
+    : order === "mdy" ? `${digits.slice(4, 8)}-${digits.slice(0, 2)}-${digits.slice(2, 4)}`
+    : `${digits.slice(4, 8)}-${digits.slice(2, 4)}-${digits.slice(0, 2)}`;
   return isoToDate(iso) ? iso : null;
 }
 
@@ -83,13 +99,14 @@ const CLASSES = {
   focused: "m-cal-day-focus"
 };
 
-export function DatePicker({ value, onChange, min, max, disabled, clearable = true, className, id, "aria-label": ariaLabel, placeholder = "dd/mm/yyyy" }: DatePickerProps) {
+export function DatePicker({ value, onChange, min, max, disabled, clearable = true, className, id, "aria-label": ariaLabel, placeholder }: DatePickerProps) {
   const fieldLabelId = useFieldLabelId();
   const [open, setOpen] = useState(false);
   const textRef = useRef<HTMLInputElement>(null);
+  const order = dateOrder();
   // What the field shows: the value formatted, or what is being typed until it makes a date.
-  const [text, setText] = useState(() => isoToMask(value));
-  useEffect(() => { setText(isoToMask(value)); }, [value]);
+  const [text, setText] = useState(() => isoToMask(value, order));
+  useEffect(() => { setText(isoToMask(value, order)); }, [value, order]);
 
   const selected = isoToDate(value);
   const minDate = isoToDate(min);
@@ -98,13 +115,13 @@ export function DatePicker({ value, onChange, min, max, disabled, clearable = tr
 
   function onType(raw: string) {
     const digits = raw.replace(/\D/g, "").slice(0, 8);
-    setText(digitsToMask(digits));
+    setText(digitsToMask(digits, order));
     if (digits.length === 0) { if (value) onChange(""); return; }
-    const iso = digitsToIso(digits);
+    const iso = digitsToIso(digits, order);
     if (iso && inRange(iso) && iso !== value) onChange(iso);
   }
   // Leaving the field with a half-typed or impossible date puts the real value back.
-  function onBlur() { setText(isoToMask(value)); }
+  function onBlur() { setText(isoToMask(value, order)); }
 
   const disabledDays = [
     ...(minDate ? [{ before: minDate }] : []),
@@ -122,7 +139,7 @@ export function DatePicker({ value, onChange, min, max, disabled, clearable = tr
           className="m-dp-text"
           inputMode="numeric"
           autoComplete="off"
-          placeholder={placeholder}
+          placeholder={placeholder ?? PLACEHOLDER[order]}
           value={text}
           disabled={disabled}
           aria-label={ariaLabel}
@@ -144,14 +161,14 @@ export function DatePicker({ value, onChange, min, max, disabled, clearable = tr
           <DayPicker
             mode="single"
             locale={enGB}
-            weekStartsOn={1}
+            weekStartsOn={weekStartsOn()}
             showOutsideDays
             selected={selected}
             defaultMonth={selected ?? minDate ?? new Date()}
             disabled={disabledDays.length ? disabledDays : undefined}
             onSelect={(d) => { onChange(d ? dateToIso(d) : ""); setOpen(false); }}
             classNames={CLASSES}
-            formatters={{ formatWeekdayName: (d) => d.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 2) }}
+            formatters={{ formatWeekdayName: (d) => d.toLocaleDateString(uiLocale(), { weekday: "short" }).slice(0, 2), formatCaption: (d) => d.toLocaleDateString(uiLocale(), { month: "long", year: "numeric" }) }}
             components={{ Chevron: ({ orientation }) => (orientation === "left" ? <ChevronLeft size={16} /> : <ChevronRight size={16} />) }}
             autoFocus
           />

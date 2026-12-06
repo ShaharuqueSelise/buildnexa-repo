@@ -49,6 +49,7 @@ import {
 import type { PendingCreate, PunchBulkOp, PunchDetail, PunchInput, PunchList, PunchPhoto, PunchPin, PunchPriority, PunchRow, PunchStatus } from "./punchApi";
 import "./PunchPage.css";
 import { SkLines, SkRows, SkStatus, SkTable, SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -59,7 +60,7 @@ const PRIORITIES: PunchPriority[] = ["high", "normal", "low"];
 const STEPS: PunchStatus[] = ["open", "inProgress", "readyForReview", "closed"];
 
 const fmtDateTime = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const isActive = (s: PunchStatus) => PUNCH_ACTIVE.includes(s);
 
 type Ctx = {

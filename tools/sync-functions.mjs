@@ -3,8 +3,8 @@
 // file). A Function that also carries the "shared trades" markers gets functions/_shared/trades.js
 // there (projects, punch, drawings); one with the "shared budget" markers gets
 // functions/_shared/budget.js (budget, change-orders); one with the "shared calendar" markers gets
-// functions/_shared/calendar.js (working days and places: projects, punch, rfis, submittals,
-// change-orders, daily-logs).
+// functions/_shared/calendar.js (Monday-to-Friday working days and places: projects, punch, rfis,
+// submittals, change-orders, daily-logs).
 //   node tools/sync-functions.mjs          rewrite the copies
 //   node tools/sync-functions.mjs --check  exit 1 if a copy is out of date (run before deploy)
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";

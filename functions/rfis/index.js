@@ -732,43 +732,26 @@ const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary re
 
 const COST_FIELDS = ["costImpact", "scheduleImpact", "costImpactAmount", "scheduleImpactDays"];
 
-// ---------- dates (project timezone, weekends only; public holidays come with the calendar) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
 // >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
-// Working days and places per project (Block E, Part 1). A project's WorkingCalendar says which weekdays are
-// off (weekendDays, 0 = Sunday … 6 = Saturday; default Saturday and Sunday) and which dates are
-// holidays (a public-holiday preset, custom days, site shutdown days). Every due-date rule in the
-// Functions goes through these helpers with the project's calendar, so an RFI due "in 5 working
-// days" skips Good Friday in Berlin and the Christmas shutdown alike. With no calendar the rules
-// are the old ones: Monday to Friday, no holidays.
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
 //
 // Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
 // Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
 
-const CAL_FIELDS = "calendar { country region weekendDays holidays { date name source } }";
-const DEFAULT_WEEKEND = [0, 6];
-const MAX_HOLIDAYS = 400;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
 const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
 const isoOf = (d) => d.toISOString().slice(0, 10);
-
-/** The calendar a project row carries, cleaned: a Set of off weekdays and a Set of holiday dates. */
-function calendarOf(project) {
-  const cal = project?.calendar ?? {};
-  const weekend = Array.isArray(cal.weekendDays) && cal.weekendDays.length ? cal.weekendDays.map(Number).filter((n) => n >= 0 && n <= 6) : DEFAULT_WEEKEND;
-  const safeWeekend = weekend.length >= 7 ? DEFAULT_WEEKEND : weekend;
-  const holidays = new Set((Array.isArray(cal.holidays) ? cal.holidays : []).map((h) => String(h?.date ?? "").slice(0, 10)).filter((d) => DATE_RE.test(d)));
-  return { weekend: new Set(safeWeekend), holidays, country: cal.country ?? "", region: cal.region ?? "" };
-}
-
-const NO_CALENDAR = { weekend: new Set(DEFAULT_WEEKEND), holidays: new Set(), country: "", region: "" };
 
 function addDays(iso, n) {
   const d = dayOf(iso);
@@ -776,49 +759,50 @@ function addDays(iso, n) {
   return isoOf(d);
 }
 
-function isWorkingDay(iso, cal = NO_CALENDAR) {
-  const day = String(iso).slice(0, 10);
-  return !cal.weekend.has(dayOf(day).getUTCDay()) && !cal.holidays.has(day);
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
 }
 
 /** The same day if it is a working day, else the next one that is. */
-function nextWorkingDay(iso, cal = NO_CALENDAR) {
+function nextWorkingDay(iso) {
   let d = String(iso).slice(0, 10);
   let guard = 0;
-  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, 1);
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
   return d;
 }
 
 /** The same day if it is a working day, else the previous one that is. */
-function previousWorkingDay(iso, cal = NO_CALENDAR) {
+function previousWorkingDay(iso) {
   let d = String(iso).slice(0, 10);
   let guard = 0;
-  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, -1);
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
   return d;
 }
 
 /** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
-function addWorkingDays(iso, n, cal = NO_CALENDAR) {
+function addWorkingDays(iso, n) {
   let d = String(iso).slice(0, 10);
   let left = Math.abs(Number(n) || 0);
   const step = n < 0 ? -1 : 1;
   let guard = 0;
   while (left > 0 && guard++ < 5000) {
     d = addDays(d, step);
-    if (isWorkingDay(d, cal)) left -= 1;
+    if (isWorkingDay(d)) left -= 1;
   }
   return d;
 }
 
 /** Working days after `from` up to and including `to` (0 when `to` is not later). */
-function workingDaysBetween(from, to, cal = NO_CALENDAR) {
+function workingDaysBetween(from, to) {
   let count = 0;
   let d = String(from).slice(0, 10);
   const end = String(to).slice(0, 10);
   let guard = 0;
   while (d < end && guard++ < 20000) {
     d = addDays(d, 1);
-    if (isWorkingDay(d, cal)) count += 1;
+    if (isWorkingDay(d)) count += 1;
   }
   return count;
 }
@@ -865,7 +849,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", `ItemId number name status timezone settings { ${PLACES_FIELDS} } ${CAL_FIELDS}`, me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone settings { ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -875,7 +859,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   if (!mine) throw new Refused("NOT_ON_PROJECT", "You're not on this project's team. RFIs are open to the project team only.");
   const archived = project.status === "archived";
   if (write && archived) throw new Refused("ARCHIVED", "This project is archived and read-only.");
-  return { me, project, projectId: id, active, mine, role: mine.role, archived, today: todayIn(project.timezone), cal: calendarOf(project), sitePlaces: sitePlacesOf(project.settings) };
+  return { me, project, projectId: id, active, mine, role: mine.role, archived, today: todayIn(project.timezone), sitePlaces: sitePlacesOf(project.settings) };
 }
 
 const memberOf = (c, userId) => c.active.find((r) => r.userId === userId);
@@ -1000,7 +984,7 @@ function rfiInput(args, base, c, { submit }) {
   if (v.question.length > 10000 || v.suggestedAnswer.length > 10000) throw new Refused("TOO_LONG", "The question and the suggested answer can be at most 10 000 characters.");
   if (!PRIORITIES.includes(v.priority)) throw new Refused("BAD_PRIORITY", "Choose a priority.");
   if (v.dueDate && !DATE.test(v.dueDate)) throw new Refused("BAD_DUE_DATE", "Enter a valid due date.");
-  if (v.dueDate) v.dueDate = nextWorkingDay(v.dueDate, c.cal);
+  if (v.dueDate) v.dueDate = nextWorkingDay(v.dueDate);
   if (has("dueDate") && v.dueDate && v.dueDate < c.today) throw new Refused("DUE_DATE_IN_PAST", "The due date can't be in the past.");
   if (submit) {
     if (!v.question) throw new Refused("BAD_QUESTION", "Write the question before submitting.");
@@ -1625,7 +1609,7 @@ const REMINDER_BUDGET_MS = 22_000;
 
 function hourIn(timeZone) {
   try {
-    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "UTC", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
   } catch {
     return new Date().getUTCHours();
   }
@@ -1644,10 +1628,10 @@ function reminderFor(r, c) {
   const num = r.number || "An RFI";
   const waiting = r.ballInCourtRole === "manager" ? "waiting for your review" : "waiting for your answer";
   if (r.dueDate < today) {
-    const late = workingDaysBetween(r.dueDate, today, c.cal);
+    const late = workingDaysBetween(r.dueDate, today);
     return { kind: "overdue", to, late, title: `${num} is ${plural(late, "working day")} overdue`, body: `${r.subject} · was due ${shortDate(r.dueDate)} · ${waiting}` };
   }
-  const left = workingDaysBetween(today, r.dueDate, c.cal);
+  const left = workingDaysBetween(today, r.dueDate);
   const when = left === 0 ? "today" : `in ${plural(left, "working day")}`;
   return { kind: "due", to, left, title: `${num} is due ${when}`, body: `${r.subject} · due ${shortDate(r.dueDate)} · ${waiting}` };
 }
@@ -1656,13 +1640,13 @@ async function remindProject(db, project, rfis, now, out, options) {
   const tenantRole = project.tenantRole;
   const today = todayIn(project.timezone);
   const team = await db.list("ProjectMember", TEAM_FIELDS, tenantRole, { projectId: project.ItemId });
-  const c = { me: { userId: "", tenantRole }, project, projectId: project.ItemId, active: team.filter((m) => m.status === "active"), today, cal: calendarOf(project) };
+  const c = { me: { userId: "", tenantRole }, project, projectId: project.ItemId, active: team.filter((m) => m.status === "active"), today };
   const due = [];
   for (const r of rfis) {
     if (r.status !== "open" || r.isVoided || !DATE.test(String(r.dueDate ?? ""))) continue;
     if (r.dueDate < today) {
       if (r.overdueNoticeLastDate !== today) due.push(r);
-    } else if (workingDaysBetween(today, r.dueDate, c.cal) <= DUE_SOON_DAYS && r.dueSoonNotifiedFor !== r.dueDate) {
+    } else if (workingDaysBetween(today, r.dueDate) <= DUE_SOON_DAYS && r.dueSoonNotifiedFor !== r.dueDate) {
       due.push(r);
     }
   }
@@ -1745,11 +1729,11 @@ async function runReminders(ctx, options = {}) {
     );
     const open = (data?.getRfis?.items ?? []).filter((r) => r.status === "open" && r.dueDate);
     if (!open.length) return out;
-    const projects = await db.listAll("Project", `ItemId number name status timezone ${CAL_FIELDS}`);
+    const projects = await db.listAll("Project", `ItemId number name status timezone`);
     for (const project of projects) {
       if (project.status === "archived") continue;
       const today = todayIn(project.timezone);
-      if (!options.anyTime && !isWorkingDay(today, calendarOf(project))) continue;
+      if (!options.anyTime && !isWorkingDay(today)) continue;
       if (!options.anyTime && hourIn(project.timezone) < REMINDER_HOUR) continue;
       const rfis = open.filter((r) => r.tenantRole === project.tenantRole && r.projectId === project.ItemId);
       if (!rfis.length) continue;

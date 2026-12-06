@@ -771,43 +771,26 @@ const shortDate = (iso) => {
 };
 const fileWord = (n) => `${n} file${n === 1 ? "" : "s"}`;
 
-// ---------- dates (project timezone, weekends off) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
 // >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
-// Working days and places per project (Block E, Part 1). A project's WorkingCalendar says which weekdays are
-// off (weekendDays, 0 = Sunday … 6 = Saturday; default Saturday and Sunday) and which dates are
-// holidays (a public-holiday preset, custom days, site shutdown days). Every due-date rule in the
-// Functions goes through these helpers with the project's calendar, so an RFI due "in 5 working
-// days" skips Good Friday in Berlin and the Christmas shutdown alike. With no calendar the rules
-// are the old ones: Monday to Friday, no holidays.
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
 //
 // Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
 // Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
 
-const CAL_FIELDS = "calendar { country region weekendDays holidays { date name source } }";
-const DEFAULT_WEEKEND = [0, 6];
-const MAX_HOLIDAYS = 400;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
 const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
 const isoOf = (d) => d.toISOString().slice(0, 10);
-
-/** The calendar a project row carries, cleaned: a Set of off weekdays and a Set of holiday dates. */
-function calendarOf(project) {
-  const cal = project?.calendar ?? {};
-  const weekend = Array.isArray(cal.weekendDays) && cal.weekendDays.length ? cal.weekendDays.map(Number).filter((n) => n >= 0 && n <= 6) : DEFAULT_WEEKEND;
-  const safeWeekend = weekend.length >= 7 ? DEFAULT_WEEKEND : weekend;
-  const holidays = new Set((Array.isArray(cal.holidays) ? cal.holidays : []).map((h) => String(h?.date ?? "").slice(0, 10)).filter((d) => DATE_RE.test(d)));
-  return { weekend: new Set(safeWeekend), holidays, country: cal.country ?? "", region: cal.region ?? "" };
-}
-
-const NO_CALENDAR = { weekend: new Set(DEFAULT_WEEKEND), holidays: new Set(), country: "", region: "" };
 
 function addDays(iso, n) {
   const d = dayOf(iso);
@@ -815,49 +798,50 @@ function addDays(iso, n) {
   return isoOf(d);
 }
 
-function isWorkingDay(iso, cal = NO_CALENDAR) {
-  const day = String(iso).slice(0, 10);
-  return !cal.weekend.has(dayOf(day).getUTCDay()) && !cal.holidays.has(day);
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
 }
 
 /** The same day if it is a working day, else the next one that is. */
-function nextWorkingDay(iso, cal = NO_CALENDAR) {
+function nextWorkingDay(iso) {
   let d = String(iso).slice(0, 10);
   let guard = 0;
-  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, 1);
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
   return d;
 }
 
 /** The same day if it is a working day, else the previous one that is. */
-function previousWorkingDay(iso, cal = NO_CALENDAR) {
+function previousWorkingDay(iso) {
   let d = String(iso).slice(0, 10);
   let guard = 0;
-  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, -1);
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
   return d;
 }
 
 /** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
-function addWorkingDays(iso, n, cal = NO_CALENDAR) {
+function addWorkingDays(iso, n) {
   let d = String(iso).slice(0, 10);
   let left = Math.abs(Number(n) || 0);
   const step = n < 0 ? -1 : 1;
   let guard = 0;
   while (left > 0 && guard++ < 5000) {
     d = addDays(d, step);
-    if (isWorkingDay(d, cal)) left -= 1;
+    if (isWorkingDay(d)) left -= 1;
   }
   return d;
 }
 
 /** Working days after `from` up to and including `to` (0 when `to` is not later). */
-function workingDaysBetween(from, to, cal = NO_CALENDAR) {
+function workingDaysBetween(from, to) {
   let count = 0;
   let d = String(from).slice(0, 10);
   const end = String(to).slice(0, 10);
   let guard = 0;
   while (d < end && guard++ < 20000) {
     d = addDays(d, 1);
-    if (isWorkingDay(d, cal)) count += 1;
+    if (isWorkingDay(d)) count += 1;
   }
   return count;
 }
@@ -898,9 +882,9 @@ function placePathOf(code, places) {
   return parts.join(" › ");
 }
 // <<< shared calendar
-/** Required on site - lead time (calendar days) - GC and design review (working days, the project's calendar). */
-function submitByOf(v, cal) {
-  return previousWorkingDay(addWorkingDays(addDays(v.requiredOnSiteDate, -v.leadTimeDays), -(v.gcReviewDays + v.designReviewDays), cal), cal);
+/** Required on site - lead time (calendar days) - GC and design review (working days, Monday to Friday). */
+function submitByOf(v) {
+  return previousWorkingDay(addWorkingDays(addDays(v.requiredOnSiteDate, -v.leadTimeDays), -(v.gcReviewDays + v.designReviewDays)));
 }
 
 // ---------- who is asking, on which project ----------
@@ -908,7 +892,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", `ItemId number name status timezone settings { submittalReviewWorkingDays } ${CAL_FIELDS}`, me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone settings { submittalReviewWorkingDays }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -931,7 +915,6 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     role,
     archived,
     today: todayIn(project.timezone),
-    cal: calendarOf(project),
     seesAll,
     seesOwn,
     manager: projectCan(role, "submittal.manage"),
@@ -1130,7 +1113,7 @@ function submittalInput(args, base, c) {
     throw new Refused("BAD_DATE", "Enter the date the material is needed on site.");
   }
   if (!Number.isInteger(v.leadTimeDays)) throw new Refused("BAD_DAYS", "Enter the lead time.");
-  v.submitByDate = submitByOf(v, c.cal);
+  v.submitByDate = submitByOf(v);
   return v;
 }
 
@@ -1618,7 +1601,7 @@ const submit = step(async (db, c, s, args, can) => {
     files,
     submittedAt: now,
     stepStartedAt: now,
-    dueDate: addWorkingDays(c.today, Number(s.gcReviewDays ?? DEFAULT_GC_DAYS), c.cal),
+    dueDate: addWorkingDays(c.today, Number(s.gcReviewDays ?? DEFAULT_GC_DAYS)),
     ...ballOf(c, next)
   }, "submitted", { reason: comment });
   const rev = Number(s.revision ?? 0);
@@ -1639,7 +1622,7 @@ const forward = step(async (db, c, s, args, can) => {
     status: "inDesignReview",
     forwardedAt: now,
     stepStartedAt: now,
-    dueDate: addWorkingDays(c.today, Number(s.designReviewDays ?? DEFAULT_DESIGN_DAYS), c.cal),
+    dueDate: addWorkingDays(c.today, Number(s.designReviewDays ?? DEFAULT_DESIGN_DAYS)),
     ...ballOf(c, next)
   }, "forwarded", { reason: comment });
   await logStep(db, c, saved, { revision: Number(s.revision ?? 0), stepType: "gcReview", outcome: "forwarded", comment, startedAt: s.stepStartedAt, dueDate: s.dueDate });
@@ -1656,7 +1639,7 @@ const returnToSub = step(async (db, c, s, args, can) => {
   const saved = await save(db, c, s, {
     status: "awaitingSubmission",
     stepStartedAt: now,
-    dueDate: addWorkingDays(c.today, RESUBMIT_DAYS, c.cal),
+    dueDate: addWorkingDays(c.today, RESUBMIT_DAYS),
     ...ballOf(c, next)
   }, "returned", { reason: comment });
   await logStep(db, c, saved, { revision: Number(s.revision ?? 0), stepType: "gcReview", outcome: "returnedIncomplete", comment, startedAt: s.stepStartedAt, dueDate: s.dueDate });
@@ -1678,7 +1661,7 @@ const decide = step(async (db, c, s, args, can) => {
   let changes;
   if (decision === "reviseResubmit") {
     const next = { ...s, status: "awaitingSubmission" };
-    changes = { ...base, status: "awaitingSubmission", revision: rev + 1, files: [], stepStartedAt: now, dueDate: addWorkingDays(c.today, RESUBMIT_DAYS, c.cal), ...ballOf(c, next) };
+    changes = { ...base, status: "awaitingSubmission", revision: rev + 1, files: [], stepStartedAt: now, dueDate: addWorkingDays(c.today, RESUBMIT_DAYS), ...ballOf(c, next) };
   } else {
     changes = { ...base, status: "closed", dueDate: "", ...NO_BALL };
   }
@@ -1697,7 +1680,7 @@ const newRevision = step(async (db, c, s, args, can) => {
   const now = new Date().toISOString();
   const rev = Number(s.revision ?? 0) + 1;
   const next = { ...s, status: "awaitingSubmission" };
-  const saved = await save(db, c, s, { status: "awaitingSubmission", revision: rev, files: [], stepStartedAt: now, dueDate: addWorkingDays(c.today, RESUBMIT_DAYS, c.cal), ...ballOf(c, next) }, "newRevision", { reason });
+  const saved = await save(db, c, s, { status: "awaitingSubmission", revision: rev, files: [], stepStartedAt: now, dueDate: addWorkingDays(c.today, RESUBMIT_DAYS), ...ballOf(c, next) }, "newRevision", { reason });
   await history(db, c, saved, "newRevision", `${actor(c)} opened rev ${rev} of ${s.number} for ${s.responsibleCompanyName}`, { reason, fromStatus: "closed", toStatus: "awaitingSubmission" });
   return { saved, event: "newRevision", extra: { comment: reason } };
 });

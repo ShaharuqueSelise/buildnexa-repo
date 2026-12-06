@@ -177,8 +177,7 @@ export default async function handler(input, ctx) {
           punchDefaultDueDays: 7,
           changeOrderApprover: "owner-viewer",
           disciplines: []
-        },
-        calendar: { country: "DE", region: p.address?.region, weekendDays: [0, 6], holidays: [] }
+        }
       });
       out.projects[p.number] = "created";
     }

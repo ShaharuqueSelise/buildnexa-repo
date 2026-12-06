@@ -6,6 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
 import { projectCan } from "../../lib/permissions";
+import { uiLocale } from "../../lib/region";
 
 export type BudgetStatus = "draft" | "locked";
 
@@ -106,7 +107,7 @@ export const refusalText = (error: unknown, fallback: string) => (error instance
 /** Money as people read it: 1.250.000 € style for the budget's currency, whole units unless cents are there. */
 export function money(v: number, currency = "EUR", compact = false): string {
   const hasCents = Math.round(v * 100) % 100 !== 0;
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency, maximumFractionDigits: compact ? 1 : hasCents ? 2 : 0, minimumFractionDigits: compact ? 0 : hasCents ? 2 : 0, notation: compact ? "compact" : "standard" }).format(v);
+  return new Intl.NumberFormat(uiLocale(), { style: "currency", currency, maximumFractionDigits: compact ? 1 : hasCents ? 2 : 0, minimumFractionDigits: compact ? 0 : hasCents ? 2 : 0, notation: compact ? "compact" : "standard" }).format(v);
 }
 
 /** +12,000 € / −1,500 €: a change, signed. */

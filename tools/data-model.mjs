@@ -56,7 +56,9 @@ const dtos = {
     f("places", "Place", true), // the Building › Level › Room tree (Project settings › Places)
     ...str("changeOrderApprover") // owner-viewer | project-manager
   ],
-  Holiday: [...date("date"), ...str("name", "source")], // source: preset:<code> (public holidays) | custom | shutdown
+  // Holiday and WorkingCalendar: unused since 7 Dec 2026 (working days are Monday to Friday, no holidays);
+  // kept so rows written before then still load. Nothing reads or writes Project.calendar.
+  Holiday: [...date("date"), ...str("name", "source")],
   WorkingCalendar: [
     ...str("country", "region"),
     f("weekendDays", "Int", true),
@@ -157,7 +159,7 @@ const entities = {
     ...str("stage", "projectType"), // stage: preconstruction | construction | closeout (as on the demo app)
     f("contractValue", "Float"),
     f("settings", "ProjectSettings"),
-    f("calendar", "WorkingCalendar"),
+    f("calendar", "WorkingCalendar"), // unused since 7 Dec 2026, see WorkingCalendar above
     ...str("lastDailyLogDate"),
     ...id("createdByUserId", "logoFileId"),
     ...date("retentionUntil")

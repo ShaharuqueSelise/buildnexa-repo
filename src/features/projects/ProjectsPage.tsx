@@ -20,6 +20,7 @@ import type { NewProject, OrgMemberRow, ProjectRow, Stage } from "./projectsApi"
 import "./Portfolio.css";
 import { SkeletonPage } from "../../shared/m/Skeleton";
 import { SuggestInput } from "../../shared/m/SuggestInput";
+import { CURRENCIES, COUNTRIES, LOCALES, countryName, currencyFor, defaultCountry, defaultLocale, deviceRegion, deviceTimeZone, fmtMoney, localeName, timeZones, uiLocale, withCurrent } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void };
 
@@ -32,10 +33,9 @@ const STAGE_LABEL: Record<Stage, TranslationKey> = {
   archived: "prj.stage.archived"
 };
 
-export const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "—");
-export const fmtShortDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—");
-const money = (v: number, compact = false) =>
-  new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR", maximumFractionDigits: compact ? 1 : 0, notation: compact ? "compact" : "standard" }).format(v);
+export const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", year: "numeric" }) : "—");
+export const fmtShortDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(uiLocale(), { day: "numeric", month: "short" }) : "—");
+const money = (v: number, currency: string, compact = false) => fmtMoney(v, currency, { compact });
 export const cover = (p: Pick<ProjectRow, "ItemId" | "number">) => {
   const hue = hueOf(p);
   return `linear-gradient(135deg, hsl(${hue} 65% 50%), hsl(${(hue + 35) % 360} 55% 28%))`;
@@ -91,7 +91,7 @@ export function ProjectsPage({ onNavigate }: Nav) {
       <Panel title={t("prj.dashboard")} release="R2">
         <div className="m-kpis" style={{ marginBottom: 12 }}>
           <Kpi label={t("prj.kpi.active")} value={live.length} hint={fmt(t("prj.kpi.archived"), { count: rows.length - live.length })} />
-          {seesCost ? <Kpi label={t("prj.kpi.value")} value={money(value, true)} hint={t("prj.kpi.valueHint")} /> : null}
+          {seesCost ? <Kpi label={t("prj.kpi.value")} value={money(value, projects[0]?.currency ?? "", true)} hint={t("prj.kpi.valueHint")} /> : null}
           <Kpi label={t("prj.kpi.progress")} value={`${avg} %`} hint={t("prj.kpi.progressHint")} />
         </div>
         <Note>{t("prj.dashboardLater")}</Note>
@@ -134,7 +134,7 @@ export function ProjectsPage({ onNavigate }: Nav) {
                   <ProgressBar value={progress} tone={st === "closeout" ? "amber" : st === "archived" ? "gray" : "blue"} />
                   <div className="m-portfolio-stats">
                     <span title={t("prj.members")}><UserPlus size={13} /> {members}</span>
-                    {seesCost && p.contractValue ? <span title={t("prj.contract")}>{money(p.contractValue, true)}</span> : null}
+                    {seesCost && p.contractValue ? <span title={t("prj.contract")}>{money(p.contractValue, p.currency ?? "", true)}</span> : null}
                   </div>
                   <div className="m-row m-portfolio-actions">
                     <Button small variant={current ? "secondary" : "primary"} onClick={() => open(p)} icon={<ArrowRight size={13} />}>{current ? t("prj.openTeam") : t("prj.switch")}</Button>
@@ -167,7 +167,7 @@ export function ProjectsPage({ onNavigate }: Nav) {
                   <td className="m-num m-muted" title={notYet}>—</td>
                   <td className="m-num m-muted" title={notYet}>—</td>
                   <td className="m-num m-muted" title={notYet}>—</td>
-                  {seesCost ? <td className="m-num">{p.contractValue ? money(p.contractValue, true) : "—"}</td> : null}
+                  {seesCost ? <td className="m-num">{p.contractValue ? money(p.contractValue, p.currency ?? "", true) : "—"}</td> : null}
                   <td onClick={(e) => e.stopPropagation()}>
                     <Button small variant="ghost" icon={<Archive size={13} />} disabled title={t("prj.archiveLater")} />
                   </td>
@@ -198,7 +198,6 @@ export function ProjectsPage({ onNavigate }: Nav) {
 type Invite = { email: string; role: string };
 const STEPS: TranslationKey[] = ["prj.step.basics", "prj.step.template", "prj.step.team", "prj.step.review"];
 const TYPES = ["Healthcare", "Commercial office", "Residential", "Education", "Industrial", "Hospitality", "Infrastructure", "Retail"];
-const TIMEZONES = ["Europe/Berlin", "Europe/Vienna", "Europe/Zurich", "Europe/London", "Europe/Amsterdam"];
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (days: number) => isoDay(new Date(Date.now() + days * 86_400_000));
@@ -225,10 +224,13 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
     name: "",
     client: "",
     address: "",
-    city: "Berlin",
+    city: "",
+    country: defaultCountry(),
     start: addDays(30),
     end: addDays(30 + 540),
-    timezone: "Europe/Berlin",
+    timezone: deviceTimeZone(),
+    currency: currencyFor(deviceRegion()),
+    locale: defaultLocale(),
     type: "Commercial office",
     contractValue: "",
     stage: "preconstruction" as "preconstruction" | "construction"
@@ -268,7 +270,10 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
       city: f.city.trim(),
       startDate: f.start,
       endDate: f.end,
+      country: f.country,
       timezone: f.timezone,
+      currency: f.currency,
+      locale: f.locale,
       stage: f.stage,
       contractValue: f.contractValue ? Number(f.contractValue) : undefined,
       team: team.map(({ orgMemberId, role }) => ({ orgMemberId, role }))
@@ -344,12 +349,14 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
           <Field label={t("prj.f.type")}><Select value={f.type} onChange={(v) => set("type", v)} options={TYPES} /></Field>
           <Field label={t("prj.f.address")}><input className="m-input" value={f.address} onChange={(e) => set("address", e.target.value)} placeholder={t("prj.f.addressPlaceholder")} /></Field>
           <Field label={t("prj.f.city")} hint={t("prj.f.cityHint")}><input className="m-input" value={f.city} onChange={(e) => set("city", e.target.value)} /></Field>
+          <Field label={t("prj.f.country")}><Select value={f.country} onChange={(v) => set("country", v)} options={withCurrent(COUNTRIES, f.country).map((c) => ({ value: c, label: countryName(c) }))} /></Field>
           <Field label={t("prj.f.start")}><DatePicker value={f.start} onChange={(iso) => set("start", iso)} /></Field>
           <Field label={t("prj.f.end")}><DatePicker value={f.end} onChange={(iso) => set("end", iso)} /></Field>
-          <Field label={t("prj.f.currency")} hint={t("prj.f.currencyHint")}><Select value="EUR" onChange={() => undefined} options={["EUR"]} /></Field>
-          <Field label={t("prj.f.timezone")}><Select value={f.timezone} onChange={(v) => set("timezone", v)} options={TIMEZONES} /></Field>
+          <Field label={t("prj.f.currency")} hint={t("prj.f.currencyHint")}><Select value={f.currency} onChange={(v) => set("currency", v)} options={withCurrent(CURRENCIES, f.currency)} /></Field>
+          <Field label={t("prj.f.timezone")}><Select value={f.timezone} onChange={(v) => set("timezone", v)} options={timeZones(f.timezone)} /></Field>
+          <Field label={t("prj.f.locale")} hint={t("prj.f.localeHint")}><Select value={f.locale} onChange={(v) => set("locale", v)} options={withCurrent(LOCALES, f.locale).map((l) => ({ value: l, label: `${localeName(l)} · ${new Date(2001, 11, 31).toLocaleDateString(l)}` }))} /></Field>
           <Field label={t("prj.f.stage")}><Select value={f.stage} onChange={(v) => set("stage", v)} options={[{ value: "preconstruction", label: t("prj.stage.preconstruction") }, { value: "construction", label: t("prj.stage.construction") }]} /></Field>
-          <Field label={t("prj.f.value")}><input className="m-input" type="number" min={0} value={f.contractValue} onChange={(e) => set("contractValue", e.target.value)} /></Field>
+          <Field label={fmt(t("prj.f.value"), { currency: f.currency })}><input className="m-input" type="number" min={0} value={f.contractValue} onChange={(e) => set("contractValue", e.target.value)} /></Field>
           {basicsErrors.length && f.name ? <div className="m-field-wide"><Note tone="warn">{basicsErrors.join(" · ")}</Note></div> : null}
         </div>
       ) : null}
@@ -401,9 +408,9 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
           <dl className="m-kv">
             <div><dt>{t("prj.f.client")}</dt><dd>{f.client || "—"}</dd></div>
             <div><dt>{t("prj.col.dates")}</dt><dd>{fmtDate(f.start)} → {fmtDate(f.end)}</dd></div>
-            <div><dt>{t("prj.r.currencyTz")}</dt><dd>EUR · {f.timezone}</dd></div>
+            <div><dt>{t("prj.r.currencyTz")}</dt><dd>{f.currency} · {f.timezone}</dd></div>
             <div><dt>{t("prj.f.stage")}</dt><dd>{t(STAGE_LABEL[f.stage])}</dd></div>
-            <div><dt>{t("prj.col.contract")}</dt><dd>{f.contractValue ? money(Number(f.contractValue)) : "—"}</dd></div>
+            <div><dt>{t("prj.col.contract")}</dt><dd>{f.contractValue ? money(Number(f.contractValue), f.currency) : "—"}</dd></div>
             <div><dt>{t("prj.step.template")}</dt><dd>{t("prj.tpl.defaults")}</dd></div>
             <div><dt>{t("prj.r.team")}</dt><dd>{fmt(t("prj.r.people"), { count: team.length })}</dd></div>
             <div><dt>{t("role.pm")}</dt><dd>{me ? personName(me) : "—"}</dd></div>

@@ -39,6 +39,7 @@ import type { LinkableRfi, Photo, QueueItem } from "./photosApi";
 import "./PhotosPage.css";
 import { Sk, SkGallery, SkeletonPage } from "../../shared/m/Skeleton";
 import { SuggestInput } from "../../shared/m/SuggestInput";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -54,7 +55,7 @@ const dayOf = (iso: string) => {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-const timeOf = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit" });
 const titleOf = (p: Photo) => p.caption || p.fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
 const splitTags = (text: string) => text.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
 
@@ -199,7 +200,7 @@ function PhotosView({ projectId, openId, onNavigate, toast, t }: { projectId: st
         const g = out.find((x) => x.key === day);
         if (g) g.items.push(p);
         else {
-          const label = `${new Date(`${day}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long" })} · ${fmtDate(`${day}T12:00:00`)}`;
+          const label = `${new Date(`${day}T12:00:00`).toLocaleDateString(uiLocale(), { weekday: "long" })} · ${fmtDate(`${day}T12:00:00`)}`;
           out.push({ key: day, title: day === today ? `${label} · ${t("photo.today")}` : label, items: [p] });
         }
       }

@@ -20,6 +20,7 @@ import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
 import type { QueueItem } from "../photos/photosApi";
 import { useWorkspace } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
+import { deviceTimeZone } from "../../lib/region";
 
 export type LogStatus = "draft" | "submitted";
 export type DayStatus = LogStatus | "pending";
@@ -225,7 +226,7 @@ async function gateway<T>(operationName: string, query: string, filter: Record<s
 /** Today in the project's timezone, as the Function counts it. */
 function todayIn(timeZone?: string): string {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || deviceTimeZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return todayIso();
   }

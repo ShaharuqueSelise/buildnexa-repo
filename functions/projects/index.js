@@ -12,7 +12,7 @@
 //   { action: "setNotificationSettings", emailEnabled?, reminderEmails? } -> { emailEnabled, reminderEmails }
 //     The caller's own notification settings (one row per person per company). Email is on unless
 //     they turn it off; the bell is always on. The rfis Function reads them before it emails.
-//   { action: "settings", projectId }                        -> { settings, general, calendar, canEdit }
+//   { action: "settings", projectId }                        -> { settings, general, canEdit }
 //   { action: "updateSettings", projectId, settings: { rfiDefaultDueWorkingDays?,
 //     submittalReviewWorkingDays?, punchDefaultDueDays?, trades?: [{ code, name, colour, isActive }] } }
 //                                                            -> { settings }
@@ -22,9 +22,8 @@
 //   { action: "saveGeneral", projectId, general: { name?, clientName?, projectType?, street?, postalCode?,
 //     city?, country?, stage?, startDate?, endDate?, currency?, timezone?, locale? } } -> { general, changed }
 //     Block E, Part 1: the project's facts, PM only; the currency is fixed while the budget is locked.
-//   { action: "saveCalendar", projectId, calendar: { country?, region?, weekendDays?: [0..6],
-//     holidays?: [{ date, name, source }] } }                 -> { calendar, changed }
-//     The working days every due-date rule reads (functions/_shared/calendar.js); at least one working day.
+//     Country US or DE, currency USD or EUR, locale en-US or de-DE (the MVP's two markets); working
+//     days are Monday to Friday everywhere (the per-project calendar was removed on 7 Dec 2026).
 //   { action: "savePlaces", projectId, places: [{ code, name, level, parentCode, sortOrder }] } -> { places, changed }
 //     The Building › Level › Room tree; a code punch items or RFIs carry can be renamed, not removed.
 //   { action: "activity", projectId, limit? }                 -> { role, events: [{ ItemId, recordType, recordId,
@@ -795,34 +794,17 @@ function tradeCodeOf(trades, value) {
 // <<< shared trades
 
 // >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
-// Working days and places per project (Block E, Part 1). A project's WorkingCalendar says which weekdays are
-// off (weekendDays, 0 = Sunday … 6 = Saturday; default Saturday and Sunday) and which dates are
-// holidays (a public-holiday preset, custom days, site shutdown days). Every due-date rule in the
-// Functions goes through these helpers with the project's calendar, so an RFI due "in 5 working
-// days" skips Good Friday in Berlin and the Christmas shutdown alike. With no calendar the rules
-// are the old ones: Monday to Friday, no holidays.
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
 //
 // Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
 // Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
 
-const CAL_FIELDS = "calendar { country region weekendDays holidays { date name source } }";
-const DEFAULT_WEEKEND = [0, 6];
-const MAX_HOLIDAYS = 400;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
 const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
 const isoOf = (d) => d.toISOString().slice(0, 10);
-
-/** The calendar a project row carries, cleaned: a Set of off weekdays and a Set of holiday dates. */
-function calendarOf(project) {
-  const cal = project?.calendar ?? {};
-  const weekend = Array.isArray(cal.weekendDays) && cal.weekendDays.length ? cal.weekendDays.map(Number).filter((n) => n >= 0 && n <= 6) : DEFAULT_WEEKEND;
-  const safeWeekend = weekend.length >= 7 ? DEFAULT_WEEKEND : weekend;
-  const holidays = new Set((Array.isArray(cal.holidays) ? cal.holidays : []).map((h) => String(h?.date ?? "").slice(0, 10)).filter((d) => DATE_RE.test(d)));
-  return { weekend: new Set(safeWeekend), holidays, country: cal.country ?? "", region: cal.region ?? "" };
-}
-
-const NO_CALENDAR = { weekend: new Set(DEFAULT_WEEKEND), holidays: new Set(), country: "", region: "" };
 
 function addDays(iso, n) {
   const d = dayOf(iso);
@@ -830,49 +812,50 @@ function addDays(iso, n) {
   return isoOf(d);
 }
 
-function isWorkingDay(iso, cal = NO_CALENDAR) {
-  const day = String(iso).slice(0, 10);
-  return !cal.weekend.has(dayOf(day).getUTCDay()) && !cal.holidays.has(day);
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
 }
 
 /** The same day if it is a working day, else the next one that is. */
-function nextWorkingDay(iso, cal = NO_CALENDAR) {
+function nextWorkingDay(iso) {
   let d = String(iso).slice(0, 10);
   let guard = 0;
-  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, 1);
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
   return d;
 }
 
 /** The same day if it is a working day, else the previous one that is. */
-function previousWorkingDay(iso, cal = NO_CALENDAR) {
+function previousWorkingDay(iso) {
   let d = String(iso).slice(0, 10);
   let guard = 0;
-  while (!isWorkingDay(d, cal) && guard++ < 400) d = addDays(d, -1);
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
   return d;
 }
 
 /** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
-function addWorkingDays(iso, n, cal = NO_CALENDAR) {
+function addWorkingDays(iso, n) {
   let d = String(iso).slice(0, 10);
   let left = Math.abs(Number(n) || 0);
   const step = n < 0 ? -1 : 1;
   let guard = 0;
   while (left > 0 && guard++ < 5000) {
     d = addDays(d, step);
-    if (isWorkingDay(d, cal)) left -= 1;
+    if (isWorkingDay(d)) left -= 1;
   }
   return d;
 }
 
 /** Working days after `from` up to and including `to` (0 when `to` is not later). */
-function workingDaysBetween(from, to, cal = NO_CALENDAR) {
+function workingDaysBetween(from, to) {
   let count = 0;
   let d = String(from).slice(0, 10);
   const end = String(to).slice(0, 10);
   let guard = 0;
   while (d < end && guard++ < 20000) {
     d = addDays(d, 1);
-    if (isWorkingDay(d, cal)) count += 1;
+    if (isWorkingDay(d)) count += 1;
   }
   return count;
 }
@@ -1049,6 +1032,15 @@ async function create(ctx, db, me, args) {
   if (!STAGES.includes(stage)) throw new Refused("BAD_STAGE", "Choose a stage.");
   if (contractValue !== undefined && !(Number.isFinite(contractValue) && contractValue >= 0)) throw new Refused("BAD_VALUE", "Contract value must be a positive number.");
   const team = checkTeam(args.team);
+  // Where the project is and how it counts, as chosen in the wizard (the US + Germany lists in the app).
+  const country = String(args.country ?? "").trim().toUpperCase() || "US";
+  const currency = String(args.currency ?? "").trim().toUpperCase() || "USD";
+  const timezone = String(args.timezone ?? "").trim() || "UTC";
+  const locale = String(args.locale ?? "").trim() || "en-US";
+  if (!COUNTRIES.includes(country)) throw new Refused("BAD_ADDRESS", "Country: US or DE.");
+  if (!CURRENCIES.includes(currency)) throw new Refused("BAD_CURRENCY", "Currency: USD or EUR.");
+  if (!LOCALES.includes(locale)) throw new Refused("BAD_LOCALE", "Number and date format: en-US or de-DE.");
+  try { new Intl.DateTimeFormat("en-US", { timeZone: timezone }); } catch { throw new Refused("BAD_TIMEZONE", `"${timezone}" is not a timezone (America/New_York, Europe/Berlin).`); }
 
   const [orgMembers, projects, company] = await Promise.all([
     db.list("OrgMember", ORG_FIELDS, me.tenantRole),
@@ -1070,19 +1062,18 @@ async function create(ctx, db, me, args) {
     name: projectName,
     clientName: String(args.clientName ?? "").trim() || undefined,
     projectType: String(args.projectType ?? "").trim() || undefined,
-    address: { street, city, country: "DE" },
+    address: { street, city, country },
     status: "active",
     stage,
     startDate: `${startDate}T00:00:00Z`,
     endDate: `${endDate}T00:00:00Z`,
-    currency: "EUR",
-    timezone: String(args.timezone ?? "Europe/Berlin"),
-    locale: "de-DE",
+    currency,
+    timezone,
+    locale,
     defaultLanguage: own?.defaultLanguage || "en",
     contractValue,
     createdByUserId: me.userId,
-    settings: { rfiDefaultDueWorkingDays: 7, submittalReviewWorkingDays: 10, punchDefaultDueDays: 7, changeOrderApprover: "owner-viewer", disciplines: [], trades: DEFAULT_TRADES },
-    calendar: { country: "DE", weekendDays: [0, 6], holidays: [] }
+    settings: { rfiDefaultDueWorkingDays: 7, submittalReviewWorkingDays: 10, punchDefaultDueDays: 7, changeOrderApprover: "owner-viewer", disciplines: [], trades: DEFAULT_TRADES }
   });
 
   // Number counters (RFI-001, SUB-001, …) exist from the start, so the first records never race
@@ -1221,12 +1212,12 @@ async function workspace(db, me) {
 // The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
 // read-only), changed by the project's own Project Manager (project.update). The rest of
 // ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
-const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover ${PLACES_FIELDS} } ${CAL_FIELDS}`;
+const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover ${PLACES_FIELDS} }`;
 const fieldText = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const CURRENCY = /^[A-Z]{3}$/;
-const LOCALE = /^[a-z]{2}(-[A-Z]{2})?$/;
-const HOLIDAY_SOURCE = /^(preset:[a-z0-9-]{1,24}|custom|shutdown)$/;
-const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// The MVP's two markets (web/src/lib/region.ts carries the same lists): adding a market is adding here.
+const COUNTRIES = ["US", "DE"];
+const CURRENCIES = ["USD", "EUR"];
+const LOCALES = ["en-US", "de-DE"];
 // Checklist templates for punch items (Block A, Part 2; the same limits as src/lib/checklists.ts).
 const TEMPLATES_MAX = 20;
 const TEMPLATE_NAME_MAX = 60;
@@ -1292,30 +1283,19 @@ function presentGeneral(project) {
     street: a.street ?? "",
     postalCode: a.postalCode ?? "",
     city: a.city ?? "",
-    country: a.country ?? "DE",
+    country: a.country ?? "",
     startDate: String(project.startDate ?? "").slice(0, 10),
     endDate: String(project.endDate ?? "").slice(0, 10),
     stage: project.stage ?? "preconstruction",
-    currency: project.currency || "EUR",
-    timezone: project.timezone || "Europe/Berlin",
-    locale: project.locale || "de-DE"
+    currency: project.currency || "",
+    timezone: project.timezone || "UTC",
+    locale: project.locale || "en-US"
   };
-}
-
-// The working calendar as the page shows it: the off weekdays and the holidays, sorted.
-function presentCalendar(project) {
-  const cal = calendarOf(project);
-  const rows = Array.isArray(project.calendar?.holidays) ? project.calendar.holidays : [];
-  const holidays = rows
-    .filter((h) => h && cal.holidays.has(String(h.date ?? "").slice(0, 10)))
-    .map((h) => ({ date: String(h.date).slice(0, 10), name: String(h.name ?? ""), source: String(h.source ?? "custom") }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-  return { country: cal.country, region: cal.region, weekendDays: [...cal.weekend].sort(), holidays };
 }
 
 async function settings(db, me, args) {
   const c = await settingsContext(db, me, args);
-  return { ok: true, canEdit: c.canEdit, settings: presentSettings(c.project.settings), general: presentGeneral(c.project), calendar: presentCalendar(c.project) };
+  return { ok: true, canEdit: c.canEdit, settings: presentSettings(c.project.settings), general: presentGeneral(c.project) };
 }
 
 async function settingsAudit(db, me, c, action, changed, before, after, summary) {
@@ -1344,16 +1324,16 @@ async function saveGeneral(db, me, args) {
   if (has("locale")) next.locale = fieldText(g.locale, 10);
   if (next.name.length < 2) throw new Refused("BAD_NAME", "Give the project a name (at least 2 characters).");
   if (!next.street) throw new Refused("BAD_ADDRESS", "The address needs a street.");
-  if (!/^[A-Z]{2}$/.test(next.country)) throw new Refused("BAD_ADDRESS", "Country: a 2-letter code (DE, AT, CH).");
+  if (!COUNTRIES.includes(next.country)) throw new Refused("BAD_ADDRESS", "Country: US or DE.");
   if (!DATE.test(next.startDate) || !DATE.test(next.endDate)) throw new Refused("BAD_DATES", "Enter a start date and a planned completion date.");
   if (next.endDate <= next.startDate) throw new Refused("BAD_DATES", "The planned completion must be after the start.");
   if (!STAGES.includes(next.stage)) throw new Refused("BAD_STAGE", "Choose a stage.");
-  if (!CURRENCY.test(next.currency)) throw new Refused("BAD_CURRENCY", "Currency: a 3-letter code (EUR, CHF).");
-  if (!LOCALE.test(next.locale)) throw new Refused("BAD_LOCALE", "Number format: a locale like de-DE or en-GB.");
+  if (!CURRENCIES.includes(next.currency)) throw new Refused("BAD_CURRENCY", "Currency: USD or EUR.");
+  if (!LOCALES.includes(next.locale)) throw new Refused("BAD_LOCALE", "Number and date format: en-US or de-DE.");
   try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: next.timezone });
+    new Intl.DateTimeFormat("en-US", { timeZone: next.timezone });
   } catch {
-    throw new Refused("BAD_TIMEZONE", `"${next.timezone}" is not a timezone (Europe/Berlin, Europe/Zurich).`);
+    throw new Refused("BAD_TIMEZONE", `"${next.timezone}" is not a timezone (America/New_York, Europe/Berlin).`);
   }
   const changed = Object.keys(next).filter((k) => next[k] !== before[k]);
   if (!changed.length) return { ok: true, general: before, changed: [] };
@@ -1378,44 +1358,6 @@ async function saveGeneral(db, me, args) {
   });
   await settingsAudit(db, me, c, "generalChanged", changed, before, next, `${c.actor ?? "The project manager"} changed the project's facts (${changed.join(", ")})`);
   return { ok: true, general: next, changed };
-}
-
-// ---------- Working days: off weekdays and holidays (Block E, Part 1) ----------
-// Every due-date rule in the Functions reads this calendar (functions/_shared/calendar.js).
-async function saveCalendar(db, me, args) {
-  const c = await settingsContext(db, me, args, { write: true });
-  const cal = args.calendar && typeof args.calendar === "object" ? args.calendar : {};
-  const before = presentCalendar(c.project);
-  const country = fieldText(cal.country ?? before.country, 10).toUpperCase();
-  const region = fieldText(cal.region ?? before.region, 10).toUpperCase();
-  if (country && !/^[A-Z]{2}$/.test(country)) throw new Refused("BAD_CALENDAR", "Country: a 2-letter code (DE, AT, CH).");
-  const rawDays = cal.weekendDays === undefined ? before.weekendDays : cal.weekendDays;
-  if (!Array.isArray(rawDays)) throw new Refused("BAD_WEEKEND", "Send the days off as a list of weekdays (0 = Sunday … 6 = Saturday).");
-  const weekendDays = [...new Set(rawDays.map(Number))].sort();
-  if (weekendDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw new Refused("BAD_WEEKEND", "A weekday is 0 (Sunday) to 6 (Saturday).");
-  if (weekendDays.length > 6) throw new Refused("BAD_WEEKEND", "Keep at least one working day.");
-  const rawHolidays = cal.holidays === undefined ? before.holidays : cal.holidays;
-  if (!Array.isArray(rawHolidays)) throw new Refused("BAD_HOLIDAYS", "Send the holidays as a list of { date, name, source }.");
-  if (rawHolidays.length > MAX_HOLIDAYS) throw new Refused("BAD_HOLIDAYS", `Up to ${MAX_HOLIDAYS} holidays per project.`);
-  const seen = new Set();
-  const holidays = [];
-  for (const h of rawHolidays) {
-    const date = String(h?.date ?? "").slice(0, 10);
-    if (!DATE.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00Z`))) throw new Refused("BAD_HOLIDAYS", `"${h?.date ?? ""}" is not a date.`);
-    const source = fieldText(h?.source ?? "custom", 32).toLowerCase() || "custom";
-    if (!HOLIDAY_SOURCE.test(source)) throw new Refused("BAD_HOLIDAYS", `${date}: the source is a preset, custom or shutdown.`);
-    if (seen.has(date)) continue; // the same day twice (a preset and a custom entry): the first wins
-    seen.add(date);
-    holidays.push({ date, name: fieldText(h?.name, 80), source });
-  }
-  holidays.sort((a, b) => a.date.localeCompare(b.date));
-  const next = { country, region, weekendDays, holidays };
-  const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]));
-  if (!changed.length) return { ok: true, calendar: before, changed: [] };
-  await db.update("Project", c.projectId, me.tenantRole, { calendar: { ...next, holidays: holidays.map((h) => ({ ...h, date: `${h.date}T00:00:00Z` })) } });
-  const off = weekendDays.map((d) => WEEKDAY_NAMES[d]).join(", ") || "none";
-  await settingsAudit(db, me, c, "calendarChanged", changed, before, next, `${c.actor ?? "The project manager"} changed the working days (off: ${off}; ${holidays.length} holidays)`);
-  return { ok: true, calendar: next, changed };
 }
 
 // ---------- Places: the Building › Level › Room tree (Block E, Part 1) ----------
@@ -1689,7 +1631,6 @@ export default async function handler(input, ctx) {
     settings: (args, { db, me }) => settings(db, me, args),
     updateSettings: (args, { db, me }) => updateSettings(db, me, args),
     saveGeneral: (args, { db, me }) => saveGeneral(db, me, args),
-    saveCalendar: (args, { db, me }) => saveCalendar(db, me, args),
     savePlaces: (args, { db, me }) => savePlaces(db, me, args),
     activity: (args, { db, me }) => activity(db, me, args)
   });

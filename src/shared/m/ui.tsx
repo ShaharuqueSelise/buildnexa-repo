@@ -250,9 +250,11 @@ export function Dialog({ title, onClose, children, footer, size = "md" }: { titl
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // A click on the backdrop does nothing: a half-filled form must not vanish under a stray click.
+  // The × button, the footer's Cancel and Escape are the ways out.
   return (
-    <div className="m-overlay" onClick={onClose} role="presentation">
-      <div className={`m-dialog m-dialog-${size}`} role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+    <div className="m-overlay" role="presentation">
+      <div className={`m-dialog m-dialog-${size}`} role="dialog" aria-modal="true">
         <div className="m-dialog-head">
           <h2>{title}</h2>
           <button className="m-icon-btn" onClick={onClose} aria-label="Close" type="button"><X size={18} /></button>
@@ -273,8 +275,8 @@ export function Drawer({ title, onClose, children, footer }: { title: ReactNode;
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="m-overlay m-overlay-drawer" onClick={onClose} role="presentation">
-      <div className="m-drawer" onClick={(e) => e.stopPropagation()}>
+    <div className="m-overlay m-overlay-drawer" role="presentation">
+      <div className="m-drawer">
         <div className="m-dialog-head">
           <h2>{title}</h2>
           <button className="m-icon-btn" onClick={onClose} aria-label="Close" type="button"><X size={18} /></button>

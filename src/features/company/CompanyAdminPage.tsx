@@ -24,12 +24,13 @@ import { RolesTab } from "./RolesTab";
 import { BrandingTab } from "./BrandingTab";
 import "./CompanyAdmin.css";
 import { SkTable, SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 type TabKey = "people" | "companies" | "roles" | "reference" | "branding" | "languages" | "security" | "billing" | "templates";
 
 
 const shortDate = (iso?: string) =>
-  iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—";
+  iso ? new Date(iso).toLocaleDateString(uiLocale(), { day: "numeric", month: "short" }) : "—";
 
 const companyColor = (c?: Pick<Company, "name" | "brandColor">) => c?.brandColor || colorFor(c?.name ?? "?");
 const projectColor = (p: Project) => colorFor(p.number || p.name);

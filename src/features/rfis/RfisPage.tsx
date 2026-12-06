@@ -39,6 +39,7 @@ import { rfiUploadLinks, useRfi, useRfiAction, useRfiList } from "./rfisApi";
 import type { Impact, RfiDetail, RfiInput, RfiPin, RfiRow, RfiStatus } from "./rfisApi";
 import "./RfisPage.css";
 import { SkTable, SkeletonPage } from "../../shared/m/Skeleton";
+import { fmtMoney, uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -50,7 +51,7 @@ const IMPACT_TONE: Record<Impact, Tone> = { yes: "red", tbd: "amber", no: "gray"
 const LIVE: RfiStatus[] = ["draft", "open", "answered"];
 
 const fmtDateTime = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const isOverdue = (r: RfiRow, today: string) => r.status === "open" && Boolean(r.dueDate) && String(r.dueDate) < today;
 const newRequestId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
@@ -342,7 +343,7 @@ function RfiListView({ ctx }: { ctx: Ctx }) {
                   {showCost ? (
                     <td className="m-hide-mobile">
                       <span className="m-row">
-                        <Badge tone={IMPACT_TONE[r.costImpact ?? "tbd"]} title={t("rfi.costImpact")}>€ {t(`rfi.impact.${r.costImpact ?? "tbd"}` as TranslationKey)}</Badge>
+                        <Badge tone={IMPACT_TONE[r.costImpact ?? "tbd"]} title={t("rfi.costImpact")}>{t(`rfi.impact.${r.costImpact ?? "tbd"}` as TranslationKey)}</Badge>
                         <Badge tone={IMPACT_TONE[r.scheduleImpact ?? "tbd"]} title={t("rfi.scheduleImpact")}>⏱ {t(`rfi.impact.${r.scheduleImpact ?? "tbd"}` as TranslationKey)}</Badge>
                       </span>
                     </td>
@@ -530,7 +531,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
             <Field label={t("rfi.costImpact")}><Select value={v.costImpact ?? "tbd"} onChange={(x) => set("costImpact", x as Impact)} options={impactOptions(t)} /></Field>
             <Field label={t("rfi.scheduleImpact")}><Select value={v.scheduleImpact ?? "tbd"} onChange={(x) => set("scheduleImpact", x as Impact)} options={impactOptions(t)} /></Field>
             {v.costImpact === "yes" ? (
-              <Field label={t("rfi.form.amount")}><input className="m-input" type="number" min={0} step="0.01" value={v.costImpactAmount ?? ""} onChange={(e) => set("costImpactAmount", e.target.value === "" ? "" : Number(e.target.value))} /></Field>
+              <Field label={fmt(t("rfi.form.amount"), { currency: project.currency ?? "" })}><input className="m-input" type="number" min={0} step="0.01" value={v.costImpactAmount ?? ""} onChange={(e) => set("costImpactAmount", e.target.value === "" ? "" : Number(e.target.value))} /></Field>
             ) : null}
             {v.scheduleImpact === "yes" ? (
               <Field label={t("rfi.form.days")}><input className="m-input" type="number" min={0} step={1} value={v.scheduleImpactDays ?? ""} onChange={(e) => set("scheduleImpactDays", e.target.value === "" ? "" : Number(e.target.value))} /></Field>
@@ -795,7 +796,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
               [t("rfi.answered"), rfi.answeredDate ? fmtDate(rfi.answeredDate) : "—"],
               [t("rfi.closed"), rfi.closedDate ? fmtDate(rfi.closedDate) : "—"],
               ...(seesCost ? [
-                [t("rfi.costImpact"), <ImpactValue key="c" impact={rfi.costImpact} extra={rfi.costImpactAmount != null ? `€ ${rfi.costImpactAmount.toLocaleString("en-GB")}` : ""} t={t} />],
+                [t("rfi.costImpact"), <ImpactValue key="c" impact={rfi.costImpact} extra={rfi.costImpactAmount != null ? fmtMoney(rfi.costImpactAmount, project.currency ?? "", { maxDigits: 2 }) : ""} t={t} />],
                 [t("rfi.scheduleImpact"), <ImpactValue key="t" impact={rfi.scheduleImpact} extra={rfi.scheduleImpactDays != null ? fmt(t("rfi.kpi.days"), { count: rfi.scheduleImpactDays }) : ""} t={t} />]
               ] as [ReactNode, ReactNode][] : [])
             ]} />

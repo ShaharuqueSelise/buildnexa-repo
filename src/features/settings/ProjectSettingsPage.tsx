@@ -9,7 +9,7 @@
 // updateSettings, permission project.update). The Function decides; the page only hides or explains.
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, CalendarDays, Hash, ListChecks, MapPin, Plug, Plus, RotateCcw, Settings2, ShieldCheck, Tags, Timer, Wrench, X } from "lucide-react";
+import { AlertTriangle, Hash, ListChecks, MapPin, Plug, Plus, RotateCcw, Settings2, ShieldCheck, Tags, Timer, Wrench, X } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { DEFAULT_TRADES, MAX_TRADES, TRADE_CODE, TRADE_COLOUR, TRADE_NAME_MAX } from "../../lib/trades";
@@ -25,17 +25,16 @@ import { stageOf, useProjectSettings, useProjects, useUpdateProjectSettings } fr
 import type { ProjectRow, ProjectSettingsView } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
 import { refusalText } from "../punch/punchApi";
-import { GeneralSection, PlacesSection, WorkingDaysSection } from "./ProjectSettingsSections";
+import { GeneralSection, PlacesSection } from "./ProjectSettingsSections";
 import "./Settings.css";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
-type Section = "general" | "workflow" | "calendar" | "trades" | "checklists" | "numbering" | "costCodes" | "places" | "lists" | "roles" | "integrations" | "danger";
+type Section = "general" | "workflow" | "trades" | "checklists" | "numbering" | "costCodes" | "places" | "lists" | "roles" | "integrations" | "danger";
 
 const SECTIONS: { key: Section; labelKey: TranslationKey; icon: ReactNode; later?: TranslationKey }[] = [
   { key: "general", labelKey: "pset.sec.general", icon: <Settings2 size={16} /> },
   { key: "workflow", labelKey: "pset.sec.workflow", icon: <Timer size={16} /> },
-  { key: "calendar", labelKey: "pset.sec.calendar", icon: <CalendarDays size={16} /> },
   { key: "trades", labelKey: "pset.sec.trades", icon: <Wrench size={16} /> },
   { key: "checklists", labelKey: "pset.sec.checklists", icon: <ListChecks size={16} /> },
   { key: "places", labelKey: "pset.sec.places", icon: <MapPin size={16} /> },
@@ -92,7 +91,6 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
         <div>
           {current.later ? <Note>{fmt(t("coadmin.notBuilt"), { when: t(current.later) })}</Note> : null}
           {section === "general" ? <GeneralSection t={t} project={project} general={settings.data?.general} canEdit={canEdit} myRole={myRole} toast={toast} /> : null}
-          {section === "calendar" ? (settings.data ? <WorkingDaysSection t={t} project={project} calendar={settings.data.calendar} canEdit={canEdit} toast={toast} /> : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />) : null}
           {section === "places" ? (settings.data ? <PlacesSection t={t} project={project} places={settings.data.settings.places ?? []} canEdit={canEdit} toast={toast} /> : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />) : null}
           {section === "workflow" || section === "trades" || section === "checklists" ? (
             settings.data ? (

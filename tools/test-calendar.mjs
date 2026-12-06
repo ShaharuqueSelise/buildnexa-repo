@@ -1,6 +1,7 @@
-// Local test of Block E, Part 1: the shared working-day and places helpers (functions/_shared/
-// calendar.js) and the projects Function's General, Working days and Places actions, against the same
-// in-memory fake of the Blocks token and Data Gateway as tools/test-punch.mjs.
+// Local test of the shared working-day (Monday to Friday) and places helpers (functions/_shared/
+// calendar.js) and the projects Function's General and Places actions, against the same in-memory
+// fake of the Blocks token and Data Gateway as tools/test-punch.mjs. (The Working days action and
+// its tests went on 7 Dec 2026 with the per-project calendar.)
 //   node tools/test-calendar.mjs
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -67,34 +68,18 @@ const eq = (a, b, what) => expect(JSON.stringify(a) === JSON.stringify(b), `${wh
 const ok = (r, what) => expect(r.ok === true, `${what}: expected ok, got ${r.code} ${r.error}`);
 const refused = (r, code, what) => expect(r.ok === false && r.code === code, `${what}: expected ${code}, got ${r.ok ? "ok" : `${r.code} ${r.error}`}`);
 
-console.log("shared calendar");
-const DE = cal.calendarOf({ calendar: { country: "DE", weekendDays: [0, 6], holidays: [{ date: "2026-04-03T00:00:00Z", name: "Karfreitag" }, { date: "2026-04-06", name: "Ostermontag" }] } });
-await test("no calendar: Monday to Friday, no holidays", () => {
-  const c = cal.calendarOf({});
-  eq([...c.weekend], [0, 6], "weekend");
-  eq(cal.nextWorkingDay("2026-04-11", c), "2026-04-13", "Saturday → Monday"); // 2026-04-11 is a Saturday
-  eq(cal.addWorkingDays("2026-04-10", 1, c), "2026-04-13", "Friday + 1 = Monday");
-  eq(cal.workingDaysBetween("2026-04-10", "2026-04-13", c), 1, "Fri → Mon is one working day");
-  eq(cal.workingDaysBetween("2026-04-13", "2026-04-10", c), 0, "backwards is 0");
-});
-await test("holidays are skipped like weekends (Easter 2026)", () => {
-  expect(!cal.isWorkingDay("2026-04-03", DE), "Good Friday is off");
-  expect(!cal.isWorkingDay("2026-04-06", DE), "Easter Monday is off");
-  eq(cal.addWorkingDays("2026-04-02", 1, DE), "2026-04-07", "Thu + 1 skips Fri, Sat, Sun, Mon");
-  eq(cal.workingDaysBetween("2026-04-02", "2026-04-07", DE), 1, "one working day across Easter");
-  eq(cal.nextWorkingDay("2026-04-03", DE), "2026-04-07", "a holiday due date moves to the next working day");
-  eq(cal.previousWorkingDay("2026-04-06", DE), "2026-04-02", "and back over it");
-  eq(cal.addWorkingDays("2026-04-07", -1, DE), "2026-04-02", "minus one working day over Easter");
-});
-await test("a Friday-Saturday weekend makes Sunday a working day", () => {
-  const c = cal.calendarOf({ calendar: { weekendDays: [5, 6] } });
-  expect(cal.isWorkingDay("2026-04-12", c), "Sunday works");
-  eq(cal.nextWorkingDay("2026-04-10", c), "2026-04-12", "Friday → Sunday");
-});
-await test("every weekday off falls back to Saturday and Sunday; bad dates are ignored", () => {
-  const c = cal.calendarOf({ calendar: { weekendDays: [0, 1, 2, 3, 4, 5, 6], holidays: [{ date: "nope" }, { date: "2026-05-01" }] } });
-  eq([...c.weekend], [0, 6], "weekend");
-  eq([...c.holidays], ["2026-05-01"], "holidays");
+console.log("shared calendar: Monday to Friday");
+await test("weekends are skipped, nothing else", () => {
+  expect(cal.isWorkingDay("2026-04-03"), "Good Friday is an ordinary working day (no holidays)");
+  expect(!cal.isWorkingDay("2026-04-11"), "Saturday is off"); // 2026-04-11 is a Saturday
+  expect(!cal.isWorkingDay("2026-04-12"), "Sunday is off");
+  eq(cal.nextWorkingDay("2026-04-11"), "2026-04-13", "Saturday → Monday");
+  eq(cal.previousWorkingDay("2026-04-12"), "2026-04-10", "Sunday → Friday");
+  eq(cal.addWorkingDays("2026-04-10", 1), "2026-04-13", "Friday + 1 = Monday");
+  eq(cal.addWorkingDays("2026-04-13", -1), "2026-04-10", "Monday - 1 = Friday");
+  eq(cal.addWorkingDays("2026-12-18", 7), "2026-12-29", "7 working days across Christmas (no shutdown)");
+  eq(cal.workingDaysBetween("2026-04-10", "2026-04-13"), 1, "Fri → Mon is one working day");
+  eq(cal.workingDaysBetween("2026-04-13", "2026-04-10"), 0, "backwards is 0");
 });
 await test("places: the path, the cleaned list and a chosen code", () => {
   const places = cal.sitePlacesOf({ places: [{ code: "A.2.04", name: "Room 2.04", level: 3, parentCode: "A.2", sortOrder: 2 }, { code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 }, { code: "A.2", name: "Level 2", level: 2, parentCode: "A", sortOrder: 1 }, { code: "", name: "junk" }] });
@@ -107,14 +92,13 @@ await test("places: the path, the cleaned list and a chosen code", () => {
   eq(code, "BAD_PLACE", "unknown code refused");
 });
 
-console.log("projects Function: General, Working days, Places");
+console.log("projects Function: General, Places");
 const T = "company-west";
 const P = "p1";
 rows("Project").push({
   ItemId: P, tenantRole: T, number: "PRJ-001", name: "Tank Farm", status: "active", timezone: "Europe/Berlin", currency: "EUR", locale: "de-DE",
   clientName: "Owner AG", projectType: "Industrial", stage: "construction", address: { street: "Hafenstr. 1", city: "Hamburg", country: "DE" },
-  startDate: "2026-01-05T00:00:00Z", endDate: "2026-12-18T00:00:00Z", settings: { trades: [{ code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true }] },
-  calendar: { country: "DE", weekendDays: [0, 6], holidays: [] }
+  startDate: "2026-01-05T00:00:00Z", endDate: "2026-12-18T00:00:00Z", settings: { trades: [{ code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true }] }
 });
 for (const [userId, role] of [["pm", "project-manager"], ["supt", "superintendent"]]) {
   rows("OrgMember").push({ ItemId: `om-${userId}`, tenantRole: T, userId, email: `${userId}@test.example`, displayName: userId.toUpperCase(), companyId: "gc", companyName: "West Build", companyRelation: "self", orgRole: "staff", status: "active" });
@@ -129,14 +113,14 @@ const call = (user, body) =>
 const project = () => rows("Project").find((r) => r.ItemId === P);
 const audits = (action) => rows("ActivityEvent").filter((r) => r.action === action);
 
-await test("settings: the facts, the calendar and the (empty) places come with the settings", async () => {
+await test("settings: the facts and the (empty) places come with the settings", async () => {
   const r = await call("pm", { action: "settings" });
   ok(r, "settings");
   expect(r.canEdit === true, "PM may edit");
   eq(r.general.currency, "EUR", "currency");
   eq(r.general.startDate, "2026-01-05", "start as yyyy-MM-dd");
   eq(r.general.street, "Hafenstr. 1", "street");
-  eq(r.calendar.weekendDays, [0, 6], "weekend");
+  expect(r.calendar === undefined, "no calendar in the answer");
   eq(r.settings.places, [], "no places yet");
   const s = await call("supt", { action: "settings" });
   ok(s, "supt reads");
@@ -148,47 +132,27 @@ await test("General: the superintendent is refused; bad name and dates are refus
   refused(await call("pm", { action: "saveGeneral", general: { endDate: "2026-01-01" } }), "BAD_DATES", "end before start");
   refused(await call("pm", { action: "saveGeneral", general: { timezone: "Mars/Olympus" } }), "BAD_TIMEZONE", "timezone");
   refused(await call("pm", { action: "saveGeneral", general: { currency: "Euro" } }), "BAD_CURRENCY", "currency");
+  refused(await call("pm", { action: "saveGeneral", general: { currency: "CHF" } }), "BAD_CURRENCY", "only USD and EUR");
+  refused(await call("pm", { action: "saveGeneral", general: { country: "FR" } }), "BAD_ADDRESS", "only US and DE");
+  refused(await call("pm", { action: "saveGeneral", general: { locale: "en-GB" } }), "BAD_LOCALE", "only en-US and de-DE");
+  refused(await call("pm", { action: "saveCalendar", calendar: { weekendDays: [0] } }), "BAD_ACTION", "the calendar action is gone");
 });
 await test("General: the currency is fixed while the budget is locked; a draft budget follows it", async () => {
   rows("Budget").push({ ItemId: "b1", tenantRole: T, projectId: P, status: "locked", currency: "EUR", lockedAt: "2026-03-01T00:00:00Z" });
-  refused(await call("pm", { action: "saveGeneral", general: { currency: "CHF" } }), "BUDGET_LOCKED", "locked");
+  refused(await call("pm", { action: "saveGeneral", general: { currency: "USD" } }), "BUDGET_LOCKED", "locked");
   rows("Budget")[0].status = "draft";
-  const r = await call("pm", { action: "saveGeneral", general: { currency: "CHF", clientName: "Owner GmbH", endDate: "2027-01-29" } });
+  const r = await call("pm", { action: "saveGeneral", general: { currency: "USD", clientName: "Owner GmbH", endDate: "2027-01-29" } });
   ok(r, "save");
   eq(r.changed.sort(), ["clientName", "currency", "endDate"], "changed");
-  eq(project().currency, "CHF", "project currency");
+  eq(project().currency, "USD", "project currency");
   eq(project().endDate, "2027-01-29T00:00:00Z", "end stored as a DateTime");
   eq(project().address.street, "Hafenstr. 1", "address kept");
-  eq(rows("Budget")[0].currency, "CHF", "draft budget follows");
+  eq(rows("Budget")[0].currency, "USD", "draft budget follows");
   eq(audits("generalChanged").length, 1, "one history entry");
   eq(JSON.parse(audits("generalChanged")[0].beforeJson).currency, "EUR", "before");
-  const same = await call("pm", { action: "saveGeneral", general: { currency: "CHF" } });
+  const same = await call("pm", { action: "saveGeneral", general: { currency: "USD" } });
   ok(same, "no change");
   eq(same.changed, [], "nothing changed");
-});
-await test("Working days: keep one working day; bad dates and sources refused", async () => {
-  refused(await call("pm", { action: "saveCalendar", calendar: { weekendDays: [0, 1, 2, 3, 4, 5, 6] } }), "BAD_WEEKEND", "all off");
-  refused(await call("pm", { action: "saveCalendar", calendar: { weekendDays: [7] } }), "BAD_WEEKEND", "7");
-  refused(await call("pm", { action: "saveCalendar", calendar: { holidays: [{ date: "2026-13-01" }] } }), "BAD_HOLIDAYS", "date");
-  refused(await call("pm", { action: "saveCalendar", calendar: { holidays: [{ date: "2026-05-01", source: "whatever" }] } }), "BAD_HOLIDAYS", "source");
-  refused(await call("supt", { action: "saveCalendar", calendar: { weekendDays: [0] } }), "NOT_ALLOWED", "supt");
-});
-await test("Working days: saved sorted and without duplicates; the settings read it back", async () => {
-  const r = await call("pm", {
-    action: "saveCalendar",
-    calendar: { country: "de", region: "hh", weekendDays: [6, 0], holidays: [
-      { date: "2026-12-24", name: "Shutdown", source: "shutdown" }, { date: "2026-05-01", name: "Tag der Arbeit", source: "preset:de-hh" },
-      { date: "2026-05-01", name: "dup", source: "custom" }, { date: "2026-10-31", name: "Reformationstag", source: "PRESET:de-hh" }
-    ] }
-  });
-  ok(r, "save");
-  eq(r.calendar.holidays.map((h) => h.date), ["2026-05-01", "2026-10-31", "2026-12-24"], "sorted, deduped");
-  eq(r.calendar.holidays[0].source, "preset:de-hh", "the first entry for a date wins");
-  eq(r.calendar.country, "DE", "country upper-cased");
-  eq(project().calendar.holidays[0].date, "2026-05-01T00:00:00Z", "stored as a DateTime");
-  const s = await call("pm", { action: "settings" });
-  eq(s.calendar.holidays.map((h) => h.date), ["2026-05-01", "2026-10-31", "2026-12-24"], "read back as yyyy-MM-dd");
-  eq(audits("calendarChanged").length, 1, "history");
 });
 const tree = [
   { code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 },

@@ -11,6 +11,7 @@ import { PUNCH_ACTIVE } from "../punch/punchApi";
 import type { PunchRow, usePunchPhotoQueue } from "../punch/punchApi";
 import { StatusPill } from "../punch/PunchPage";
 import { DueLabel } from "../rfis/RfisPage";
+import { uiLocale } from "../../lib/region";
 
 export type T = (key: TranslationKey) => string;
 export type Tab = "today" | "punch" | "drawings" | "log" | "more";
@@ -75,7 +76,7 @@ export function myPunch(items: PunchRow[] | undefined, c: { isSub: boolean; isGc
 }
 
 export const fmtWhen = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 
 export const sortByDue = (rows: PunchRow[]) => [...rows].sort(byDue);
 

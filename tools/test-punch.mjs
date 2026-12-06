@@ -199,7 +199,7 @@ await test("create checks title, company, person, photo-or-pin and due date", as
   refused(await create("supt", { assigneeCompanyId: "gc" }), "COMPANY_NOT_ON_PROJECT", "the GC itself");
   refused(await create("supt", { assigneeUserId: "other" }), "ASSIGNEE_NOT_IN_COMPANY", "person of another company");
   refused(await create("supt", { withPhoto: false }), "PHOTO_OR_PIN", "no photo, no pin");
-  refused(await create("supt", { dueDate: dayPlus(-1) }), "DUE_DATE_IN_PAST", "past due date");
+  refused(await create("supt", { dueDate: dayPlus(-7) }), "DUE_DATE_IN_PAST", "past due date"); // -1 on a Monday is Sunday, moved to today
   refused(await create("supt", { priority: "urgent" }), "BAD_PRIORITY", "priority");
   const w = await create("supt", { dueDate: weekendDay(), assigneeUserId: "sub2" });
   ok(w, "weekend due date");
