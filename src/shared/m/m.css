@@ -31,7 +31,7 @@
 .m-mono { font-size: 12px; }
 .m-label { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
 
-.m-role-pill { align-items: center; border: 1.5px solid currentColor; border-radius: 999px; color: hsl(var(--m-amber-fg)); display: inline-flex; font-family: var(--font-mono); font-size: 10px; font-weight: 600; gap: 6px; letter-spacing: .08em; padding: 4px 8px; text-transform: uppercase; }
+.m-role-pill { align-items: center; background: hsl(var(--m-amber-bg)); border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 999px; color: hsl(var(--m-amber-fg)); display: inline-flex; font-family: var(--font-mono); font-size: 10px; font-weight: 600; gap: 6px; letter-spacing: .08em; padding: 4px 8px; text-transform: uppercase; }
 
 .m-toasts { bottom: 20px; display: grid; gap: 8px; position: fixed; right: 20px; z-index: 120; }
 .m-toast { animation: m-in .2s ease; background: hsl(var(--ink)); border-left: 3px solid hsl(var(--marker)); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.25); color: hsl(var(--paper)); font-weight: 600; max-width: 380px; padding: 11px 14px; }
@@ -80,8 +80,9 @@
 .m-link:hover { text-decoration-color: hsl(var(--marker)); }
 
 /* badges are stamps: mono, outlined in their tone, no fill */
-.m-badge { border: 1.5px solid currentColor; border-radius: 999px; display: inline-flex; font-family: var(--font-mono); font-size: 10px; font-weight: 600; gap: 4px; letter-spacing: .08em; line-height: 1; padding: 4px 7px; text-transform: uppercase; white-space: nowrap; }
-.m-badge[class*="m-tone-"] { background: transparent; }
+/* Status stamps are filled with their tone (tinted background, darker text) and a faint edge of the
+   same colour; the tone classes below carry the colours. */
+.m-badge { background: hsl(var(--paper-2)); border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 999px; color: hsl(var(--ink-2)); display: inline-flex; font-family: var(--font-mono); font-size: 10px; font-weight: 600; gap: 4px; letter-spacing: .08em; line-height: 1; padding: 4px 8px; text-transform: uppercase; white-space: nowrap; }
 .m-tone-blue { background: hsl(var(--m-blue-bg)); color: hsl(var(--m-blue-fg)); }
 .m-tone-green { background: hsl(var(--m-green-bg)); color: hsl(var(--m-green-fg)); }
 .m-tone-amber { background: hsl(var(--m-amber-bg)); color: hsl(var(--m-amber-fg)); }
