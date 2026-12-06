@@ -58,6 +58,13 @@
 .m-select-item[data-state="checked"] { font-weight: 600; }
 .m-select-item[data-disabled] { opacity: .4; }
 .m-select-item-none { color: hsl(var(--ink-3)); }
+/* SuggestInput: the Select's popover under a text field, lines without a tick column. */
+.m-suggest { display: block; }
+.m-suggest-pop { width: var(--radix-popover-trigger-width); z-index: 120; }
+.m-suggest-list { list-style: none; margin: 0; max-height: min(280px, calc(var(--radix-popover-content-available-height) - 2px)); }
+.m-suggest-item { cursor: pointer; padding-left: 12px; }
+.m-suggest-value { flex: none; }
+.m-suggest-label { color: hsl(var(--ink-3)); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-select-tick { color: hsl(var(--marker)); display: inline-flex; left: 9px; position: absolute; }
 .m-select-group { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .1em; padding: 8px 10px 4px; text-transform: uppercase; }
 .m-select-l1 { padding-left: 40px; }

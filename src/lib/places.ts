@@ -33,6 +33,11 @@ export function placePath(code: string | undefined, places: Place[], sep = " ›
 }
 
 /** The place's own name ("" when unknown): the room, not the whole path. */
+/** Every place written out as text (both separators seen in older free-text locations), to keep
+ *  rooms that are places already out of a free-text suggestion list. */
+export function placeTexts(places: Place[]): string[] {
+  return places.flatMap((p) => [placePath(p.code, places), placePath(p.code, places, " · "), p.name]);
+}
 export const placeName = (code: string | undefined, places: Place[]) => (code ? places.find((p) => p.code === code)?.name ?? "" : "");
 
 /** The tree, buildings first, each with its levels and rooms in sort order. */

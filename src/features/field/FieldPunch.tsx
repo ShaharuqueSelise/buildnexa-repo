@@ -23,7 +23,8 @@ import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
 import type { MentionPerson } from "../punch/Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { fmtShortDate } from "../projects/ProjectsPage";
-import { placesOf } from "../../lib/places";
+import { placeTexts, placesOf } from "../../lib/places";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { AppBar, PunchLine, fmtWhen, live, sortByDue, toVerify } from "./fieldUi";
 import type { Ctx } from "./fieldUi";
@@ -190,12 +191,11 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
             {editLocation ? (
               <>
                 {places.length ? <PlacePicker places={places} value={chosenPlace} onChange={setPlaceCode} placeholder={t("common.placePh")} className="fld-input" autoFocus /> : null}
-                <input className="m-input fld-input" autoFocus={!places.length} value={place} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="fld-locations" maxLength={120} onBlur={() => setEditLocation(false)} />
+                <SuggestInput className="fld-input" autoFocus={!places.length} value={place} onChange={setLocation} suggestions={data.suggestions.locations} exclude={placeTexts(places)} placeholder={t("punch.locationPh")} maxLength={120} onBlur={() => setEditLocation(false)} />
               </>
             ) : (
               <button type="button" className="fld-link" onClick={() => setEditLocation(true)}><MapPin size={14} /> {t(places.length ? "fld.changePlace" : "fld.changeLocation")}</button>
             )}
-            <datalist id="fld-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
             <h3>{t("fld.assignTo")}</h3>
             {companies.length ? (
               <div className="fld-chips">

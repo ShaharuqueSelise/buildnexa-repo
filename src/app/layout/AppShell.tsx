@@ -131,7 +131,7 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
                   >
                     <item.icon size={17} />
                     <span>{t(item.labelKey)}</span>
-                    {counts[item.href] ? <em className="m-side-count">{counts[item.href]}</em> : item.phase ? <em className="m-side-phase">P{item.phase}</em> : null}
+                    {counts[item.href] ? <em className="m-side-count">{counts[item.href]}</em> : item.phase ? <em className="m-side-phase">R{item.phase}</em> : null}
                   </a>
                 ))}
               </div>

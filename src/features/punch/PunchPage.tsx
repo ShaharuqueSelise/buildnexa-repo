@@ -22,7 +22,8 @@ import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import { addDays, todayIso } from "../../lib/workdays";
-import { placeAndDescendants, placePath, placeTree, placesOf } from "../../lib/places";
+import { placeAndDescendants, placePath, placeTexts, placeTree, placesOf } from "../../lib/places";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 import type { Place } from "../../lib/places";
 import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { activeTrades, tradeOf } from "../../lib/trades";
@@ -266,7 +267,7 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
             {reportsPage ? <Button variant="secondary" icon={<FileText size={15} />} onClick={() => onNavigate(`/reports?kind=punch&status=${status === "" ? "all" : status === "closed" ? "closed" : "active"}${company ? `&company=${encodeURIComponent(company)}` : ""}`)} title={t("punch.reportLater")}>{t("punch.report")}</Button> : null}
             <Button variant="secondary" icon={<Download size={15} />} onClick={exportCsv} disabled={!filtered.length}>{t("coadmin.exportCsv")}</Button>
             {data?.can.create ? <Button variant="secondary" icon={<Upload size={15} />} onClick={() => setImportOpen(true)} title={t("pimp.hint")}>{t("pimp.button")}</Button> : null}
-            <Button icon={<Plus size={15} />} onClick={() => setQuickOpen(true)} disabled={!data?.can.create} title={createWhy ?? t("punch.quickHint")}>{t("punch.new")}</Button>
+            <Button icon={<Plus size={15} />} onClick={() => setQuickOpen(true)} disabled={!data?.can.create} title={createWhy}>{t("punch.new")}</Button>
           </>
         }
       />
@@ -1069,8 +1070,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
           </div>
         )}
         <Field label={t("punch.whatsWrong")}>
-          <input className="m-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("punch.titlePh")} list="punch-titles" maxLength={140} />
-          <datalist id="punch-titles">{data.suggestions.titles.map((x) => <option key={x} value={x} />)}</datalist>
+          <SuggestInput value={title} onChange={setTitle} suggestions={data.suggestions.titles} placeholder={t("punch.titlePh")} maxLength={140} />
         </Field>
         {data.suggestions.titles.length ? (
           <div className="m-punch-chips">
@@ -1098,8 +1098,8 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
           </Field>
           {places.length ? <Field label={t("punch.place")}><PlacePicker places={places} value={placeCode} onChange={setPlaceCode} placeholder={t("common.placePh")} /></Field> : null}
           <Field label={t("punch.location")}>
-            <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="punch-locations" maxLength={120} />
-            <datalist id="punch-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
+            {/* Earlier free-text locations; rooms that are places already are left to the Place picker. */}
+            <SuggestInput value={location} onChange={setLocation} suggestions={data.suggestions.locations} exclude={placeTexts(places)} placeholder={t("punch.locationPh")} maxLength={120} />
           </Field>
           <Field label={t("punch.trade")} hint={t("punch.tradeHint")}>
             <TradeSelect trades={data.trades} value={trade} placeholder={t("punch.noTrade")} onChange={(v) => { setTrade(v); setTradePicked(true); }} />
@@ -1482,8 +1482,7 @@ function EditDialog({ t, item, today, busy, locations, places, trades, onClose, 
         <Field label={t("punch.whatsWrong")} wide><input className="m-input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={140} /></Field>
         {places.length ? <Field label={t("punch.place")}><PlacePicker places={places} value={placeCode} onChange={setPlaceCode} placeholder={t("common.placePh")} /></Field> : null}
         <Field label={t("punch.location")}>
-          <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} list="punch-edit-locations" maxLength={120} />
-          <datalist id="punch-edit-locations">{locations.map((x) => <option key={x} value={x} />)}</datalist>
+          <SuggestInput value={location} onChange={setLocation} suggestions={locations} exclude={placeTexts(places)} maxLength={120} />
         </Field>
         <Field label={t("punch.due")}><DatePicker value={due} min={today} onChange={(iso) => setDue(iso)} /></Field>
         <Field label={t("punch.trade")}><TradeSelect trades={trades} value={trade} placeholder={t("punch.noTrade")} onChange={setTrade} /></Field>

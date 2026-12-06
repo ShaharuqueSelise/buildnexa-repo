@@ -30,6 +30,7 @@ import { SheetViewer } from "./SheetViewer";
 import { compareRevision } from "./compare";
 import "./DrawingsPage.css";
 import { SkeletonPage } from "../../shared/m/Skeleton";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 export type T = (key: TranslationKey) => string;
@@ -535,7 +536,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
                 <Field label={t("drw.f.title")}><input className="m-input" value={r.title} maxLength={120} disabled={infoLocked} onChange={(e) => update(r.key, { title: e.target.value })} /></Field>
                 <Field label={t("drw.f.discipline")}><Select value={r.discipline} onChange={(v) => update(r.key, { discipline: v })} options={disciplines.map((d) => d.name)} placeholder={t("drw.f.choose")} disabled={infoLocked} /></Field>
                 <Field label={t("drw.f.set")}>
-                  <input className="m-input" value={r.setName} maxLength={60} list="m-drw-sets" disabled={infoLocked} onChange={(e) => update(r.key, { setName: e.target.value })} />
+                  <SuggestInput value={r.setName} maxLength={60} suggestions={sets} disabled={infoLocked} onChange={(v) => update(r.key, { setName: v })} />
                 </Field>
                 <Field label={t("drw.f.rev")}><input className="m-input" value={r.revisionLabel} maxLength={8} disabled={locked} onChange={(e) => update(r.key, { revisionLabel: e.target.value.toUpperCase().replace(/\s+/g, "") })} /></Field>
                 <Field label={t("drw.f.issued")}><DatePicker value={r.issuedDate} max={register.today} disabled={locked} onChange={(iso) => update(r.key, { issuedDate: iso })} /></Field>
@@ -547,7 +548,6 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
             </div>
           );
         })}
-        <datalist id="m-drw-sets">{sets.map((s) => <option key={s} value={s} />)}</datalist>
         {rows.length === 0 && !refused.length ? <Note tone="info">{t("drw.up.rules")}</Note> : null}
       </div>
     </Dialog>

@@ -19,6 +19,7 @@ import { hueOf, personName, setCurrentProject, stageOf, timeElapsed, useCreatePr
 import type { NewProject, OrgMemberRow, ProjectRow, Stage } from "./projectsApi";
 import "./Portfolio.css";
 import { SkeletonPage } from "../../shared/m/Skeleton";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 
 type Nav = { onNavigate: (path: string) => void };
 
@@ -374,14 +375,11 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
       {step === 2 ? (
         <div className="m-stack-v">
           <Note>{fmt(t("prj.team.note"), { name: me ? personName(me) : "" })}</Note>
-          <datalist id="prj-people">
-            {candidates.map((m) => <option key={m.ItemId} value={m.email}>{`${personName(m)} · ${m.companyName ?? ""}`}</option>)}
-          </datalist>
           {invites.map((inv, i) => {
             const match = candidates.find((m) => m.email.toLowerCase() === inv.email.trim().toLowerCase());
             return (
               <div key={i} className="m-portfolio-invite">
-                <input className="m-input" list="prj-people" placeholder={t("prj.team.placeholder")} value={inv.email} onChange={(e) => setInvites(invites.map((x, j) => (j === i ? { ...x, email: e.target.value } : x)))} title={match ? `${personName(match)} · ${match.companyName ?? ""}` : undefined} />
+                <SuggestInput placeholder={t("prj.team.placeholder")} value={inv.email} suggestions={candidates.map((m) => ({ value: m.email, label: `${personName(m)} · ${m.companyName ?? ""}` }))} exclude={invites.map((x) => x.email)} onChange={(v) => setInvites(invites.map((x, j) => (j === i ? { ...x, email: v } : x)))} />
                 <Select value={inv.role} onChange={(v) => setInvites(invites.map((x, j) => (j === i ? { ...x, role: v } : x)))} options={(match ? rolesFor(match.companyRelation) : PROJECT_ROLES).map((r) => ({ value: r, label: roleLabel(r) }))} />
                 <button className="m-icon-btn" aria-label={t("prj.team.remove")} onClick={() => setInvites(invites.filter((_, j) => j !== i))}><Trash2 size={15} /></button>
               </div>

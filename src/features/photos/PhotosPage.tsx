@@ -38,6 +38,7 @@ import {
 import type { LinkableRfi, Photo, QueueItem } from "./photosApi";
 import "./PhotosPage.css";
 import { Sk, SkGallery, SkeletonPage } from "../../shared/m/Skeleton";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -317,8 +318,7 @@ function PhotosView({ projectId, openId, onNavigate, toast, t }: { projectId: st
           <b>{fmt(t("photo.selected"), { count: sel.length })}</b>
           <span style={{ flex: 1 }} />
           <Tag size={15} />
-          <input className="m-input" value={bulkTag} onChange={(e) => setBulkTag(e.target.value)} placeholder={t("photo.addTagBulk")} list="m-pho-taglist" onKeyDown={(e) => { if (e.key === "Enter") applyBulkTag(); }} disabled={!can.upload} />
-          <datalist id="m-pho-taglist">{allTags.map((x) => <option key={x} value={x} />)}</datalist>
+          <SuggestInput value={bulkTag} onChange={setBulkTag} suggestions={allTags} placeholder={t("photo.addTagBulk")} onKeyDown={(e) => { if (e.key === "Enter") applyBulkTag(); }} disabled={!can.upload} />
           <Button small onClick={applyBulkTag} disabled={!bulkTag.trim() || !can.upload || action.isPending} title={can.upload ? undefined : t("photo.ownerNoTag")}>{t("photo.tag")}</Button>
           <Button small variant="secondary" icon={<Download size={14} />} disabled title={t("photo.zipLater")}>{t("photo.download")} <ReleaseTag release="R2" /></Button>
           <Button small variant="secondary" icon={<X size={14} />} onClick={() => setSel([])}>{t("photo.clear")}</Button>
@@ -619,8 +619,7 @@ function Lightbox({ projectId, photo, previewUrl, index, total, myCompanyId, can
           </div>
           {editable ? (
             <div className="m-row">
-              <input className="m-input" value={newTag} onChange={(e) => setNewTag(e.target.value)} placeholder={t("photo.addTag")} list="m-pho-taglist-light" onKeyDown={(e) => { if (e.key === "Enter") addTag(); }} />
-              <datalist id="m-pho-taglist-light">{allTags.filter((x) => !photo.tags.includes(x)).map((x) => <option key={x} value={x} />)}</datalist>
+              <SuggestInput value={newTag} onChange={setNewTag} suggestions={allTags} exclude={photo.tags} placeholder={t("photo.addTag")} onKeyDown={(e) => { if (e.key === "Enter") addTag(); }} />
               <Button small onClick={addTag} disabled={!newTag.trim() || action.isPending}>{t("photo.add")}</Button>
             </div>
           ) : !photo.removed ? <span className="m-muted m-small">{t("photo.viewOnly")}</span> : null}
@@ -731,8 +730,7 @@ function UploadPhotosDialog({ t, rfis, locations, allTags, onClose, onStart }: {
         ) : null}
         <div className="m-form">
           <Field label={t("photo.location")}>
-            <input className="m-input" maxLength={120} value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("photo.locationPlaceholder")} list="m-pho-loclist" />
-            <datalist id="m-pho-loclist">{locations.map((x) => <option key={x} value={x} />)}</datalist>
+            <SuggestInput maxLength={120} value={location} onChange={setLocation} suggestions={locations} placeholder={t("photo.locationPlaceholder")} />
           </Field>
           <Field label={t("photo.tags")} hint={t("photo.tagsHint")}>
             <input className="m-input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder={allTags.slice(0, 3).join(", ") || t("photo.tagsPlaceholder")} />

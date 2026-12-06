@@ -1,7 +1,7 @@
 /* The app shell (sidebar, top bar, content area), Look A "Drafting table": an ink sidebar (the one dark
-   surface, so the paper content reads as the sheet) with the brand as a title block and the pages
-   numbered like a sheet index (CSS counters, so the markup in AppShell.tsx is unchanged), a mono top
-   bar, and plain paper behind the content (the study's drafting grid was dropped on 4 Dec 2026).
+   surface, so the paper content reads as the sheet) with the brand as a title block, a mono top
+   bar, and plain paper behind the content (the study's drafting grid was dropped on 4 Dec 2026;
+   the sheet numbers in front of the pages on 6 Dec 2026).
    Popovers, the project switcher and icon buttons are in shared/m/m.css. */
 
 .m-root {
@@ -32,23 +32,22 @@
 .m-side-brand .m-logo { color: hsl(var(--m-sidebar-bright)); display: block; flex: 0 0 26px; height: 26px; width: 26px; }
 .m-side-brand .m-brand-word { font-size: 15px; }
 .m-side-brand small { color: hsl(var(--m-sidebar-fg) / .65); display: block; font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: .08em; line-height: 1.3; margin-top: 2px; text-transform: uppercase; white-space: normal; }
-.m-side nav { counter-reset: sheet; display: block; flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: hsl(var(--m-sidebar-active)) transparent; }
+.m-side nav { display: block; flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: hsl(var(--m-sidebar-active)) transparent; }
 .m-side-group { color: hsl(var(--m-sidebar-fg) / .55); font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: .12em; margin: 18px 8px 6px; text-transform: uppercase; white-space: nowrap; }
 .m-side-collapsed .m-side-group { visibility: hidden; height: 4px; margin: 8px 0; }
 .m-side a { align-items: center; border-radius: 8px; color: hsl(var(--m-sidebar-fg)); display: flex; font-weight: 500; gap: 10px; height: 34px; margin-bottom: 1px; padding: 0 8px; position: relative; text-decoration: none; white-space: nowrap; }
-/* The sheet number, 01 to 14, in the mono. */
-.m-side nav a::before { color: hsl(var(--m-sidebar-fg) / .5); content: counter(sheet, decimal-leading-zero); counter-increment: sheet; flex: 0 0 18px; font-family: var(--font-mono); font-size: 10.5px; }
 .m-side a svg { flex-shrink: 0; }
 .m-side a:hover { background: hsl(var(--m-sidebar-active)); color: hsl(var(--m-sidebar-bright)); }
+/* The brand is a link too, but a title block: square, full width, its own height (no rounded hover box with a gap at the corners). */
+.m-side a.m-side-brand { border-radius: 0; height: auto; margin: 0; }
 .m-side a.m-active { background: hsl(var(--m-sidebar-on)); color: hsl(var(--m-sidebar-on-fg)); font-weight: 600; }
-.m-side a.m-active::before { border-radius: 3px; color: hsl(var(--ink-3)); }
 .m-side a .m-side-count { border-radius: 999px; color: hsl(var(--m-sidebar-fg) / .75); font-family: var(--font-mono); font-size: 10.5px; font-style: normal; font-weight: 600; margin-left: auto; }
 .m-side a.m-active .m-side-count { color: hsl(var(--marker)); }
 /* Modules not built yet: still listed, as in the demo, but quieter. */
 .m-side a.m-side-later { opacity: .55; }
 .m-side a .m-side-phase { border: 1px solid hsl(var(--m-sidebar-active)); border-radius: 999px; font-family: var(--font-mono); font-size: 9.5px; font-style: normal; font-weight: 600; margin-left: auto; padding: 0 5px; }
 .m-side-collapsed a { justify-content: center; padding: 0; }
-.m-side-collapsed a::before, .m-side-collapsed a span, .m-side-collapsed .m-side-count, .m-side-collapsed .m-side-phase, .m-side-collapsed .m-side-brand div { display: none; }
+.m-side-collapsed a span, .m-side-collapsed .m-side-count, .m-side-collapsed .m-side-phase, .m-side-collapsed .m-side-brand div { display: none; }
 .m-side-collapsed .m-side-brand { justify-content: center; padding: 12px 0; }
 .m-side-foot { border-top: 1px solid hsl(var(--m-sidebar-active)); font-size: 12px; padding: 10px 16px; }
 .m-side-collapsed .m-side-foot { display: none; }
@@ -66,7 +65,7 @@
 
 @media (max-width: 880px) {
   .m-side { flex-basis: 60px; }
-  .m-side a::before, .m-side a span, .m-side .m-side-count, .m-side .m-side-phase, .m-side-brand div, .m-side-foot { display: none; }
+  .m-side a span, .m-side .m-side-count, .m-side .m-side-phase, .m-side-brand div, .m-side-foot { display: none; }
   .m-side a { border-radius: 8px; justify-content: center; padding: 0; }
   .m-side-brand { justify-content: center; padding: 12px 0; }
   .m-side-group { visibility: hidden; height: 4px; margin: 8px 0; }
@@ -82,7 +81,6 @@
 @media (max-width: 640px) {
   .m-side { bottom: 0; box-shadow: 0 0 40px hsl(var(--scrim) / .35); left: 0; position: fixed; top: 0; transform: translateX(-105%); transition: transform .2s ease; width: min(280px, 84vw); z-index: 90; }
   .m-side.m-side-open { transform: none; }
-  .m-side a::before { display: block; }
   .m-side a span, .m-side-brand div { display: block; }
   .m-side .m-side-count, .m-side .m-side-phase { display: inline-block; }
   .m-side-foot { display: block; }
