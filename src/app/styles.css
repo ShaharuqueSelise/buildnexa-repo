@@ -41,33 +41,38 @@
   --warning-fg: 38 89% 32%;
   --avatar-surface: hsl(var(--paper-2));
   --avatar-text: hsl(var(--ink));
+  /* Scrims and shadows are always ink-dark, in both themes (ink itself turns light in Blueprint). */
+  --scrim: 215 48% 10%;
   --radius: 0.5rem;
+  color-scheme: light;
   --font-ui: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* Blueprint: the same drawing set on ink paper (refined in Part 4 of the plan). */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: 215 45% 9%;
-    --paper-2: 215 35% 14%;
-    --ink: 44 30% 92%;
-    --ink-2: 44 20% 75%;
-    --ink-3: 214 15% 60%;
-    --rule: 215 25% 28%;
-    --rule-2: 215 25% 19%;
-    --marker: 23 90% 56%;
-    --ok: 150 50% 55%;
-    --late: 6 80% 66%;
-    --amber: 40 85% 60%;
-    --card: 215 40% 12%;
-    --popover: 215 40% 12%;
-    --destructive: 6 60% 40%;
-    --success-bg: 150 35% 16%;
-    --success-fg: 150 55% 70%;
-    --warning-bg: 40 45% 17%;
-    --warning-fg: 42 90% 70%;
-  }
+/* Blueprint: the same drawing set on ink paper. <html data-theme="dark"> is set by index.html before
+   the first paint and kept by src/lib/theme.ts (the switch in the top bar: light, dark, same as device). */
+:root[data-theme="dark"] {
+  --paper: 215 45% 9%;
+  --paper-2: 215 35% 14%;
+  --ink: 44 30% 92%;
+  --ink-2: 44 20% 75%;
+  --ink-3: 214 15% 60%;
+  --rule: 215 25% 28%;
+  --rule-2: 215 25% 19%;
+  --marker: 23 90% 56%;
+  --ok: 150 50% 55%;
+  --late: 6 80% 66%;
+  --amber: 40 85% 60%;
+  --card: 215 40% 12%;
+  --popover: 215 40% 12%;
+  --destructive: 6 60% 40%;
+  --success-bg: 150 35% 16%;
+  --success-fg: 150 55% 70%;
+  --warning-bg: 40 45% 17%;
+  --warning-fg: 42 90% 70%;
+  --destructive-foreground: 44 30% 96%;
+  --scrim: 215 60% 3%;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -322,7 +327,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .empty-icon { color: hsl(var(--primary)); }
 .error-state { color: hsl(var(--destructive)); grid-template-columns: auto 1fr auto; justify-items: start; padding: 14px; text-align: left; }
 .link-button { background: transparent; border: 0; color: hsl(var(--primary)); font-weight: 700; padding: 0; }
-.modal-backdrop { align-items: center; background: rgba(15, 23, 42, 0.35); bottom: 0; display: flex; justify-content: center; left: 0; padding: 24px; position: fixed; right: 0; top: 0; z-index: 80; }
+.modal-backdrop { align-items: center; background: hsl(var(--scrim) / 0.4); bottom: 0; display: flex; justify-content: center; left: 0; padding: 24px; position: fixed; right: 0; top: 0; z-index: 80; }
 .modal { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: var(--radius); box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2); display: grid; gap: 14px; max-width: 520px; padding: 20px; width: 100%; }
 .modal-header { align-items: center; display: flex; justify-content: space-between; }
 .modal h3, .modal p { margin: 0; }

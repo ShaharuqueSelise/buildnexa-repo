@@ -8,6 +8,10 @@
   --m-sidebar: var(--ink);
   --m-sidebar-fg: 44 25% 84%;
   --m-sidebar-active: 215 38% 22%;
+  /* the brand and hovered items (paper on ink), and the open page (a paper cell with ink text) */
+  --m-sidebar-bright: var(--paper);
+  --m-sidebar-on: var(--paper);
+  --m-sidebar-on-fg: var(--ink);
   background: hsl(var(--m-surface));
   color: hsl(var(--foreground));
   display: flex;
@@ -18,12 +22,14 @@
   overflow: hidden;
 }
 
+/* Blueprint: the sidebar is a deeper navy than the paper, so it still reads as the one dark surface. */
+:root[data-theme="dark"] .m-root { --m-sidebar: 215 52% 6%; --m-sidebar-fg: 44 20% 78%; --m-sidebar-active: 215 38% 15%; --m-sidebar-bright: 44 30% 92%; --m-sidebar-on: 215 35% 17%; --m-sidebar-on-fg: 44 30% 92%; }
 .m-side { background: hsl(var(--m-sidebar)); border-right: 1px solid hsl(var(--m-sidebar-active)); color: hsl(var(--m-sidebar-fg)); display: flex; flex: 0 0 240px; flex-direction: column; overflow: hidden; transition: flex-basis .2s; }
 .m-side.m-side-collapsed { flex-basis: 60px; }
 /* The brand is a title block: the word mark, letter-spaced, with the ink-and-marker square; the
    tagline in the cell below. */
-.m-side-brand { align-items: center; border-bottom: 1px solid hsl(var(--m-sidebar-active)); color: hsl(var(--paper)); display: flex; flex-shrink: 0; font-size: 14px; font-weight: 800; gap: 10px; letter-spacing: .16em; min-height: 60px; padding: 12px 16px; text-transform: uppercase; white-space: nowrap; }
-.m-side-brand .m-logo { color: hsl(var(--paper)); display: block; flex: 0 0 26px; height: 26px; width: 26px; }
+.m-side-brand { align-items: center; border-bottom: 1px solid hsl(var(--m-sidebar-active)); color: hsl(var(--m-sidebar-bright)); display: flex; flex-shrink: 0; font-size: 14px; font-weight: 800; gap: 10px; letter-spacing: .16em; min-height: 60px; padding: 12px 16px; text-transform: uppercase; white-space: nowrap; }
+.m-side-brand .m-logo { color: hsl(var(--m-sidebar-bright)); display: block; flex: 0 0 26px; height: 26px; width: 26px; }
 .m-side-brand .m-brand-word { font-size: 15px; }
 .m-side-brand small { color: hsl(var(--m-sidebar-fg) / .65); display: block; font-family: var(--font-mono); font-size: 9.5px; font-weight: 500; letter-spacing: .08em; line-height: 1.3; margin-top: 2px; text-transform: uppercase; white-space: normal; }
 .m-side nav { counter-reset: sheet; display: block; flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: hsl(var(--m-sidebar-active)) transparent; }
@@ -33,8 +39,8 @@
 /* The sheet number, 01 to 14, in the mono. */
 .m-side nav a::before { color: hsl(var(--m-sidebar-fg) / .5); content: counter(sheet, decimal-leading-zero); counter-increment: sheet; flex: 0 0 18px; font-family: var(--font-mono); font-size: 10.5px; }
 .m-side a svg { flex-shrink: 0; }
-.m-side a:hover { background: hsl(var(--m-sidebar-active)); color: hsl(var(--paper)); }
-.m-side a.m-active { background: hsl(var(--paper)); color: hsl(var(--ink)); font-weight: 600; }
+.m-side a:hover { background: hsl(var(--m-sidebar-active)); color: hsl(var(--m-sidebar-bright)); }
+.m-side a.m-active { background: hsl(var(--m-sidebar-on)); color: hsl(var(--m-sidebar-on-fg)); font-weight: 600; }
 .m-side a.m-active::before { border-radius: 3px; color: hsl(var(--ink-3)); }
 .m-side a .m-side-count { border-radius: 999px; color: hsl(var(--m-sidebar-fg) / .75); font-family: var(--font-mono); font-size: 10.5px; font-style: normal; font-weight: 600; margin-left: auto; }
 .m-side a.m-active .m-side-count { color: hsl(var(--marker)); }
@@ -71,10 +77,10 @@
 
 /* Phones (RFI Part 3): the sidebar leaves the screen and opens as a menu from the top-left button,
    with full labels and counts; tapping outside, Escape or opening a page closes it. */
-.m-side-scrim { animation: m-fade .15s; background: hsl(var(--ink) / .5); inset: 0; position: fixed; z-index: 80; }
+.m-side-scrim { animation: m-fade .15s; background: hsl(var(--scrim) / .55); inset: 0; position: fixed; z-index: 80; }
 .m-menu-dot { background: hsl(var(--marker)); border: 2px solid hsl(var(--paper)); border-radius: 999px; height: 10px; position: absolute; right: 2px; top: 2px; width: 10px; }
 @media (max-width: 640px) {
-  .m-side { bottom: 0; box-shadow: 0 0 40px rgba(15, 23, 42, .35); left: 0; position: fixed; top: 0; transform: translateX(-105%); transition: transform .2s ease; width: min(280px, 84vw); z-index: 90; }
+  .m-side { bottom: 0; box-shadow: 0 0 40px hsl(var(--scrim) / .35); left: 0; position: fixed; top: 0; transform: translateX(-105%); transition: transform .2s ease; width: min(280px, 84vw); z-index: 90; }
   .m-side.m-side-open { transform: none; }
   .m-side a::before { display: block; }
   .m-side a span, .m-side-brand div { display: block; }

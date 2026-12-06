@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Buildnexa · One platform. Every project. In sync.</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="theme-color" content="#f5f2ea" />
+    <!-- Light or dark before the first paint, so a dark page never flashes light. src/lib/theme.ts owns
+         the choice (localStorage "buildnexa:theme": light, dark, or absent = same as the device). -->
+    <script>
+      (function () {
+        try {
+          var choice = localStorage.getItem("buildnexa:theme");
+          var dark = choice === "dark" || (choice !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+        } catch (e) { document.documentElement.dataset.theme = "light"; }
+      })();
+    </script>
     <!-- Look A, "Drafting table": Archivo (variable, with width) for words and numbers, IBM Plex Mono for
          codes, labels and dates, so the UI reads the same on every device -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />

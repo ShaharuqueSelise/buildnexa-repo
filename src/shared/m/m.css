@@ -14,16 +14,14 @@
   --m-purple-bg: 265 30% 92%; --m-purple-fg: 265 35% 40%;
   --m-teal-bg: 180 30% 90%; --m-teal-fg: 180 45% 26%;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --m-blue-bg: 215 35% 20%; --m-blue-fg: 213 70% 78%;
-    --m-green-bg: 150 35% 16%; --m-green-fg: 150 55% 70%;
-    --m-amber-bg: 40 45% 17%; --m-amber-fg: 42 90% 70%;
-    --m-red-bg: 6 45% 20%; --m-red-fg: 6 85% 76%;
-    --m-gray-bg: 215 25% 20%; --m-gray-fg: 214 20% 72%;
-    --m-purple-bg: 265 30% 22%; --m-purple-fg: 265 70% 80%;
-    --m-teal-bg: 180 35% 16%; --m-teal-fg: 180 55% 70%;
-  }
+:root[data-theme="dark"] {
+  --m-blue-bg: 215 35% 20%; --m-blue-fg: 213 70% 78%;
+  --m-green-bg: 150 35% 16%; --m-green-fg: 150 55% 70%;
+  --m-amber-bg: 40 45% 17%; --m-amber-fg: 42 90% 70%;
+  --m-red-bg: 6 45% 20%; --m-red-fg: 6 85% 76%;
+  --m-gray-bg: 215 25% 20%; --m-gray-fg: 214 20% 72%;
+  --m-purple-bg: 265 30% 22%; --m-purple-fg: 265 70% 80%;
+  --m-teal-bg: 180 35% 16%; --m-teal-fg: 180 55% 70%;
 }
 
 /* The mono is for keys, codes, dates, column headers and stamps; prose stays in Archivo. */
@@ -34,7 +32,7 @@
 .m-role-pill { align-items: center; background: hsl(var(--m-amber-bg)); border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 999px; color: hsl(var(--m-amber-fg)); display: inline-flex; font-family: var(--font-mono); font-size: 10px; font-weight: 600; gap: 6px; letter-spacing: .08em; padding: 4px 8px; text-transform: uppercase; }
 
 .m-toasts { bottom: 20px; display: grid; gap: 8px; position: fixed; right: 20px; z-index: 120; }
-.m-toast { animation: m-in .2s ease; background: hsl(var(--ink)); border-left: 3px solid hsl(var(--marker)); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.25); color: hsl(var(--paper)); font-weight: 600; max-width: 380px; padding: 11px 14px; }
+.m-toast { animation: m-in .2s ease; background: hsl(var(--ink)); border-left: 3px solid hsl(var(--marker)); border-radius: 10px; box-shadow: 0 10px 30px hsl(var(--scrim) / .35); color: hsl(var(--paper)); font-weight: 600; max-width: 380px; padding: 11px 14px; }
 .m-toast-warn { background: hsl(var(--m-amber-fg)); border-left-color: #fff; color: #fff; }
 @keyframes m-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
@@ -180,10 +178,10 @@ select.m-input { padding-right: 6px; }
 .m-table .m-group-row td { background: hsl(var(--paper)); font-family: var(--font-mono); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 
 /* dialogs + drawer float, so they keep a shadow; square, with an ink edge */
-.m-overlay { align-items: center; animation: m-fade .15s; background: hsl(var(--ink) / .5); display: flex; inset: 0; justify-content: center; padding: 24px; position: fixed; z-index: 100; }
+.m-overlay { align-items: center; animation: m-fade .15s; background: hsl(var(--scrim) / .55); display: flex; inset: 0; justify-content: center; padding: 24px; position: fixed; z-index: 100; }
 .m-overlay-drawer { align-items: stretch; justify-content: flex-end; padding: 0; }
 @keyframes m-fade { from { opacity: 0; } }
-.m-dialog { background: hsl(var(--card)); border: 1px solid hsl(var(--ink)); border-radius: 14px; box-shadow: 0 30px 70px rgba(15,23,42,.3); display: flex; flex-direction: column; max-height: calc(100vh - 48px); width: 100%; }
+.m-dialog { background: hsl(var(--card)); border: 1px solid hsl(var(--ink)); border-radius: 14px; box-shadow: 0 30px 70px hsl(var(--scrim) / .3); display: flex; flex-direction: column; max-height: calc(100vh - 48px); width: 100%; }
 .m-dialog-sm { max-width: 420px; } .m-dialog-md { max-width: 600px; } .m-dialog-lg { max-width: 860px; } .m-dialog-xl { max-width: 1180px; }
 .m-dialog-head { align-items: center; border-bottom: 1px solid hsl(var(--rule)); display: flex; gap: 12px; justify-content: space-between; padding: 16px 22px; }
 .m-dialog-head h2 { align-items: center; display: flex; font-size: 17px; font-weight: 700; gap: 8px; margin: 0; }
@@ -278,7 +276,9 @@ button.m-card:hover, a.m-card:hover { border-color: hsl(var(--ink)); }
 .m-project-switch .m-proj-swatch { border-radius: 6px; flex: 0 0 6px; height: 30px; }
 .m-project-switch b { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-project-switch small { color: hsl(var(--ink-3)); display: block; font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
-.m-popover { background: hsl(var(--popover)); border: 1px solid hsl(var(--ink)); border-radius: 12px; box-shadow: 0 18px 40px rgba(15, 23, 42, .18); padding: 4px; position: absolute; z-index: 60; }
+.m-popover { background: hsl(var(--popover)); border: 1px solid hsl(var(--ink)); border-radius: 12px; box-shadow: 0 18px 40px hsl(var(--scrim) / .18); padding: 4px; position: absolute; z-index: 60; }
+/* Blueprint: floating things are edged with the rule, not with (now light) ink. */
+:root[data-theme="dark"] .m-popover, :root[data-theme="dark"] .m-dialog { border-color: hsl(var(--rule)); }
 .m-popover-item { align-items: center; background: transparent; border: 0; border-radius: 8px; color: inherit; display: flex; gap: 10px; padding: 8px 10px; text-align: left; width: 100%; }
 .m-popover-item:hover, .m-popover-item.m-on { background: hsl(var(--paper)); }
 .m-popover-item small { color: hsl(var(--ink-3)); display: block; font-size: 12px; }

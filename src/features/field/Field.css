@@ -10,7 +10,7 @@
   .fld-page { align-content: start; background: hsl(var(--muted)); display: grid; gap: 14px; justify-items: center; padding: 20px 16px; }
   .fld-preview { align-items: center; display: flex; gap: 16px; justify-content: space-between; max-width: 390px; width: 100%; }
   .fld-preview > span { align-items: center; color: hsl(var(--muted-foreground)); display: inline-flex; font-size: 13px; font-weight: 600; gap: 6px; }
-  .fld-phone { background: hsl(var(--ink)); border-radius: 46px; height: min(844px, calc(100dvh - 96px)); padding: 10px; width: 390px; }
+  .fld-phone { background: hsl(var(--scrim)); border-radius: 46px; height: min(844px, calc(100dvh - 96px)); padding: 10px; width: 390px; }
   .fld-app { border-radius: 36px; }
 }
 

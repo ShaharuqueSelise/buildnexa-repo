@@ -5,6 +5,7 @@ import { Eye, Menu, PanelLeft, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 import { SkNav } from "./ShellSkeleton";
 import { BrandMark, BrandWord } from "../../shared/m/Brand";
 import { NAV_GROUPS, navItemFor, navItems, visibleModules } from "./navItems";
@@ -156,6 +157,7 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
           )}
           <div className="m-top-spacer" />
           <LanguageSwitcher />
+          <ThemeSwitcher />
           <NotificationsMenu onNavigate={onNavigate} />
           <UserMenu onNavigate={onNavigate} />
         </header>
