@@ -3,6 +3,7 @@
 // projects. Not real yet: the portfolio dashboard, templates and archive (release 2), and the
 // RFI / punch numbers (those modules come in later phases). "Progress" is the share of the planned
 // time already gone until daily logs report real progress.
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useState } from "react";
 import { Archive, ArrowRight, Building2, CheckCircle2, Copy, FolderTree, LayoutGrid, List, Loader2, Lock, MapPin, Plus, Trash2, UserPlus } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
@@ -342,8 +343,8 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
           <Field label={t("prj.f.type")}><Select value={f.type} onChange={(v) => set("type", v)} options={TYPES} /></Field>
           <Field label={t("prj.f.address")}><input className="m-input" value={f.address} onChange={(e) => set("address", e.target.value)} placeholder={t("prj.f.addressPlaceholder")} /></Field>
           <Field label={t("prj.f.city")} hint={t("prj.f.cityHint")}><input className="m-input" value={f.city} onChange={(e) => set("city", e.target.value)} /></Field>
-          <Field label={t("prj.f.start")}><input className="m-input" type="date" value={f.start} onChange={(e) => set("start", e.target.value)} /></Field>
-          <Field label={t("prj.f.end")}><input className="m-input" type="date" value={f.end} onChange={(e) => set("end", e.target.value)} /></Field>
+          <Field label={t("prj.f.start")}><DatePicker value={f.start} onChange={(iso) => set("start", iso)} /></Field>
+          <Field label={t("prj.f.end")}><DatePicker value={f.end} onChange={(iso) => set("end", iso)} /></Field>
           <Field label={t("prj.f.currency")} hint={t("prj.f.currencyHint")}><Select value="EUR" onChange={() => undefined} options={["EUR"]} /></Field>
           <Field label={t("prj.f.timezone")}><Select value={f.timezone} onChange={(v) => set("timezone", v)} options={TIMEZONES} /></Field>
           <Field label={t("prj.f.stage")}><Select value={f.stage} onChange={(v) => set("stage", v)} options={[{ value: "preconstruction", label: t("prj.stage.preconstruction") }, { value: "construction", label: t("prj.stage.construction") }]} /></Field>

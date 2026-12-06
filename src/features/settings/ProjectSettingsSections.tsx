@@ -3,6 +3,7 @@
 // Places (the Building › Level › Room tree punch items, RFIs and crew rows pick from). Everyone on
 // the team may look; the project's own Project Manager saves (projects Function: saveGeneral,
 // saveCalendar, savePlaces). The Function decides; the page only hides or explains.
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarOff, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -230,14 +231,14 @@ export function WorkingDaysSection({ t, project, calendar, canEdit, toast }: { t
       {canEdit ? (
         <>
           <div className="m-settings-addrow">
-            <Field label={t("pset.cal.addDay")}><input className="m-input" type="date" value={day.date} onChange={(e) => setDay({ ...day, date: e.target.value })} /></Field>
+            <Field label={t("pset.cal.addDay")}><DatePicker value={day.date} onChange={(iso) => setDay({ ...day, date: iso })} /></Field>
             <span />
             <Field label={t("pset.cal.col.name")}><input className="m-input" value={day.name} maxLength={80} placeholder={t("pset.cal.dayNamePh")} onChange={(e) => setDay({ ...day, name: e.target.value })} /></Field>
             <Button small variant="ghost" icon={<Plus size={13} />} disabled={!day.date} onClick={addDay}>{t("pset.cal.add")}</Button>
           </div>
           <div className="m-settings-addrow">
-            <Field label={`${t("pset.cal.addShutdown")} · ${t("pset.cal.from")}`}><input className="m-input" type="date" value={shutdown.from} onChange={(e) => setShutdown({ ...shutdown, from: e.target.value })} /></Field>
-            <Field label={t("pset.cal.to")} hint={shutdown.from && shutdown.to && shutdown.to < shutdown.from ? <span className="m-settings-bad">{t("pset.cal.rangeRule")}</span> : undefined}><input className="m-input" type="date" value={shutdown.to} min={shutdown.from} onChange={(e) => setShutdown({ ...shutdown, to: e.target.value })} /></Field>
+            <Field label={`${t("pset.cal.addShutdown")} · ${t("pset.cal.from")}`}><DatePicker value={shutdown.from} onChange={(iso) => setShutdown({ ...shutdown, from: iso })} /></Field>
+            <Field label={t("pset.cal.to")} hint={shutdown.from && shutdown.to && shutdown.to < shutdown.from ? <span className="m-settings-bad">{t("pset.cal.rangeRule")}</span> : undefined}><DatePicker value={shutdown.to} min={shutdown.from} onChange={(iso) => setShutdown({ ...shutdown, to: iso })} /></Field>
             <Field label={t("pset.cal.col.name")}><input className="m-input" value={shutdown.name} maxLength={80} placeholder={t("pset.cal.shutdownPh")} onChange={(e) => setShutdown({ ...shutdown, name: e.target.value })} /></Field>
             <Button small variant="ghost" icon={<CalendarOff size={13} />} disabled={!shutdownOk} onClick={addShutdown}>{t("pset.cal.add")}</Button>
           </div>

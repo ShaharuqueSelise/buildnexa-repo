@@ -8,6 +8,7 @@
 // server). Not real yet, from later releases:
 // board view, bulk reassign, PDF with letterhead, linked sheets, change events, related RFIs,
 // reply by email.
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
@@ -503,7 +504,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
         {places.length ? <Field label={t("rfi.place")}><PlacePicker places={places} value={v.placeCode ?? ""} onChange={(code) => set("placeCode", code)} placeholder={t("common.placePh")} /></Field> : null}
         <Field label={t("rfi.location")}><input className="m-input" value={v.location} maxLength={120} onChange={(e) => set("location", e.target.value)} placeholder={t("rfi.form.locationPh")} /></Field>
         <Field label={`${t("rfi.form.due")} *`} hint={fmt(t("rfi.form.dueHint"), { date: fmtShortDate(addWorkingDays(today, 7)) })}>
-          <input className="m-input" type="date" value={v.dueDate} min={today} onChange={(e) => set("dueDate", e.target.value)} />
+          <DatePicker value={v.dueDate} min={today} onChange={(iso) => set("dueDate", iso)} />
         </Field>
         <Field label={t("rfi.priority")}>
           <Select value={v.priority} onChange={(x) => set("priority", x as RfiInput["priority"])} options={(["low", "normal", "high"] as const).map((p) => ({ value: p, label: t(`rfi.priority.${p}` as TranslationKey) }))} />

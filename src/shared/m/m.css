@@ -36,6 +36,85 @@
 .m-toast-warn { background: hsl(var(--m-amber-fg)); border-left-color: #fff; color: #fff; }
 @keyframes m-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
+/* ---------- select (shared/m/ui.tsx Select / SelectShell, Radix Select) ----------
+   The trigger is an .m-input with the chosen label and a chevron; the list floats in a card like the
+   app's menus: rows with a tick on the chosen one, the "none" row muted, group labels in the small
+   mono caps, levels and rooms of the place picker indented. The native option list is gone, so light
+   and dark both follow the app's tokens. */
+.m-select { align-items: center; cursor: pointer; display: inline-flex; gap: 8px; justify-content: space-between; text-align: left; }
+.m-select > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-select[data-placeholder], .m-select-empty { color: hsl(var(--ink-3)); }
+.m-select:disabled { cursor: default; opacity: .6; }
+/* The same focus as a text field (glow + the app's ring) on click and while the list is open: a clicked
+   button gets no :focus-visible from the browser, so the ring is put on explicitly. */
+.m-select:focus, .m-select[data-state="open"] { border-color: hsl(var(--ink)); box-shadow: 0 0 0 2px hsl(var(--marker) / .25); outline: 2px solid hsl(var(--marker)); outline-offset: 2px; }
+.m-select-chev { color: hsl(var(--ink-3)); display: inline-flex; flex: none; }
+.m-select-pop { background: hsl(var(--popover)); border: 1px solid hsl(var(--border)); border-radius: 10px; box-shadow: 0 8px 24px hsl(var(--scrim) / .16); color: hsl(var(--foreground)); min-width: var(--radix-select-trigger-width); z-index: 120; }
+.m-select-pop[data-state="open"] { animation: m-dp-in .12s ease-out; }
+.m-select-list { max-height: calc(var(--radix-select-content-available-height) - 2px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.m-select-item { align-items: center; border-radius: 8px; cursor: default; display: flex; font-size: 14px; gap: 8px; outline: none; padding: 7px 12px 7px 28px; position: relative; user-select: none; }
+.m-select-item[data-highlighted] { background: hsl(var(--paper)); }
+.m-select-item:focus-visible { outline: none; }  /* the highlight is the focus; not the global ring */
+.m-select-item[data-state="checked"] { font-weight: 600; }
+.m-select-item[data-disabled] { opacity: .4; }
+.m-select-item-none { color: hsl(var(--ink-3)); }
+.m-select-tick { color: hsl(var(--marker)); display: inline-flex; left: 9px; position: absolute; }
+.m-select-group { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .1em; padding: 8px 10px 4px; text-transform: uppercase; }
+.m-select-l1 { padding-left: 40px; }
+.m-select-l2 { padding-left: 52px; }
+.m-select-l1 .m-select-tick { left: 21px; }
+.m-select-l2 .m-select-tick { left: 33px; }
+
+/* ---------- date picker (shared/m/DatePicker.tsx: react-day-picker in a Radix popover) ----------
+   The field is an .m-input holding a masked dd/mm/yyyy input and two small buttons; the calendar
+   floats in a card: month name between two outline chevrons, muted weekday initials, 36 px day
+   cells, the chosen day on the orange marker, today on the accent, other months faded. DayPicker's
+   slots are mapped to these classes in DatePicker.tsx; its own stylesheet is not loaded. */
+.m-dp-field { align-items: center; display: flex; gap: 2px; padding-right: 4px; }
+/* Focused look while any part inside has focus, and for as long as the calendar is open: focus moves into the
+   popover (a portal, outside the field) when it opens and back to the button when it closes, which would
+   otherwise make the ring blink off and on. */
+.m-dp-field:focus-within, .m-dp-field[data-state="open"] { border-color: hsl(var(--ink)); box-shadow: 0 0 0 2px hsl(var(--marker) / .25); }
+.m-dp-disabled { opacity: .6; }
+.m-dp-text { background: transparent; border: 0; color: inherit; flex: 1; font: inherit; font-variant-numeric: tabular-nums; min-width: 0; outline: none; padding: 0; width: 100%; }
+.m-dp-text::placeholder { color: hsl(var(--ink-3)); }
+/* The field shows the focus, the same as any .m-input, whichever part inside it has it (the text, the ×,
+   the calendar button, also after a pick when focus returns to the button): the soft glow plus the app's
+   global :focus-visible ring (styles.css), which is turned off on the parts themselves. */
+.m-dp-text:focus, .m-dp-text:focus-visible { box-shadow: none; outline: none; }
+.m-dp-field:focus-within, .m-dp-field[data-state="open"] { outline: 2px solid hsl(var(--marker)); outline-offset: 2px; }
+.m-dp-btn { align-items: center; background: transparent; border: 0; border-radius: 6px; color: hsl(var(--ink-3)); cursor: pointer; display: inline-grid; flex: none; height: 26px; padding: 0; place-items: center; width: 26px; }
+.m-dp-btn:hover { background: hsl(var(--accent)); color: hsl(var(--ink)); }
+.m-dp-btn:focus-visible { background: hsl(var(--accent)); box-shadow: none; color: hsl(var(--ink)); outline: none; }
+.m-dp-btn:disabled { cursor: default; }
+.m-dp-open { color: hsl(var(--ink-2)); }
+/* Radix caps the popover at the room left on screen; on a short window the calendar scrolls inside it */
+.m-dp-pop { background: hsl(var(--popover)); border: 1px solid hsl(var(--border)); border-radius: var(--radius); box-shadow: 0 8px 24px hsl(var(--scrim) / .16); color: hsl(var(--foreground)); max-height: var(--radix-popover-content-available-height); outline: none; overflow: auto; padding: 12px; z-index: 120; }
+.m-dp-pop[data-state="open"] { animation: m-dp-in .12s ease-out; }
+@keyframes m-dp-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.m-cal { position: relative; }
+.m-cal-months, .m-cal-month { display: block; }
+.m-cal-cap { align-items: center; display: flex; height: 28px; justify-content: center; padding: 0 36px; }
+.m-cal-title { font-size: 14px; font-weight: 600; }
+.m-cal-navbar { display: flex; inset: 0 0 auto; justify-content: space-between; position: absolute; }
+.m-cal-nav { align-items: center; background: transparent; border: 1px solid hsl(var(--border)); border-radius: var(--radius); color: inherit; cursor: pointer; display: inline-flex; height: 28px; justify-content: center; opacity: .6; padding: 0; width: 28px; }
+.m-cal-nav:hover { background: hsl(var(--accent)); opacity: 1; }
+.m-cal-nav:disabled { cursor: default; opacity: .25; }
+.m-cal-nav:focus-visible { box-shadow: 0 0 0 2px hsl(var(--marker)); outline: none; }
+/* styles.css gives every table a 720 px minimum for data tables; this one is seven cells wide */
+.m-cal-grid { border-collapse: collapse; border-spacing: 0; margin-top: 8px; min-width: 0; width: auto; }
+.m-cal-grid thead, .m-cal-grid tbody, .m-cal-grid tr, .m-cal-grid td, .m-cal-grid th { background: transparent; border: 0; padding: 0; }
+.m-cal-dow { color: hsl(var(--muted-foreground)); font-family: inherit; font-size: 12px; font-weight: 400; height: 26px; letter-spacing: 0; text-align: center; text-transform: none; width: 36px; }
+.m-cal-day { height: 36px; text-align: center; width: 36px; }
+.m-cal-daybtn { align-items: center; background: transparent; border: 0; border-radius: 6px; color: inherit; cursor: pointer; display: flex; font: inherit; font-size: 14px; height: 34px; justify-content: center; margin: 1px 0; outline: none; padding: 0; width: 36px; }
+.m-cal-daybtn:hover { background: hsl(var(--accent)); color: hsl(var(--accent-foreground)); }
+.m-cal-daybtn:focus-visible { box-shadow: 0 0 0 2px hsl(var(--marker)); }
+.m-cal-day-today .m-cal-daybtn { background: hsl(var(--accent)); color: hsl(var(--accent-foreground)); font-weight: 600; }
+.m-cal-day-sel .m-cal-daybtn, .m-cal-day-sel .m-cal-daybtn:hover { background: hsl(var(--marker)); color: #fff; font-weight: 600; }
+.m-cal-day-out .m-cal-daybtn { color: hsl(var(--muted-foreground)); opacity: .5; }
+.m-cal-day-off .m-cal-daybtn, .m-cal-day-off .m-cal-daybtn:hover { background: transparent; color: hsl(var(--muted-foreground)); cursor: default; opacity: .4; }
+.m-cal-day-hidden { visibility: hidden; }
+
 /* ---------- page furniture ---------- */
 .m-page-title { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; margin-bottom: 24px; }
 .m-page-title h1 { align-items: center; display: flex; font-size: 26px; font-stretch: 92%; font-weight: 700; gap: 10px; letter-spacing: -0.02em; line-height: 1.15; margin: 0 0 6px; }
@@ -52,9 +131,14 @@
 .m-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .m-grid-main { grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); }
 /* The KPI row is one ruled sheet: no gaps, a rule between the cells. */
-.m-kpis { background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 14px; display: grid; gap: 0; overflow: hidden; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 20px; }
-.m-kpi { background: transparent; border: 0; border-left: 1px solid hsl(var(--rule)); border-top: 1px solid hsl(var(--rule)); border-radius: 0; color: inherit; display: grid; gap: 2px; margin-left: -1px; margin-top: -1px; padding: 14px 18px; text-align: left; transition: background .15s; }
-.m-kpi:not(:disabled):hover { background: hsl(var(--paper)); }
+.m-kpis { background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 14px; display: grid; gap: 0; isolation: isolate; overflow: hidden; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 20px; }
+/* Each tile draws its right and bottom rule (the last column's and row's hide under the card's own border), so a
+   row with fewer tiles than columns still gets a line under the tiles above it and the gap reads as an empty cell. */
+.m-kpi { background: transparent; border: 0; border-bottom: 1px solid hsl(var(--rule)); border-right: 1px solid hsl(var(--rule)); border-radius: 0; color: inherit; display: grid; gap: 2px; margin-bottom: -1px; margin-right: -1px; padding: 14px 18px; text-align: left; transition: background .15s; }
+/* The tiles overlap their neighbours by the 1px of those rules, so a hovered tile's paper background would paint over
+   the rule to its left and the one above it. Sinking the hovered tile below the others (the card isolates the stack,
+   so it still sits above the card's own background) keeps every rule on top. */
+.m-kpi:not(:disabled):hover { background: hsl(var(--paper)); position: relative; z-index: -1; }
 .m-kpi-static { cursor: default; }
 .m-kpi strong { font-size: 28px; font-stretch: 90%; font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
 .m-kpi-label { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
@@ -307,7 +391,9 @@ button.m-card:hover, a.m-card:hover { border-color: hsl(var(--ink)); }
 .m-sk { animation: m-sk-pulse 1.4s ease-in-out infinite; background: hsl(var(--paper-2)); border-radius: 6px; display: block; flex-shrink: 0; max-width: 100%; }
 @keyframes m-sk-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .m-sk { animation: none; } }
-.m-sr { border: 0; clip: rect(0 0 0 0); height: 1px; margin: -1px; overflow: hidden; padding: 0; position: absolute; white-space: nowrap; width: 1px; }
+/* Pinned to the top of its box: left at its static position it can land below the page and give the
+   window a second scrollbar while a skeleton shows (seen on the project home, 6 Dec 2026). */
+.m-sr { border: 0; clip: rect(0 0 0 0); height: 1px; left: 0; margin: -1px; overflow: hidden; padding: 0; position: absolute; top: 0; white-space: nowrap; width: 1px; }
 .m-sk-rows { display: grid; }
 .m-sk-row { align-items: center; border-bottom: 1px solid hsl(var(--rule-2)); display: flex; gap: 12px; padding: 12px 0; }
 .m-sk-row:last-child { border-bottom: 0; }

@@ -27,6 +27,9 @@
 //     The working days every due-date rule reads (functions/_shared/calendar.js); at least one working day.
 //   { action: "savePlaces", projectId, places: [{ code, name, level, parentCode, sortOrder }] } -> { places, changed }
 //     The Building › Level › Room tree; a code punch items or RFIs carry can be renamed, not removed.
+//   { action: "activity", projectId, limit? }                 -> { role, events: [{ ItemId, recordType, recordId,
+//     recordNumber, action, actorUserId, actorName, at, summary, reason, fromStatus, toStatus }] }
+//     The project home's Recent activity (PRJ-02 §6): the newest history lines the caller may read.
 //
 // Security (docs/architecture/01 §3, §4.3, §4.4):
 // - The caller's company is taken from THEIR token (their one `co-` role). Every read is filtered
@@ -1578,6 +1581,102 @@ async function setNotificationSettings(db, me, args) {
   return { ok: true, ...settingsOf({ ...row, ...changes }) };
 }
 
+// ---------- recent activity (PRJ-02 §6) ----------
+// Every module writes its history to ActivityEvent (the audit trail, docs/architecture/13 §2.2), and
+// only the service identity reads that entity, so the project home asks here. A line is shown only
+// when the caller could open the record it is about, with the rules of that record's own Function
+// (rfis canSee, submittals canSee, punch canSee, change-orders visible, photos: the company's own;
+// kept in step by hand). The "relevant" views of drawings and documents (partner roles) are folder
+// rules this Function does not repeat, so those roles get no drawing or document lines.
+const EVENT_FIELDS = "ItemId recordType recordId recordNumber action actorUserId actorName at summary reason fromStatus toStatus";
+const ACTIVITY_DEFAULT = 20;
+const ACTIVITY_MAX = 50;
+// What an owner or a subcontractor sees of a daily log: the day as submitted, not the work on it.
+const LOG_PUBLIC_ACTIONS = new Set(["submitted", "corrected"]);
+
+async function activity(db, me, args) {
+  const projectId = String(args.projectId ?? "");
+  const limit = Math.min(ACTIVITY_MAX, Math.max(1, Number(args.limit) || ACTIVITY_DEFAULT));
+  const [projects, team] = await Promise.all([
+    db.list("Project", "ItemId status", me.tenantRole, { ItemId: projectId }),
+    db.list("ProjectMember", W_TEAM, me.tenantRole, { projectId })
+  ]);
+  if (!projects[0]) throw new Refused("NOT_FOUND", "This project is not in your company.");
+  const mine = team.find((r) => r.userId === me.userId && r.status === "active");
+  if (!mine) throw new Refused("NOT_ALLOWED", "You are not on this project's team.");
+  const role = mine.role;
+  const can = (key) => projectCan(role, key);
+  // Newest first. One gateway page (1000 rows) of the project's history; a project with more than
+  // that shows the newest lines of that page, which is plenty for a feed.
+  const events = (await db.list("ActivityEvent", EVENT_FIELDS, me.tenantRole, { projectId })).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const companyOf = new Map(team.map((r) => [r.userId, r.companyId]));
+  // The records of a type are read once, and only when the caller's view of that type depends on them.
+  const loaded = {};
+  const records = (schema, fields) => (loaded[schema] ??= db.list(schema, fields, me.tenantRole, { projectId }).then((rows) => new Map(rows.map((r) => [r.ItemId, r]))));
+  const involved = (r) => r.createdByUserId === me.userId || r.ballInCourtUserId === me.userId || (r.assigneeUserIds ?? []).includes(me.userId) || (r.distributionUserIds ?? []).includes(me.userId);
+
+  async function readable(e) {
+    switch (e.recordType) {
+      case "project":
+      case "projectMember":
+        return true;
+      case "rfi": {
+        if (!can("rfi.view") && !can("rfi.view_involved")) return false;
+        const r = (await records("Rfi", "ItemId status createdByUserId createdByCompanyId ballInCourtUserId assigneeUserIds distributionUserIds")).get(e.recordId);
+        if (!r) return false;
+        if (r.status === "draft") return r.createdByUserId === me.userId || can("rfi.edit");
+        // The RFI page also keeps an RFI visible to a company that answered it; the feed does not look that far.
+        return can("rfi.view") || involved(r) || (Boolean(r.createdByCompanyId) && r.createdByCompanyId === mine.companyId);
+      }
+      case "submittal": {
+        if (!can("submittal.view") && !can("submittal.view_own")) return false;
+        const s = (await records("Submittal", "ItemId status responsibleCompanyId")).get(e.recordId);
+        if (!s) return false;
+        if (s.status === "draft") return can("submittal.manage");
+        return can("submittal.view") || (Boolean(s.responsibleCompanyId) && s.responsibleCompanyId === mine.companyId);
+      }
+      case "punchItem": {
+        if (can("punch_item.view")) return true;
+        if (!can("punch_item.view_assigned")) return false;
+        const item = (await records("PunchItem", "ItemId assigneeCompanyId createdByUserId")).get(e.recordId);
+        return Boolean(item) && ((Boolean(item.assigneeCompanyId) && item.assigneeCompanyId === mine.companyId) || item.createdByUserId === me.userId);
+      }
+      case "dailyLog":
+        if (can("daily_log.view")) return true;
+        return (can("daily_log.view_submitted") || can("daily_log.crew_own")) && LOG_PUBLIC_ACTIONS.has(e.action);
+      case "photo":
+        return can("photo.view") || (can("photo.view_company") && Boolean(mine.companyId) && companyOf.get(e.actorUserId) === mine.companyId);
+      case "sheet":
+        return can("drawing.view");
+      case "document":
+        return can("document.view");
+      case "changeOrder": {
+        if (!can("change_order.view")) return false;
+        if (role !== "owner-viewer" && mine.companyRelation !== "owner") return true;
+        const co = (await records("ChangeOrder", "ItemId type ownerVisible status")).get(e.recordId);
+        return Boolean(co) && co.type === "owner" && co.ownerVisible === true && co.status !== "draft";
+      }
+      case "budget":
+        return can("budget.view") || can("budget.view_summary");
+      case "report":
+        return can("report.view");
+      default:
+        return false;
+    }
+  }
+
+  const kept = [];
+  for (const e of events) {
+    if (kept.length >= limit) break;
+    if (await readable(e)) kept.push(e);
+  }
+  return {
+    ok: true,
+    role,
+    events: kept.map(({ ItemId, recordType, recordId, recordNumber, action, actorUserId, actorName, at, summary, reason, fromStatus, toStatus }) => ({ ItemId, recordType, recordId, recordNumber, action, actorUserId, actorName, at, summary, reason, fromStatus, toStatus }))
+  };
+}
+
 export default async function handler(input, ctx) {
   return handle(input, ctx, "projects", {
     create: (args, { ctx, db, me }) => create(ctx, db, me, args),
@@ -1591,6 +1690,7 @@ export default async function handler(input, ctx) {
     updateSettings: (args, { db, me }) => updateSettings(db, me, args),
     saveGeneral: (args, { db, me }) => saveGeneral(db, me, args),
     saveCalendar: (args, { db, me }) => saveCalendar(db, me, args),
-    savePlaces: (args, { db, me }) => savePlaces(db, me, args)
+    savePlaces: (args, { db, me }) => savePlaces(db, me, args),
+    activity: (args, { db, me }) => activity(db, me, args)
   });
 }

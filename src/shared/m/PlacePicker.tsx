@@ -1,10 +1,13 @@
 // The place picker (Block E, Part 1): a select over the project's Building › Level › Room tree
-// (Project settings › Places). Buildings are option groups, the building itself the first option,
-// levels and rooms indented under it. Pages show it only when the project has places and keep the
-// free-text location beside it, so a project without a tree works as before.
+// (Project settings › Places). Buildings are groups, the building itself the first row, levels and
+// rooms indented under it; built on the shared SelectShell so it looks like every other select.
+// Pages show it only when the project has places and keep the free-text location beside it, so a
+// project without a tree works as before.
+import { Fragment } from "react";
 import type { Place } from "../../lib/places";
 import { placePath, placeTree } from "../../lib/places";
-import { cx } from "./ui";
+import * as RSelect from "@radix-ui/react-select";
+import { SelectItem, SelectShell } from "./ui";
 
 export function PlacePicker({ places, value, onChange, placeholder, disabled, className, id, autoFocus, onBlur }: {
   places: Place[]; value: string; onChange: (code: string) => void; placeholder: string; disabled?: boolean; className?: string; id?: string; autoFocus?: boolean; onBlur?: () => void;
@@ -12,21 +15,22 @@ export function PlacePicker({ places, value, onChange, placeholder, disabled, cl
   const tree = placeTree(places);
   const known = places.some((p) => p.code === value);
   return (
-    <select id={id} className={cx("m-input", className)} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} autoFocus={autoFocus} onBlur={onBlur}>
-      <option value="">{placeholder}</option>
-      {value && !known ? <option value={value}>{value}</option> : null}
+    <SelectShell value={value} onChange={onChange} placeholder={placeholder} disabled={disabled} className={className} id={id} autoFocus={autoFocus} onBlur={onBlur}>
+      <SelectItem value="" label={placeholder} />
+      {value && !known ? <SelectItem value={value} label={value} /> : null}
       {tree.map((b) => (
-        <optgroup key={b.code} label={b.name || b.code}>
-          <option value={b.code}>{b.name || b.code}</option>
+        <RSelect.Group key={b.code}>
+          <RSelect.Label className="m-select-group">{b.name || b.code}</RSelect.Label>
+          <SelectItem value={b.code} label={b.name || b.code} />
           {b.children.map((l) => (
-            <>
-              <option key={l.code} value={l.code}>{`  ${l.name || l.code}`}</option>
-              {l.children.map((r) => <option key={r.code} value={r.code}>{`    ${r.name || r.code}`}</option>)}
-            </>
+            <Fragment key={l.code}>
+              <SelectItem value={l.code} label={l.name || l.code} className="m-select-l1" />
+              {l.children.map((r) => <SelectItem key={r.code} value={r.code} label={r.name || r.code} className="m-select-l2" />)}
+            </Fragment>
           ))}
-        </optgroup>
+        </RSelect.Group>
       ))}
-    </select>
+    </SelectShell>
   );
 }
 

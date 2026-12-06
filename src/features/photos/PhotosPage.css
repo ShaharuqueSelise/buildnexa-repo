@@ -1,5 +1,5 @@
 /* Photos (PhotosPage.tsx), from the demo app (mock/src/mock/pages/PhotosPage.css). Prefix m-pho-. */
-.m-pho-filters { display: grid; gap: 8px; grid-template-columns: minmax(180px, 1.4fr) repeat(2, minmax(120px, .8fr)) repeat(4, minmax(130px, 1fr)); margin-bottom: 12px; }
+.m-pho-filters { display: grid; gap: 8px; grid-template-columns: minmax(180px, 1.4fr) repeat(2, minmax(164px, .9fr)) repeat(4, minmax(130px, 1fr)); margin-bottom: 12px; }
 .m-pho-filters .m-input { width: 100%; }
 .m-pho-day { margin: 0 0 20px; max-width: none; } /* not the global section width */
 .m-pho-day-head { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }

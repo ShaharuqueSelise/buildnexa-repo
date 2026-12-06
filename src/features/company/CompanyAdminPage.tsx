@@ -236,25 +236,25 @@ function PeopleTab({ query }: { query: ReturnType<typeof usePeople> }) {
                     <td><CompanyChip name={p.companyName ?? "—"} color={companyColor(company ?? { name: p.companyName ?? "" })} /><div className="m-small m-muted">{p.jobTitle}</div></td>
                     <td onClick={(e) => e.stopPropagation()}>
                       {p.isMe ? (
-                        <select className="m-input m-coadmin-role" value="company-admin" disabled title={t("coadmin.cantChangeOwn")}>
-                          <option value="company-admin">{roleLabel("company-admin")}</option>
-                        </select>
+                        <Select className="m-coadmin-role" value="company-admin" onChange={() => undefined} disabled title={t("coadmin.cantChangeOwn")}
+                          options={[{ value: "company-admin", label: roleLabel("company-admin") }]} />
                       ) : (
-                        <select
-                          className="m-input m-coadmin-role"
+                        <Select
+                          className="m-coadmin-role"
                           value={p.isCompanyAdmin ? "company-admin" : role}
                           disabled={busy || st === "Deactivated"}
-                          onChange={(e) => {
-                            const r = e.target.value;
+                          placeholder={role || p.isCompanyAdmin ? undefined : t("coadmin.chooseRole")}
+                          options={[
+                            ...(p.isCompanyAdmin || canBeAdmin(p) ? [{ value: "company-admin", label: roleLabel("company-admin") }] : []),
+                            ...rolesFor(p.companyRelation).map((r) => ({ value: r, label: roleLabel(r) }))
+                          ]}
+                          onChange={(r) => {
+                            if (!r) return;
                             if (r === "company-admin") setAdminChange({ person: p, makeAdmin: true });
                             else if (p.isCompanyAdmin) setAdminChange({ person: p, makeAdmin: false, role: r });
                             else void run(p, () => setRole.mutateAsync({ memberId: p.ItemId, role: r }), fmt(t("coadmin.roleChanged"), { name: p.displayName ?? p.email, role: roleLabel(r) }));
                           }}
-                        >
-                          {role || p.isCompanyAdmin ? null : <option value="">{t("coadmin.chooseRole")}</option>}
-                          {p.isCompanyAdmin || canBeAdmin(p) ? <option value="company-admin">{roleLabel("company-admin")}</option> : null}
-                          {rolesFor(p.companyRelation).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
-                        </select>
+                        />
                       )}
                     </td>
                     <td>

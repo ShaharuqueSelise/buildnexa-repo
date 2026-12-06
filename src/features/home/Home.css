@@ -47,6 +47,16 @@
 .m-home-crew-dot { border-radius: 999px; color: #fff; display: inline-grid; font-size: 11px; font-weight: 600; height: 26px; place-items: center; width: 26px; }
 .m-home-budget-row { align-items: center; display: flex; gap: 10px; justify-content: space-between; }
 .m-home-photos { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* Recent activity: each line is a link to its record; the panel shows a few and offers the rest. */
+.m-home-act { font-size: 13px; font-weight: 500; line-height: 1.35; padding: 0; text-align: left; white-space: normal; }
+/* Opened out: a shorter window that scrolls by wheel or touch with no scrollbar, and fades out at the
+   bottom so the last card reads as "more below" rather than cut off. */
+.m-home-act-list-open { --fade-top: 0px; --fade-bottom: 32px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent); mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent); padding-bottom: 32px; }
+/* Once scrolled, the top fades as well; at the very end the bottom fade goes, so the last card is whole. */
+.m-home-act-list-scrolled { --fade-top: 24px; }
+.m-home-act-list-end { --fade-bottom: 0px; }
+.m-home-act-list-open::-webkit-scrollbar { display: none; }
+.m-home-act-more { display: block; margin-top: 12px; padding: 0; }
 
 @media (max-width: 880px) {
   .m-home-hero { border-radius: 14px; grid-template-columns: 1fr; }

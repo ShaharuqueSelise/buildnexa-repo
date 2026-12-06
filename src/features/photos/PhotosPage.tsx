@@ -9,6 +9,7 @@
 // sheet pins for photos not on a daily log (a log photo is pinned with "Pin on a drawing"),
 // linking an existing photo to another record (R2), download as a zip (R2), Draft RFI from a
 // photo (R3), uploads that continue after the app is closed (R2, PWA).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, ChevronLeft, ChevronRight, CloudUpload, Download, Image as ImageIcon, ImagePlus, Link2, Loader2, MapPin, RotateCcw, Sparkles,
@@ -284,8 +285,9 @@ function PhotosView({ projectId, openId, onNavigate, toast, t }: { projectId: st
 
       <div className="m-pho-filters">
         <SearchInput value={q} onChange={setQ} placeholder={t("photo.search")} />
-        <input className="m-input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label={t("photo.from")} title={t("photo.from")} />
-        <input className="m-input" type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label={t("photo.to")} title={t("photo.to")} />
+        {/* A range: To cannot be before From, and From cannot be after To. */}
+        <DatePicker value={from} max={to || undefined} onChange={(iso) => setFrom(iso)} aria-label={t("photo.from")} />
+        <DatePicker value={to} min={from || undefined} onChange={(iso) => setTo(iso)} aria-label={t("photo.to")} />
         <Select value={loc} onChange={setLoc} options={locations} placeholder={t("photo.allLocations")} />
         <Select value={tag} onChange={setTag} options={allTags.map((x) => ({ value: x, label: `#${x}` }))} placeholder={t("photo.allTags")} />
         <Select value={author} onChange={setAuthor} options={authors} placeholder={t("photo.allAuthors")} />

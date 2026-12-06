@@ -10,6 +10,7 @@
 // preview of the sheet, and opens the sheet on that pin.
 // Not real yet: the bell and emails for punch changes and the overdue digest (Part 4), walkthrough
 // mode, the punch report PDF and offline capture (R2).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import {
@@ -468,18 +469,16 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
         <div className="m-punch-bulk">
           <b>{fmt(t("punch.selected"), { count: sel.length })}</b>
           <span className="m-small">{fmt(t("punch.bulkNote"), { count: BULK_MAX })}</span>
-          <select className="m-input" value={bulkCompany} onChange={(e) => setBulkCompany(e.target.value)} disabled={busy}>
-            <option value="">{t("punch.assignTo")}</option>
-            {data.companies.map((c) => <option key={c.companyId} value={c.companyId}>{c.companyName}{c.trade ? ` · ${c.trade}` : ""}</option>)}
-          </select>
+          <Select value={bulkCompany} onChange={setBulkCompany} disabled={busy} placeholder={t("punch.assignTo")}
+            options={data.companies.map((c) => ({ value: c.companyId, label: `${c.companyName}${c.trade ? ` · ${c.trade}` : ""}` }))} />
           <Button small onClick={() => void bulk("reassign", { assigneeCompanyId: bulkCompany })} disabled={!bulkCompany || busy}>{t("punch.assign")}</Button>
-          <select className="m-input" value={bulkOp} onChange={(e) => setBulkOp(e.target.value)} disabled={busy}>
-            <option value="">{t("punch.changeStatus")}</option>
-            <option value="start">{t("punch.action.start")}</option>
-            <option value="markReady">{t("punch.action.markReady")}</option>
-            <option value="close">{t("punch.action.close")}</option>
-            {data.can.void ? <option value="void">{t("punch.action.void")}</option> : null}
-          </select>
+          <Select value={bulkOp} onChange={setBulkOp} disabled={busy} placeholder={t("punch.changeStatus")}
+            options={[
+              { value: "start", label: t("punch.action.start") },
+              { value: "markReady", label: t("punch.action.markReady") },
+              { value: "close", label: t("punch.action.close") },
+              ...(data.can.void ? [{ value: "void", label: t("punch.action.void") }] : [])
+            ]} />
           <Button
             small
             disabled={!bulkOp || busy}
@@ -487,7 +486,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
           >
             {t("punch.apply")}
           </Button>
-          <input className="m-input" type="date" value={bulkDue} min={today} onChange={(e) => setBulkDue(e.target.value)} aria-label={t("punch.newDue")} disabled={busy} />
+          <DatePicker value={bulkDue} min={today} onChange={(iso) => setBulkDue(iso)} aria-label={t("punch.newDue")} disabled={busy} />
           <Button small onClick={() => void bulk("setDue", { dueDate: bulkDue })} disabled={!bulkDue || busy}>{t("punch.setDue")}</Button>
           {busy ? <Loader2 size={16} className="spin" /> : <Button small variant="ghost" onClick={() => setSelected(new Set())}>{t("punch.clearSelection")}</Button>}
         </div>
@@ -1113,7 +1112,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
             <TradeSelect trades={data.trades} value={trade} placeholder={t("punch.noTrade")} onChange={(v) => { setTrade(v); setTradePicked(true); }} />
           </Field>
           <Field label={t("punch.due")} hint={fmt(t("punch.dueHint"), { n: data.defaultDueDays })}>
-            <input className="m-input" type="date" value={due} min={today} onChange={(e) => setDue(e.target.value)} />
+            <DatePicker value={due} min={today} onChange={(iso) => setDue(iso)} />
           </Field>
           <Field label={t("punch.priority")} wide>
             <Segmented<PunchPriority> value={priority} onChange={setPriority} options={(["low", "normal", "high"] as PunchPriority[]).map((p) => ({ key: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
@@ -1493,7 +1492,7 @@ function EditDialog({ t, item, today, busy, locations, places, trades, onClose, 
           <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} list="punch-edit-locations" maxLength={120} />
           <datalist id="punch-edit-locations">{locations.map((x) => <option key={x} value={x} />)}</datalist>
         </Field>
-        <Field label={t("punch.due")}><input className="m-input" type="date" value={due} min={today} onChange={(e) => setDue(e.target.value)} /></Field>
+        <Field label={t("punch.due")}><DatePicker value={due} min={today} onChange={(iso) => setDue(iso)} /></Field>
         <Field label={t("punch.trade")}><TradeSelect trades={trades} value={trade} placeholder={t("punch.noTrade")} onChange={setTrade} /></Field>
         <Field label={t("punch.priority")} wide>
           <Segmented<PunchPriority> value={priority} onChange={setPriority} options={(["low", "normal", "high"] as PunchPriority[]).map((p) => ({ key: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />

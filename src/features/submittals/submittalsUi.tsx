@@ -1,6 +1,7 @@
 // What the Submittals register and the submittal page share: the context, the status pill, the due
 // label, and the New / Edit submittal form (SUB-01), built from the demo app's NewSubmittalDialog
 // (mock/src/mock/pages/SubmittalsPage.tsx).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useState } from "react";
 import { FileStack, Loader2, Pencil, Send } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -254,7 +255,7 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
           <Select value={v.gcReviewerUserId ?? ""} onChange={(x) => set("gcReviewerUserId", x)} placeholder={t("sub.form.gcAuto")} options={list.gcReviewers.map((p) => ({ value: p.userId, label: `${p.displayName} · ${roleName(t, p.role)}` }))} />
         </Field>
         <Field label={`${t("sub.form.onSite")} *`} hint={hint("requiredOnSiteDate")}>
-          <input className="m-input" type="date" value={v.requiredOnSiteDate} onChange={(e) => set("requiredOnSiteDate", e.target.value)} />
+          <DatePicker value={v.requiredOnSiteDate} onChange={(iso) => set("requiredOnSiteDate", iso)} />
         </Field>
         <Field label={t("sub.form.lead")} hint={hint("leadTimeDays", t("sub.form.leadHint"))}>
           <input className="m-input" type="number" min={0} max={MAX_LEAD_DAYS} step={1} value={v.leadTimeDays} onChange={(e) => set("leadTimeDays", e.target.value)} />

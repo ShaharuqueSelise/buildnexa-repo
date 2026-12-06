@@ -7,6 +7,7 @@
 // Deep links: /drawings/<sheetId> opens the current revision, ?rev=<n> an older one, ?pin=<id> a pin.
 // Not real yet: drawing sets up to 500 MB with automatic split (R2), the current set as a zip
 // (R2), compare (R2), markups and offline sheets (R3), punch pins (Phase 3 step 3).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, FileDown, FileText, FileUp, GitCompareArrows, LayoutGrid, List, Loader2, Map as MapIcon, MapPin, ScanText, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -537,7 +538,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
                   <input className="m-input" value={r.setName} maxLength={60} list="m-drw-sets" disabled={infoLocked} onChange={(e) => update(r.key, { setName: e.target.value })} />
                 </Field>
                 <Field label={t("drw.f.rev")}><input className="m-input" value={r.revisionLabel} maxLength={8} disabled={locked} onChange={(e) => update(r.key, { revisionLabel: e.target.value.toUpperCase().replace(/\s+/g, "") })} /></Field>
-                <Field label={t("drw.f.issued")}><input className="m-input" type="date" value={r.issuedDate} max={register.today} disabled={locked} onChange={(e) => update(r.key, { issuedDate: e.target.value })} /></Field>
+                <Field label={t("drw.f.issued")}><DatePicker value={r.issuedDate} max={register.today} disabled={locked} onChange={(iso) => update(r.key, { issuedDate: iso })} /></Field>
               </div>
               <Field label={t("drw.f.note")}><input className="m-input" value={r.note} maxLength={300} disabled={locked} onChange={(e) => update(r.key, { note: e.target.value })} placeholder={t("drw.f.notePh")} /></Field>
               {designerOnly && existing && r.state !== "done" ? <span className="m-small m-muted">{t("drw.up.designerInfo")}</span> : null}
