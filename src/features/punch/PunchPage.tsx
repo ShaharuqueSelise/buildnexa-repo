@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import {
   AlertTriangle, Camera, CheckCircle2, ClipboardCheck, Download, FileText, ImageOff, Kanban, Loader2, Lock, MapPin, MessageSquare, Pencil,
-  Play, Plus, RefreshCw, RotateCcw, Table2, Timer, Upload, UserRoundCog, Users, Wrench, XCircle
+  Play, Plus, RefreshCw, RotateCcw, Table2, Upload, UserRoundCog, Users, Wrench, XCircle
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n/LocalizationProvider";
@@ -989,13 +989,6 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
   // The trade: the chosen company's trade until the person picks one themselves.
   const [trade, setTrade] = useState(() => data.companies.find((c) => c.companyId === data.suggestions.lastCompanyId)?.tradeCode ?? "");
   const [tradePicked, setTradePicked] = useState(false);
-  const [startedAt] = useState(() => Date.now());
-  const [secs, setSecs] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setSecs(Math.floor((Date.now() - startedAt) / 1000)), 500);
-    return () => window.clearInterval(timer);
-  }, [startedAt]);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const company = data.companies.find((c) => c.companyId === companyId);
@@ -1035,14 +1028,14 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
     saving
       .then((d) => ctx.toast(fmt(t("punch.savedToast"), { number: d.item.number, company: d.item.assigneeCompanyName ?? "" })))
       .catch((e) => ctx.toast(refusalText(e, t("punch.sendFailed")), "warn"));
-    ctx.toast(fmt(t("punch.savingToast"), { secs }));
+    ctx.toast(t("punch.savingToast"));
     onClose();
   };
 
   return (
     <Dialog
       size="md"
-      title={<>{t("punch.new")} <Badge tone={secs <= 15 ? "green" : "amber"}><Timer size={12} /> <span className="m-punch-timer">{secs} s</span></Badge></>}
+      title={t("punch.new")}
       onClose={onClose}
       footer={
         <>

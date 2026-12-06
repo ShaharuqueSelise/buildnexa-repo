@@ -1203,7 +1203,7 @@ export const defaultDictionary = {
   "punch.photoTooBig": "That photo is over 50 MB.",
   "punch.photoEmpty": "That photo is empty.",
   "punch.savedToast": "{number} saved for {company}",
-  "punch.savingToast": "Saving in the background ({secs} s)",
+  "punch.savingToast": "Saving in the background",
   "punch.walkLater": "Walkthrough mode (save and start the next item) comes in release 2",
   "punch.saveNext": "Save & next",
   "punch.takePhoto": "Take a photo",
