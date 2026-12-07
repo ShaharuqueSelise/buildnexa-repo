@@ -1926,6 +1926,7 @@ export const defaultDictionary = {
   "dlog.roSub": "You see the day's header and your own company's crew. You can edit your crew and its notes.",
   "dlog.roDc": "Read-only for your role.",
   "dlog.submittedBy": "by {name} · {when}",
+  "dlog.changedBy": "Changed by {name} · {when}",
   "dlog.notSubmitted": "Not submitted",
   "dlog.correction1": "{count} correction",
   "dlog.correctionN": "{count} corrections",

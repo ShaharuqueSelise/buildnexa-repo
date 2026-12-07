@@ -56,6 +56,8 @@ const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateSt
 const fmtDateTime = (iso?: string) =>
   iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const nowTime = () => new Date().toTimeString().slice(0, 5);
+// A time today shows as the time only; another day with its date.
+const fmtWhen = (iso: string) => (new Date(iso).toDateString() === new Date().toDateString() ? new Date(iso).toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit" }) : fmtDateTime(iso));
 const workersText = (t: T, n: number) => fmt(t(n === 1 ? "dlog.worker1" : "dlog.workersN"), { count: n });
 const totalsText = (t: T, x: { headcount: number; hours: number }) => fmt(t("dlog.totals"), { workers: workersText(t, x.headcount), hours: fmt(t(x.hours === 1 ? "dlog.hour1" : "dlog.hoursN"), { count: x.hours }) });
 
@@ -626,7 +628,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
                     const rows = c.manpower.length ? c.manpower : [{ headcount: 0 } as ManpowerRow];
                     return rows.map((r, i) => (
                       <tr key={`${c.id}-${r.rowId ?? i}`} className={cx(c.companyId === detail.ownCompanyId && role === "field-user" && "m-selected")}>
-                        <td>{i === 0 ? <><CompanyChip name={c.companyName} color={colorFor(c.companyId)} />{c.notes ? <div className="m-small m-muted m-dlog-crew-note">{c.notes}</div> : null}</> : null}</td>
+                        <td>{i === 0 ? <><CompanyChip name={c.companyName} color={colorFor(c.companyId)} />{c.notes ? <div className="m-small m-muted m-dlog-crew-note">{c.notes}</div> : null}{c.lastEditedByName && c.lastEditedAt ? <div className="m-small m-muted m-dlog-crew-by" title={fmtDateTime(c.lastEditedAt)}>{fmt(t("dlog.changedBy"), { name: c.lastEditedByName, when: fmtWhen(c.lastEditedAt) })}</div> : null}</> : null}</td>
                         <td>{r.trade || <span className="m-muted">—</span>}</td>
                         <td className="m-num">{r.headcount}</td>
                         <td className="m-num">{r.hours ?? "—"}</td>
