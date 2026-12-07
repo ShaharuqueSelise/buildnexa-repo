@@ -16,7 +16,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import {
   AlertTriangle, CalendarDays, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSun, Copy, Snowflake, Sun, BellRing, Download, FileText, HardHat, History, ImageOff, List, Loader2,
-  Lock, MapPin, Pencil, Plus, RefreshCw, Send, ShieldCheck, StickyNote, Trash2, Truck, UserCheck, Users, Wifi, Wind, Wrench
+  Lock, MapPin, Mic, Pencil, Plus, RefreshCw, Send, ShieldCheck, StickyNote, Trash2, Truck, UserCheck, Users, Wifi, Wind, Wrench
 } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -39,6 +39,7 @@ import { projectCan } from "../../lib/permissions";
 import { usePhotoPins } from "../drawings/drawingsApi";
 import { PinPhotoDialog, PinnedChip } from "../drawings/PhotoPin";
 import "./DailyLogsPage.css";
+import { VoiceLogDialog } from "./VoiceLogDialog";
 import { Sk, SkPanel, SkStatus, SkeletonPage } from "../../shared/m/Skeleton";
 import { uiLocale } from "../../lib/region";
 
@@ -117,6 +118,8 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
   useEffect(() => {
     if (date) setYm(date.slice(0, 7));
   }, [date]);
+  const [side, setSide] = useState<HTMLDivElement | null>(null);
+  const stick = useStickIfFits(side);
 
   const month = useLogMonth(projectId, ym);
   const today = month.data?.today ?? todayIso();
@@ -190,7 +193,7 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
       ) : null}
 
       <div className="m-dlog-layout">
-        <div className="m-dlog-side">
+        <div ref={setSide} className={cx("m-dlog-side", stick && "m-dlog-stick")}>
           <Panel
             title={<><CalendarDays size={16} /> {monthLabel(ym)}</>}
             actions={<Segmented options={[{ key: "calendar", label: <CalendarDays size={14} /> }, { key: "list", label: <List size={14} /> }]} value={view} onChange={setView} />}
@@ -254,6 +257,32 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
       </div>
     </>
   );
+}
+
+// The calendar column stays in view while the log scrolls, but only when the whole column fits in the
+// scrolling area. On a short window (or with a long Contributors list) it scrolls with the page
+// instead, so nothing is cut off and there is no second scrollbar (8 Dec 2026).
+function useStickIfFits(el: HTMLElement | null): boolean {
+  const [fits, setFits] = useState(false);
+  useEffect(() => {
+    if (!el) return;
+    let scroller: HTMLElement | null = el.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const check = () => {
+      const room = scroller ? scroller.clientHeight : window.innerHeight;
+      setFits(el.offsetHeight + 24 <= room);
+    };
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el);
+    if (scroller) watch.observe(scroller);
+    window.addEventListener("resize", check);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("resize", check);
+    };
+  }, [el]);
+  return fits;
 }
 
 function DayBadge({ s, t }: { s: DayState; t: T }) {
@@ -510,6 +539,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
   const [fixReason, setFixReason] = useState<string | null>(null);
   const [fixTold, setFixTold] = useState(false);
   const [crewFor, setCrewFor] = useState<{ company: CrewCompany; crew?: Crew } | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const draft = log.status === "draft";
   const can = detail.can;
   const full = log.equipment !== undefined;
@@ -563,6 +593,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
           </div>
           <div className="m-actions">
             {can.editSections ? <Button variant="secondary" icon={<Copy size={16} />} disabled title={t("dlog.copyLater")}>{t("dlog.copy")} <ReleaseTag release="R2" /></Button> : null}
+            {draft && can.editSections && !fix ? <Button variant="secondary" icon={<Mic size={16} />} onClick={() => setVoiceOpen(true)} disabled={busy} title={t("dlog.voiceHint")}>{t("dlog.voice")}</Button> : null}
             {can.submit ? <Button icon={<Send size={16} />} onClick={() => setSubmitOpen(true)} disabled={busy || log.date > detail.today} title={log.date > detail.today ? t("dlog.submitFuture") : t("dlog.submitHint")}>{t("dlog.submit")}</Button> : null}
             {fix ? <Button icon={<Check size={16} />} disabled={busy} onClick={() => { setFixReason(null); setFixTold(false); }}>{t("dlog.fixDone")}</Button>
               : role === "project-manager" && !draft ? <Button variant="secondary" icon={<Pencil size={16} />} onClick={() => setCorrectOpen(true)} disabled={!can.correct || busy} title={t("dlog.correctHint")}>{t("dlog.correct")}</Button> : null}
@@ -673,6 +704,16 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
         </Dialog>
       ) : null}
 
+      {voiceOpen ? <VoiceLogDialog t={t} date={log.date} companies={detail.companies} places={places} busy={busy}
+        renderRow={(section, row) => rowLine(t, section, row)} onClose={() => setVoiceOpen(false)}
+        onApply={({ add, crews: voiceCrews, count }) => action.mutate({ action: "applyVoice", add, crews: voiceCrews }, {
+          onSuccess: (d) => {
+            ctx.toast(fmt(t("dlog.voiceAdded"), { count }));
+            if (d.voiceSkipped?.length) ctx.toast(fmt(t("dlog.voiceSkipped"), { companies: d.voiceSkipped.join(", ") }), "warn");
+            setVoiceOpen(false);
+          },
+          onError: (e) => ctx.toast(refusalText(e, t("common.error")), "warn")
+        })} /> : null}
       {correctOpen ? <StartCorrectionDialog t={t} initial={fixReason ?? ""} onClose={() => setCorrectOpen(false)}
         onStart={(reason) => { if (reason !== fixReason) setFixTold(false); setFixReason(reason); setCorrectOpen(false); }} /> : null}
       {crewFor ? <CrewDialog t={t} company={crewFor.company} crew={crewFor.crew} busy={busy} onClose={() => setCrewFor(null)}

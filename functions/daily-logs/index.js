@@ -13,6 +13,9 @@
 //       base: the section as the caller last saw it; a save is refused (CONFLICT) only when someone
 //       changed that same section since, so two people editing different cards never block each other.
 //   { action: "saveCrew", projectId, date, companyId?, manpower, notes, version? }  -> detail
+//   { action: "applyVoice", projectId, date, add: { equipment?, deliveries?, visitors?, delays?, safety?,
+//       notes?, siteConditions?, weatherOverride? }, crews?: [{ companyId, manpower }] }  -> detail (+ voiceSkipped)
+//       Speak your daily log: ADDS the checked rows in one call and writes one "added from voice" line.
 //   { action: "submit", projectId, date }              -> detail (the day's weather is read again)
 //   { action: "refreshWeather", projectId, date }      -> detail (GC, draft only)
 //   { action: "correct", projectId, date, reason, section + value | crewCompanyId + manpower + notes, notify? } -> detail
@@ -1491,6 +1494,88 @@ async function saveCrew(db, me, args) {
   return detail(db, c, date);
 }
 
+// Speak your daily log (8 Dec 2026). The app turns a spoken report into rows (Blocks speech-to-text and
+// the "Daily log from voice" agent, docs/ai/DAILY_LOG_VOICE_AGENT.md), the superintendent or PM checks
+// them, and this adds everything in ONE call: the Blocks queue makes one call per card far too slow.
+// Rows are ADDED to what the log already has (nothing is replaced), the notes are appended, the site
+// conditions and the weather are set only when sent. One history line says what came from voice, so
+// whoever reads the log later can tell. A crew that can't be written (changed meanwhile three times
+// over) is reported in `voiceSkipped` rather than failing what was already added.
+const VOICE_LABEL = { equipment: "equipment", deliveries: "delivery", visitors: "visitor", delays: "delay", safety: "safety entry" };
+async function applyVoice(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const date = validDate(args.date);
+  if (!c.writer) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager fill in the log.");
+  if (date > addDays(c.today, 1)) throw new Refused("FUTURE_DATE", "A log can be opened up to one day ahead.");
+  const add = args.add && typeof args.add === "object" ? args.add : {};
+  const newRows = {};
+  for (const s of ROW_SECTIONS) {
+    if (add[s] === undefined) continue;
+    const rows = cleanRows(s, add[s]);
+    if (rows.length) newRows[s] = rows;
+  }
+  const notes = longText(add.notes, 8000);
+  const site = add.siteConditions ? cleanSection("siteConditions", add.siteConditions) : "";
+  const weather = add.weatherOverride ? cleanWeather(add.weatherOverride) : null;
+  if (Array.isArray(args.crews) && args.crews.length > 50) bad("At most 50 crews at once.");
+  const byCompany = new Map();
+  for (const [i, x] of (Array.isArray(args.crews) ? args.crews : []).entries()) {
+    const co = crewCompanyFor(c, text(x?.companyId, 64) || bad(`Crew ${i + 1}: choose the company.`));
+    const rows = cleanRows("manpower", x?.manpower ?? []);
+    if (!rows.length) continue;
+    const had = byCompany.get(co.companyId);
+    byCompany.set(co.companyId, { co, manpower: [...(had?.manpower ?? []), ...rows] });
+  }
+  if (!Object.keys(newRows).length && !notes && !site && !weather && !byCompany.size) bad("There is nothing to add.");
+
+  let log;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    log = (await loadLog(db, c, date)) ?? (await ensureLog(db, c, date));
+    if (log.status !== "draft") throw new Refused("LOG_SUBMITTED", `The log for ${niceDate(date)} is submitted. The project manager can correct it with a reason.`);
+    const changes = {};
+    for (const [s, rows] of Object.entries(newRows)) {
+      const merged = [...rowsOf(log[s]), ...rows];
+      if (merged.length > MAX_ROWS) bad(`At most ${MAX_ROWS} rows per section.`);
+      changes[s] = merged;
+    }
+    if (notes) changes.notes = longText(log.notes ? `${log.notes}\n${notes}` : notes, 8000);
+    if (site) changes.siteConditions = site;
+    if (weather) changes.weatherOverride = weather;
+    if (!Object.keys(changes).length) break;
+    try {
+      log = await saveLog(db, c, log, changes, "edited");
+      break;
+    } catch (error) {
+      if (!(error instanceof Refused && error.code === "STATE_CHANGED") || attempt === 3) throw error;
+    }
+  }
+
+  const parts = Object.entries(newRows).map(([s, rows]) => (s === "equipment" || s === "safety" ? `${SECTION_LABEL[s]} (${plural(rows.length, "row")})` : plural(rows.length, VOICE_LABEL[s])));
+  const skipped = [];
+  for (const { co, manpower } of byCompany.values()) {
+    let done = false;
+    for (let attempt = 1; attempt <= 3 && !done; attempt += 1) {
+      const now = (await loadCrews(db, c, log)).find((x) => x.companyId === co.companyId);
+      const merged = [...rowsOf(now?.manpower), ...manpower];
+      if (merged.length > MAX_ROWS) break;
+      try {
+        await writeCrew(db, c, log, co, merged, now?.notes || "", now ? Number(now.version ?? 0) : undefined);
+        done = true;
+      } catch (error) {
+        if (!(error instanceof Refused && error.code === "STATE_CHANGED")) throw error;
+      }
+    }
+    if (done) parts.push(`${co.companyName || "a company"}'s crew (${plural(totalsOf(manpower).headcount, "worker")})`);
+    else skipped.push(co.companyName || co.companyId);
+  }
+  if (notes) parts.push("notes");
+  if (site) parts.push("site conditions");
+  if (weather) parts.push("weather");
+  if (parts.length) await history(db, c, log, "edited", `${actor(c)} added from voice: ${parts.join(", ")}`);
+  const out = await detail(db, c, date);
+  return skipped.length ? { ...out, voiceSkipped: skipped } : out;
+}
+
 // Every company's crew rows in one list, with the company on each row.
 function summaryOf(crews) {
   const rows = [];
@@ -1793,6 +1878,7 @@ export default async function handler(input, ctx) {
     open: (args, { ctx, db, me }) => open(db, me, args, ctx),
     saveSection: (args, { db, me }) => saveSection(db, me, args),
     saveCrew: (args, { db, me }) => saveCrew(db, me, args),
+    applyVoice: (args, { db, me }) => applyVoice(db, me, args),
     submit: (args, { ctx, db, me }) => submit(db, me, args, ctx),
     refreshWeather: (args, { ctx, db, me }) => refreshWeather(db, me, args, ctx),
     correct: (args, { db, me }) => correct(db, me, args),

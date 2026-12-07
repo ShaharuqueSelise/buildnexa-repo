@@ -443,6 +443,35 @@ await test("remind: the GC asks a subcontractor with no crew yet; bell + email, 
   expect((await call("sub", { action: "get", date: day })).remindedAt && Object.keys((await call("sub", { action: "get", date: day })).remindedAt).length === 0, "subs don't see reminders");
 });
 
+await test("speak your daily log: the GC adds checked rows in one call; nothing replaced; one 'from voice' line", async () => {
+  const day = dayPlus(-14);
+  const add = { equipment: [{ name: "Crane", quantity: 1, status: "idle", notes: "Wind" }], deliveries: [{ time: "07:30", supplier: "Readymix", material: "Concrete", quantity: "12 m3", deliveryNoteNo: "4471" }] };
+  const crews = [{ companyId: "sub-co", manpower: [{ trade: "Drywall", headcount: 5, hours: 8, workDone: "Boarding" }] }];
+  refused(await call("sub", { action: "applyVoice", date: day, add, crews }), "NOT_ALLOWED", "sub");
+  refused(await call("dc", { action: "applyVoice", date: day, add }), "NOT_ALLOWED", "dc");
+  refused(await call("supt", { action: "applyVoice", date: day, add: {} }), "VALIDATION", "nothing to add");
+  refused(await call("supt", { action: "applyVoice", date: day, add: { delays: [{ type: "weather" }] } }), "VALIDATION", "a delay without a description");
+  refused(await call("supt", { action: "applyVoice", date: day, add, crews: [{ companyId: "design-co", manpower: [{ headcount: 1 }] }] }), "NOT_FOUND", "not a crew company");
+  refused(await call("supt", { action: "applyVoice", date: dayPlus(2), add }), "FUTURE_DATE", "two days ahead");
+  // A day with a row already: the voice rows are added after it, the notes appended.
+  ok(await call("supt", { action: "open", date: day }), "open");
+  ok(await call("supt", { action: "saveSection", date: day, section: "equipment", value: [{ name: "Excavator", status: "working" }] }), "a row typed first");
+  ok(await call("supt", { action: "saveSection", date: day, section: "notes", value: "Typed note" }), "a note typed first");
+  ok(await call("supt", { action: "saveCrew", date: day, companyId: "sub-co", manpower: [{ trade: "Drywall", headcount: 2 }], notes: "Crew note" }), "a crew row typed first");
+  const r = await call("supt", { action: "applyVoice", date: day, add: { ...add, notes: "Weber did not come", siteConditions: "wet", weatherOverride: { condition: "", summary: "Cold and windy", tempMinC: 2, tempMaxC: 6 } }, crews: [...crews, { companyId: "paint-co", manpower: [{ trade: "Painting", headcount: 2 }] }, { companyId: "sub-co", manpower: [] }] });
+  ok(r, "apply");
+  expect(r.log.equipment.map((x) => x.name).join() === "Excavator,Crane" && r.log.equipment[1].status === "idle", JSON.stringify(r.log.equipment));
+  expect(r.log.deliveries.length === 1 && r.log.deliveries[0].time === "07:30" && r.log.notes === "Typed note\nWeber did not come", `deliveries and notes: ${JSON.stringify(r.log.notes)}`);
+  expect(r.log.siteConditions === "wet" && r.log.weatherOverride?.source === "manual" && r.log.weatherOverride.tempMaxC === 6, JSON.stringify(r.log.weatherOverride));
+  const sub = r.crews.find((x) => x.companyId === "sub-co");
+  expect(sub.manpower.map((x) => x.headcount).join() === "2,5" && sub.notes === "Crew note" && r.crews.some((x) => x.companyId === "paint-co" && x.headcount === 2), JSON.stringify(r.crews));
+  const line = r.history.find((h) => h.summary.includes("from voice"));
+  expect(line?.summary === "SUPT added from voice: equipment (1 row), 1 delivery, Dry Walls Ltd's crew (5 workers), Paint & Co's crew (2 workers), notes, site conditions, weather", line?.summary);
+  expect(r.history.filter((h) => h.summary.includes("from voice")).length === 1 && r.voiceSkipped === undefined, "one line, nothing skipped");
+  ok(await call("pm", { action: "submit", date: day }), "submit");
+  refused(await call("supt", { action: "applyVoice", date: day, add }), "LOG_SUBMITTED", "after submit");
+});
+
 await test("the month: one row per day, newest data, owners and subs see less", async () => {
   const m = await call("pm", { action: "month", month: today.slice(0, 7) });
   ok(m, "month");
