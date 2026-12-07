@@ -22,12 +22,14 @@ import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import { addDays, isWeekend, todayIso } from "../../lib/workdays";
+import { visibleModules } from "../../app/layout/navItems";
 import {
   Badge, Button, CompanyChip, Dialog, Empty, Field, KeyValue, Note, PageTitle, Panel, ProgressBar, ReleaseTag, Segmented, Select, Timeline, Toasts,
   colorFor, cx, downloadCsv, fmt, useToasts
 } from "../../shared/m/ui";
 import type { Tone, ToastTone } from "../../shared/m/ui";
-import { useProjects } from "../projects/projectsApi";
+import { placesOfProject, useProjects } from "../projects/projectsApi";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import {
   CONDITIONS, DELAY_TYPES, EQUIPMENT_STATUS, SAFETY_TYPES, SITE_CONDITIONS, addLogPhotos, refusalText, totalsOf, useLogAction, useLogDay, useLogMonth, useLogPhotoQueue
 } from "./dailyLogsApi";
@@ -38,6 +40,7 @@ import { usePhotoPins } from "../drawings/drawingsApi";
 import { PinPhotoDialog, PinnedChip } from "../drawings/PhotoPin";
 import "./DailyLogsPage.css";
 import { Sk, SkPanel, SkStatus, SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -45,12 +48,12 @@ type Ctx = { t: T; projectId: string; startDate: string; city: string; toast: (t
 type DayState = "submitted" | "draft" | "missing" | "pending" | "future" | "off";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const fmtShort = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const weekdayName = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
-const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const fmtShort = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", timeZone: "UTC" });
+const weekdayName = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "long", timeZone: "UTC" });
+const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString(uiLocale(), { month: "long", year: "numeric", timeZone: "UTC" });
 const fmtDateTime = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const nowTime = () => new Date().toTimeString().slice(0, 5);
 const workersText = (t: T, n: number) => fmt(t(n === 1 ? "dlog.worker1" : "dlog.workersN"), { count: n });
 const totalsText = (t: T, x: { headcount: number; hours: number }) => fmt(t("dlog.totals"), { workers: workersText(t, x.headcount), hours: fmt(t(x.hours === 1 ? "dlog.hour1" : "dlog.hoursN"), { count: x.hours }) });
@@ -122,6 +125,8 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
   const role = month.data?.role ?? day.data?.role ?? "";
   const writer = role === "project-manager" || role === "superintendent";
   const ownerOnly = role === "owner-viewer";
+  // The month's PDF is built on the Reports page (Block B, part 1), for the roles whose menu has it.
+  const reportsPage = Boolean(role) && visibleModules({ projectRole: role, isAdmin: false }).has("reports");
   const go = (d: string) => onNavigate(`/daily-logs/${d}`);
 
   const byDate = useMemo(() => new Map((month.data?.days ?? []).map((d) => [d.date, d] as const)), [month.data]);
@@ -161,7 +166,7 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
         actions={
           <>
             <Button variant="secondary" icon={<Wifi size={15} />} disabled title={t("dlog.offlineLater")}>{t("dlog.offline")} <ReleaseTag release="R3" /></Button>
-            {role !== "field-user" ? <Button variant="secondary" icon={<FileText size={15} />} disabled title={t("dlog.reportLater")}>{t("dlog.report")} <ReleaseTag release="R2" /></Button> : null}
+            {reportsPage ? <Button variant="secondary" icon={<FileText size={15} />} onClick={() => ctx.onNavigate(`/reports?kind=dailyLog&month=${ym}`)} title={t("dlog.reportLater")}>{t("dlog.report")}</Button> : null}
             <Button variant="secondary" icon={<Download size={15} />} onClick={exportMonth} disabled={!month.data}>CSV</Button>
           </>
         }
@@ -495,6 +500,8 @@ function Contributors({ ctx, detail }: { ctx: Ctx; detail: LogDetail }) {
 // ---------- one day's log ----------
 function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log: LogView }) {
   const { t, projectId } = ctx;
+  const { project } = useProjects();
+  const places = placesOfProject(project);
   const action = useLogAction(projectId, detail.date);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [correctOpen, setCorrectOpen] = useState(false);
@@ -574,7 +581,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
                         <td>{r.trade || <span className="m-muted">—</span>}</td>
                         <td className="m-num">{r.headcount}</td>
                         <td className="m-num">{r.hours ?? "—"}</td>
-                        <td>{r.workDone || <span className="m-muted">—</span>}{r.location ? <span className="m-small m-muted"> · {r.location}</span> : null}</td>
+                        <td>{r.workDone || <span className="m-muted">—</span>}{placeLabel(r.placeCode, r.location, places) ? <span className="m-small m-muted"> · {placeLabel(r.placeCode, r.location, places)}</span> : null}</td>
                         <td className="m-right">
                           {i === 0 && editable ? (
                             <button className="m-icon-btn" aria-label={fmt(t("dlog.editCrewOf"), { company: c.companyName })} title={t("dlog.editCrew")} disabled={busy} onClick={() => setCrewFor({ company: { companyId: c.companyId, companyName: c.companyName, own: false }, crew: c })}><Pencil size={15} /></button>
@@ -690,7 +697,7 @@ function WeatherCard({ ctx, log, editable, busy, onSave, onRefresh }: { ctx: Ctx
           </div>
           {w.source === "open-meteo" ? (
             <p className="m-small m-muted" style={{ margin: "8px 0 0" }}>
-              {w.fetchedAt ? `${fmt(t("dlog.wxFetched"), { when: new Date(w.fetchedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })} · ` : ""}
+              {w.fetchedAt ? `${fmt(t("dlog.wxFetched"), { when: new Date(w.fetchedAt).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })} · ` : ""}
               <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">{t("dlog.wxCredit")}</a>
             </p>
           ) : null}
@@ -762,7 +769,7 @@ function PhotosCard({ ctx, logId, date, photos, canAdd, canPin, own }: { ctx: Ct
   const input = useRef<HTMLInputElement>(null);
   const pins = usePhotoPins(projectId, photos.map((p) => p.ItemId));
   const [pinning, setPinning] = useState<string>();
-  const queue = useLogPhotoQueue(projectId, logId, date);
+  const queue = useLogPhotoQueue(projectId, logId, date, photos.map((p) => p.ItemId));
   const add = (files: FileList | null) => {
     const list = [...(files ?? [])];
     const good = list.filter((f) => !photoRefusal(f));
@@ -771,17 +778,19 @@ function PhotosCard({ ctx, logId, date, photos, canAdd, canPin, own }: { ctx: Ct
     addLogPhotos(projectId, logId, good);
     ctx.toast(fmt(t(good.length === 1 ? "dlog.photoUploading1" : "dlog.photosUploading"), { count: good.length }));
   };
-  const count = photos.length + queue.busy.length;
+  // Saved but not yet in the day's read: shown with their local picture until the read has them.
+  const waiting = [...queue.busy, ...queue.settling];
+  const count = photos.length + waiting.length;
   return (
     <Panel className="m-dlog-wide" title={<><Camera size={16} /> {t("dlog.photos")} {count ? <Badge>{count}</Badge> : null}</>}
       actions={canAdd ? <Button small variant="secondary" icon={<Camera size={14} />} onClick={() => input.current?.click()}>{t("dlog.addPhotos")}</Button> : null}>
       <input ref={input} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
-      {photos.length || queue.busy.length ? (
+      {photos.length || waiting.length ? (
         <div className="m-dlog-photos">
-          {queue.busy.map((x) => (
+          {waiting.map((x) => (
             <div key={x.id} className="m-dlog-photo m-dlog-photo-busy">
               {x.localUrl ? <img src={x.localUrl} alt="" /> : <span className="m-dlog-nophoto"><Camera size={20} /></span>}
-              <small><Loader2 className="spin" size={11} /> {t("dlog.photoSending")}</small>
+              <small><Loader2 className="spin" size={11} />{x.state === "done" ? null : ` ${t("dlog.photoSending")}`}</small>
             </div>
           ))}
           {photos.map((ph) => {
@@ -980,11 +989,13 @@ function AddCompanyRow({ t, options, onAdd }: { t: T; options: CrewCompany[]; on
 }
 
 // ---------- one company's crew ----------
-type CrewDraft = { rowId?: string; trade: string; headcount: string; hours: string; workDone: string; location: string };
-const toDraft = (r: ManpowerRow): CrewDraft => ({ rowId: r.rowId, trade: r.trade ?? "", headcount: String(r.headcount ?? 0), hours: r.hours === undefined ? "" : String(r.hours), workDone: r.workDone ?? "", location: r.location ?? "" });
-const fromDraft = (d: CrewDraft): ManpowerRow => ({ rowId: d.rowId, trade: d.trade.trim(), headcount: Math.max(0, Math.round(Number(d.headcount) || 0)), hours: d.hours.trim() === "" ? undefined : Number(d.hours), workDone: d.workDone.trim(), location: d.location.trim() });
+type CrewDraft = { rowId?: string; trade: string; headcount: string; hours: string; workDone: string; location: string; placeCode: string };
+const toDraft = (r: ManpowerRow): CrewDraft => ({ rowId: r.rowId, trade: r.trade ?? "", headcount: String(r.headcount ?? 0), hours: r.hours === undefined ? "" : String(r.hours), workDone: r.workDone ?? "", location: r.location ?? "", placeCode: r.placeCode ?? "" });
+const fromDraft = (d: CrewDraft): ManpowerRow => ({ rowId: d.rowId, trade: d.trade.trim(), headcount: Math.max(0, Math.round(Number(d.headcount) || 0)), hours: d.hours.trim() === "" ? undefined : Number(d.hours), workDone: d.workDone.trim(), location: d.location.trim(), placeCode: d.placeCode || undefined });
 
 function CrewEditor({ t, rows, setRows }: { t: T; rows: CrewDraft[]; setRows: (r: CrewDraft[]) => void }) {
+  const { project } = useProjects();
+  const places = placesOfProject(project);
   const put = (i: number, k: keyof CrewDraft, v: string) => setRows(rows.map((r, n) => (n === i ? { ...r, [k]: v } : r)));
   return (
     <div className="m-dlog-crew">
@@ -994,17 +1005,18 @@ function CrewEditor({ t, rows, setRows }: { t: T; rows: CrewDraft[]; setRows: (r
           <Field label={t("dlog.workers")}><input className="m-input m-dlog-num" type="number" min={0} max={500} value={r.headcount} onChange={(e) => put(i, "headcount", e.target.value)} /></Field>
           <Field label={t("dlog.hoursTotal")}><input className="m-input m-dlog-num" type="number" min={0} step="0.5" value={r.hours} onChange={(e) => put(i, "hours", e.target.value)} /></Field>
           <Field label={t("dlog.workDone")}><input className="m-input" value={r.workDone} maxLength={1000} onChange={(e) => put(i, "workDone", e.target.value)} /></Field>
+          {places.length ? <Field label={t("dlog.place")}><PlacePicker places={places} value={r.placeCode} onChange={(code) => put(i, "placeCode", code)} placeholder={t("common.placePh")} /></Field> : null}
           <Field label={t("dlog.location")}><input className="m-input" value={r.location} maxLength={120} onChange={(e) => put(i, "location", e.target.value)} /></Field>
           <button type="button" className="m-icon-btn" aria-label={t("dlog.removeRow")} onClick={() => setRows(rows.filter((_, n) => n !== i))}><Trash2 size={15} /></button>
         </div>
       ))}
-      <div><Button small variant="ghost" icon={<Plus size={14} />} onClick={() => setRows([...rows, { trade: "", headcount: "1", hours: "8", workDone: "", location: "" }])}>{t("dlog.addRow")}</Button></div>
+      <div><Button small variant="ghost" icon={<Plus size={14} />} onClick={() => setRows([...rows, { trade: "", headcount: "1", hours: "8", workDone: "", location: "", placeCode: "" }])}>{t("dlog.addRow")}</Button></div>
     </div>
   );
 }
 
 function CrewDialog({ t, company, crew, busy, onSave, onClose }: { t: T; company: CrewCompany; crew?: Crew; busy: boolean; onSave: (manpower: ManpowerRow[], notes: string) => void; onClose: () => void }) {
-  const [rows, setRows] = useState<CrewDraft[]>(() => (crew?.manpower.length ? crew.manpower.map(toDraft) : [{ trade: "", headcount: "1", hours: "8", workDone: "", location: "" }]));
+  const [rows, setRows] = useState<CrewDraft[]>(() => (crew?.manpower.length ? crew.manpower.map(toDraft) : [{ trade: "", headcount: "1", hours: "8", workDone: "", location: "", placeCode: "" }]));
   const [notes, setNotes] = useState(crew?.notes ?? "");
   const total = totalsOf(rows.map(fromDraft));
   return (
@@ -1029,7 +1041,7 @@ function CorrectionDialog({ ctx, detail, log, busy, onRun, onClose }: { ctx: Ctx
   const crewTargets = detail.companies.map((c) => ({ company: c, crew: detail.crews.find((x) => x.companyId === c.companyId) }));
   const [target, setTarget] = useState(crewTargets[0] ? `crew:${crewTargets[0].company.companyId}` : "notes");
   const chosen = target.startsWith("crew:") ? crewTargets.find((c) => `crew:${c.company.companyId}` === target) : undefined;
-  const startRows = (c?: Crew) => (c?.manpower.length ? c.manpower.map(toDraft) : [{ trade: "", headcount: "0", hours: "", workDone: "", location: "" }]);
+  const startRows = (c?: Crew) => (c?.manpower.length ? c.manpower.map(toDraft) : [{ trade: "", headcount: "0", hours: "", workDone: "", location: "", placeCode: "" }]);
   const [rows, setRows] = useState<CrewDraft[]>(() => startRows(chosen?.crew));
   const [crewNotes, setCrewNotes] = useState(chosen?.crew?.notes ?? "");
   const [notes, setNotes] = useState(log.notes ?? "");

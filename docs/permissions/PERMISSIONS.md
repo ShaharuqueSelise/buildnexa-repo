@@ -105,13 +105,21 @@ pass the ball on it. These per-record checks live in the module's Function.
 ## 5. How it is enforced
 
 1. **Data Gateway rules** (`tools/data-model.mjs` → `blocks/data/rules.json`).
-   - The company's own **staff and admins** may read Company, OrgMember, Project and ProjectMember
-     rows of their own company directly (`tenantRole In Auth.roles`).
+   - The company's own **staff and admins** may read these rows of their own company directly
+     (`tenantRole In Auth.roles` AND the `staff` or `company-admin` role): Company, OrgMember,
+     Project, ProjectMember, and since 29 Nov 2026 the list rows of the modules whose staff project
+     roles see everything anyway: Rfi, PunchItem, Submittal, DailyLog and DailyLogCrew. The screens
+     read them with the person's own token (no Function queue) and apply the same draft rules the
+     Functions apply (RFI drafts: creator or `rfi.edit`; submittal drafts: `submittal.manage`).
+     What only a Function can produce (file links, photo thumbnails, pins, history, "can I act"
+     flags) is merged in from the Function's answer afterwards.
    - **Partners (`external`) have no direct read.** They load their projects, teams and people
-     through the projects Function's `workspace` action. It only returns projects where they have
-     an active membership, and it leaves out the contract value.
-   - **Project content** (ActivityEvent, Comment, Sequence and every module after them) can only
-     be read and written by the service identity, which means through Functions.
+     through the projects Function's `workspace` action, and every module list through that
+     module's Function, which hides other companies' records, cost and internal notes.
+   - **Detail-only and file-bearing records** (RfiResponse, SubmittalReview, Comment,
+     ActivityEvent, Sequence, Sheet, SheetRevision, Pin, Photo, Document, DocFolder,
+     NotificationPreference) can only be read and written by the service identity, which means
+     through Functions.
    - **Every write** goes through a Function. Nobody has direct create or edit rights; delete
      is closed to everyone (records are voided).
 2. **Functions** check the caller's account roles (`accountCan`) and their project role
@@ -141,10 +149,15 @@ list does not let anyone read the secret's value; that was tested and refused wi
 
 ## 7. Known limits (accepted for now)
 
-- **Staff can read every project's basic details in their company.** This includes its contract
-  value, through a direct API call (not through the screens). The rules can only compare a field
-  with the person's roles, not look up their team memberships. Moving staff to Function-only reads
-  as well would close this, at the cost of slower pages. **Decide before go-live.**
+- **Staff can read every project's records in their own company** through a direct API call
+  (not through the screens): project details including the contract value, and since 29 Nov 2026
+  also RFIs, punch items, submittals and daily logs of projects they are not on, plus other
+  people's drafts. The screens only ever ask for the current project and hide drafts as the
+  Functions do, so nothing new is visible in the app; only a hand-written query from a staff
+  member's own session reaches it. The rules can only compare a field with the person's roles,
+  not look up their team memberships. Closing it would need a role per project (`prj-<id>`) and a
+  project-role field on every record, the same mechanism as the company tag. Partners and other
+  companies are unaffected: the rule refuses them. **Decide before go-live.**
 - **Limited keys need a record check.** `_assigned`, `_own`, `_involved` and `_relevant` say the
   role may act on some records. Each module's Function must check which ones. They come with each
   module (RFIs first).

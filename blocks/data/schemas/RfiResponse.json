@@ -79,6 +79,11 @@
       "isArray": true
     },
     {
+      "name": "mentionUserIds",
+      "type": "ID",
+      "isArray": true
+    },
+    {
       "name": "isVoided",
       "type": "Boolean",
       "isArray": false

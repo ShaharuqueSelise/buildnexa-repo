@@ -1,0 +1,64 @@
+/* Project settings (from mock/src/mock/pages/Settings.css). Classes prefixed m-settings-. */
+.m-settings-layout { display: grid; gap: 20px; grid-template-columns: 220px minmax(0, 1fr); }
+.m-settings-nav { align-self: start; display: grid; gap: 2px; position: sticky; top: 0; }
+.m-settings-nav button { align-items: center; background: transparent; border: 0; border-radius: 8px; color: hsl(var(--muted-foreground)); cursor: pointer; display: flex; font: inherit; font-weight: 600; gap: 9px; padding: 9px 10px; text-align: left; }
+.m-settings-nav button:hover { background: hsl(var(--secondary)); color: hsl(var(--foreground)); }
+.m-settings-nav button.m-settings-on { background: hsl(var(--m-blue-bg)); color: hsl(var(--m-blue-fg)); }
+.m-settings-nav .m-settings-danger { color: hsl(var(--m-red-fg)); }
+.m-settings-num { max-width: 90px; text-align: right; }
+.m-settings-rule { align-items: center; border-top: 1px solid hsl(var(--border)); display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto; padding: 12px 0; }
+.m-settings-rule:first-child { border-top: 0; padding-top: 0; }
+.m-settings-rule b { display: block; }
+.m-settings-rule small { color: hsl(var(--muted-foreground)); }
+.m-settings-add { display: flex; gap: 8px; margin-top: 10px; }
+/* Trade categories (Block A, Part 1): one row per trade, edited in place. */
+.m-settings-trades .m-input { min-width: 0; }
+.m-settings-trades td { vertical-align: middle; }
+.m-settings-trades .m-settings-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 72px; text-transform: uppercase; }
+.m-settings-trades .m-settings-off td:not(:last-child) { opacity: .55; }
+.m-settings-colour { background: none; border: 1px solid hsl(var(--border)); border-radius: 8px; cursor: pointer; height: 32px; padding: 2px; width: 44px; }
+.m-settings-colour:disabled { cursor: default; }
+.m-settings-preview { align-items: center; display: inline-flex; font-size: 11.5px; font-weight: 600; gap: 5px; letter-spacing: .02em; }
+.m-settings-bad { color: hsl(var(--m-red-fg)); }
+
+@media (max-width: 880px) {
+  .m-settings-layout { grid-template-columns: 1fr; }
+  .m-settings-nav { display: flex; overflow-x: auto; position: static; }
+  .m-settings-nav button { border-radius: 8px; white-space: nowrap; }
+  .m-settings-rule { grid-template-columns: 1fr; }
+}
+.m-settings-templates { display: grid; gap: 12px; }
+.m-settings-template { border: 1px solid hsl(var(--border)); border-radius: 10px; display: grid; gap: 8px; padding: 10px 12px; }
+.m-settings-template-head { align-items: center; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) auto auto; }
+.m-settings-template textarea { font-family: inherit; min-height: 72px; resize: vertical; width: 100%; }
+
+/* Block E, Part 1: General (edit form), Working days and Places. */
+.m-settings-days { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.m-settings-hol td { vertical-align: middle; }
+.m-settings-hol .m-settings-past td { opacity: .55; }
+.m-settings-addrow { align-items: end; display: grid; gap: 8px; grid-template-columns: auto auto minmax(0, 1fr) auto; margin-top: 10px; }
+.m-settings-places textarea { font-family: var(--font-mono); font-size: 13px; line-height: 1.55; min-height: 280px; resize: vertical; tab-size: 2; white-space: pre; width: 100%; }
+.m-settings-places-side { display: grid; gap: 10px; }
+.m-settings-tree { font-size: 13px; line-height: 1.6; margin: 0; padding: 0; list-style: none; }
+.m-settings-tree li { padding-left: calc(var(--depth, 0) * 16px); }
+.m-settings-tree .m-mono { margin-right: 6px; }
+@media (max-width: 880px) {
+  .m-settings-addrow { grid-template-columns: 1fr 1fr; }
+}
+
+/* Save feedback (SaveBar.tsx, 7 Dec 2026): status in the panel header, a bar at the window's bottom while unsaved. */
+.m-settings-status { align-items: center; display: inline-flex; font-size: 12px; font-weight: 600; gap: 5px; max-width: 340px; min-width: 0; }
+.m-settings-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-settings-status-dirty { color: hsl(var(--marker)); }
+.m-settings-status-bad { color: hsl(var(--m-red-fg)); }
+.m-settings-status-busy, .m-settings-status-good { color: hsl(var(--m-green-fg)); }
+.m-settings-status-busy { color: hsl(var(--ink-2)); }
+.m-settings-savebar { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--ink)); border-radius: 12px; bottom: 12px; box-shadow: 0 10px 30px hsl(var(--scrim) / .18); display: flex; gap: 12px; justify-content: space-between; margin-top: 16px; padding: 10px 12px 10px 16px; position: sticky; z-index: 5; }
+.m-settings-savebar .m-settings-status { max-width: none; white-space: normal; }
+.m-settings-savebar .m-settings-status > span { white-space: normal; }
+:root[data-theme="dark"] .m-settings-savebar { border-color: hsl(var(--rule)); }
+.m-settings-rowerr { margin-top: 4px; }
+@media (max-width: 880px) {
+  .m-panel-head .m-settings-status { display: none; }
+  .m-settings-savebar { bottom: 8px; flex-wrap: wrap; }
+}

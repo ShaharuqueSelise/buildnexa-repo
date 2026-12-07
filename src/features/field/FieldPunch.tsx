@@ -18,8 +18,14 @@ import { photoRefusal, retryPhoto } from "../photos/photosApi";
 import { PUNCH_ACTIVE, addPunchPhoto, createPunch, dropCreate, refusalText, retryCreate, usePendingCreates, usePunchAction, usePunchItem, usePunchList } from "../punch/punchApi";
 import type { PunchCompany, PunchPhoto } from "../punch/punchApi";
 import { StatusPill } from "../punch/PunchPage";
+import { ChecklistBlock } from "../punch/Checklist";
+import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
+import type { MentionPerson } from "../punch/Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { fmtShortDate } from "../projects/ProjectsPage";
+import { placeTexts, placesOf } from "../../lib/places";
+import { SuggestInput } from "../../shared/m/SuggestInput";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { AppBar, PunchLine, fmtWhen, live, sortByDue, toVerify } from "./fieldUi";
 import type { Ctx } from "./fieldUi";
 import { SkCardList, SkRows } from "../../shared/m/Skeleton";
@@ -98,6 +104,10 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
   const [title, setTitle] = useState("");
   const [typed, setTyped] = useState("");
   const [location, setLocation] = useState<string | null>(null);
+  // The place from the project's tree; the last one chosen on this phone is suggested again.
+  const placeKey = `bnx.fld.place.${project.ItemId}`;
+  const [placeCode, setPlaceCodeState] = useState<string>(() => localStorage.getItem(placeKey) ?? "");
+  const setPlaceCode = (code: string) => { setPlaceCodeState(code); try { localStorage.setItem(placeKey, code); } catch { /* private mode */ } };
   const [editLocation, setEditLocation] = useState(false);
   const [taps, setTaps] = useState(0);
   const [startedAt] = useState(() => Date.now());
@@ -111,6 +121,9 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
 
   const step = !file ? 0 : !title ? 1 : 2;
   const place = location ?? data.suggestions.locations[0] ?? "";
+  const places = placesOf(data.places);
+  const chosenPlace = places.some((p) => p.code === placeCode) ? placeCode : "";
+  const whereText = places.length ? placeLabel(chosenPlace, place, places) : place;
   const companies: PunchCompany[] = [...data.companies].sort((a, b) => Number(b.companyId === data.suggestions.lastCompanyId) - Number(a.companyId === data.suggestions.lastCompanyId));
 
   const pick = (f?: File) => {
@@ -130,7 +143,7 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
   const save = (c: PunchCompany) => {
     if (!file || !title) return;
     const secs = Math.round((Date.now() - startedAt) / 1000);
-    createPunch(queryClient, project.ItemId, { title, priority: "normal", location: place.trim() || undefined, dueDate: data.defaultDueDate || undefined, assigneeCompanyId: c.companyId }, c.companyName, file)
+    createPunch(queryClient, project.ItemId, { title, priority: "normal", location: place.trim() || undefined, placeCode: chosenPlace || undefined, dueDate: data.defaultDueDate || undefined, assigneeCompanyId: c.companyId }, c.companyName, file)
       .then((d) => ctx.toast(fmt(t("punch.savedToast"), { number: d.item.number, company: d.item.assigneeCompanyName ?? c.companyName })))
       .catch((e) => ctx.toast(refusalText(e, t("punch.sendFailed")), "warn"));
     ctx.toast(fmt(t("fld.savingIn"), { taps: taps + 1, secs }));
@@ -173,14 +186,16 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
           <div className="fld-step">
             <button type="button" className="fld-card fld-summary" onClick={() => { setTitle(""); setTyped(title); }}>
               <b>{title}</b>
-              <span className="fld-muted">{[place || t("fld.noLocation"), fmt(t("fld.dueOn"), { date: data.defaultDueDate ? fmtShortDate(data.defaultDueDate) : "—" }), t("punch.priority.normal")].join(" · ")}</span>
+              <span className="fld-muted">{[whereText || t("fld.noLocation"), fmt(t("fld.dueOn"), { date: data.defaultDueDate ? fmtShortDate(data.defaultDueDate) : "—" }), t("punch.priority.normal")].join(" · ")}</span>
             </button>
             {editLocation ? (
-              <input className="m-input fld-input" autoFocus value={place} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="fld-locations" maxLength={120} onBlur={() => setEditLocation(false)} />
+              <>
+                {places.length ? <PlacePicker places={places} value={chosenPlace} onChange={setPlaceCode} placeholder={t("common.placePh")} className="fld-input" autoFocus /> : null}
+                <SuggestInput className="fld-input" autoFocus={!places.length} value={place} onChange={setLocation} suggestions={data.suggestions.locations} exclude={placeTexts(places)} placeholder={t("punch.locationPh")} maxLength={120} onBlur={() => setEditLocation(false)} />
+              </>
             ) : (
-              <button type="button" className="fld-link" onClick={() => setEditLocation(true)}><MapPin size={14} /> {t("fld.changeLocation")}</button>
+              <button type="button" className="fld-link" onClick={() => setEditLocation(true)}><MapPin size={14} /> {t(places.length ? "fld.changePlace" : "fld.changeLocation")}</button>
             )}
-            <datalist id="fld-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
             <h3>{t("fld.assignTo")}</h3>
             {companies.length ? (
               <div className="fld-chips">
@@ -204,10 +219,12 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
 export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
   const { t, project, onNavigate } = ctx;
   const detail = usePunchItem(project.ItemId, id);
+  const list = usePunchList(project.ItemId);
   const action = usePunchAction(project.ItemId);
   const [reason, setReason] = useState<null | "sendBack" | "reopen">(null);
   const [why, setWhy] = useState("");
   const [comment, setComment] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const beforeInput = useRef<HTMLInputElement>(null);
   const afterInput = useRef<HTMLInputElement>(null);
   const d = detail.data;
@@ -242,6 +259,11 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
       ctx.toast(refusalText(e, t("common.error")), "warn");
       return false;
     }
+  };
+  const postComment = async () => {
+    if (!comment.trim() || busy) return;
+    const ok = await run({ action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: mentionIds(comment, mentioned) }, t("punch.commentPosted"));
+    if (ok) { setComment(""); setMentioned([]); }
   };
   const addPhotos = (role: "before" | "after", files: FileList | null) => {
     const good = [...(files ?? [])].filter((f) => !photoRefusal(f));
@@ -280,7 +302,7 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
 
         <h2 className="fld-item-title">{p.title}</h2>
         <div className="fld-muted fld-item-meta">
-          {[p.location, p.assigneeCompanyName].filter(Boolean).join(" · ")}{p.location || p.assigneeCompanyName ? " · " : ""}
+          {[placeLabel(p.placeCode, p.location, placesOf(list.data?.places)), p.assigneeCompanyName].filter(Boolean).join(" · ")}{p.placeCode || p.location || p.assigneeCompanyName ? " · " : ""}
           <DueLabel due={p.dueDate} done={!PUNCH_ACTIVE.includes(p.status)} today={d.today} t={t} />
         </div>
         {p.status === "inProgress" && p.lastRejectReason ? <Note tone="warn"><b>{t("punch.sentBackBecause")}</b> {p.lastRejectReason}</Note> : null}
@@ -298,12 +320,27 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           </button>
         ) : null}
 
+        <ChecklistBlock
+          t={t}
+          entries={p.checklist ?? []}
+          canSet={can.setChecklist}
+          canTick={can.tickChecklist}
+          templates={list.data?.checklistTemplates ?? []}
+          busy={busy}
+          big
+          fmtWhen={fmtWhen}
+          onTick={(e, done) => void run({ action: "tickChecklist", itemId: p.ItemId, entryId: e.id, done }, fmt(t(done ? "punch.checklistTicked" : "punch.checklistUnticked"), { number: p.number }))}
+          onSetLines={(lines) => run({ action: "setChecklist", itemId: p.ItemId, lines }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+          onApplyTemplate={(templateId) => run({ action: "applyTemplate", itemId: p.ItemId, templateId }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+        />
+
         <div className="fld-actions">
           {can.start ? <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}><Play size={20} /> {t("fld.startWork")}</button> : null}
           {can.addAfterPhoto ? <button type="button" className={cx("fld-big", after.length ? "fld-secondary" : "fld-primary")} disabled={busy} onClick={() => afterInput.current?.click()}><Camera size={20} /> {t(after.length ? "fld.anotherAfter" : "punch.addAfter")}</button> : null}
-          {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto} onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
-          {can.close ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto} onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}><ClipboardCheck size={20} /> {t("punch.action.close")}</button> : null}
+          {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
+          {can.close ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}><ClipboardCheck size={20} /> {t("punch.action.close")}</button> : null}
           {(can.markReady || can.close) && !can.hasAfterPhoto ? <p className="fld-muted fld-center">{afterGoingUp ? t("punch.afterUploading") : t("punch.afterFirstNote")}</p> : null}
+          {(can.markReady || can.close) && can.hasAfterPhoto && can.checklistOpen > 0 ? <p className="fld-muted fld-center">{fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 })} · {t("punch.checklistFirst")}</p> : null}
           {(can.sendBack || can.reopen) && !reason ? (
             <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => setReason(can.sendBack ? "sendBack" : "reopen")}><RotateCcw size={20} /> {t(can.sendBack ? "punch.action.sendBack" : "punch.action.reopen")}…</button>
           ) : null}
@@ -328,11 +365,11 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           <div className="fld-card fld-comments">
             <b>{fmt(t("punch.comments"), { count: d.comments.length })}</b>
             {d.comments.slice(-2).map((c) => (
-              <div key={c.ItemId} className="fld-comment"><small>{c.authorName} · {fmtWhen(c.postedAt)}</small><p>{c.body}</p></div>
+              <div key={c.ItemId} className="fld-comment"><small>{c.authorName} · {fmtWhen(c.postedAt)}</small><p><MentionText body={c.body} mentions={c.mentions ?? []} /></p></div>
             ))}
             {can.comment ? (
-              <form className="fld-inline" onSubmit={(e) => { e.preventDefault(); if (comment.trim()) void run({ action: "comment", itemId: p.ItemId, body: comment.trim() }, t("punch.commentPosted")).then((ok) => ok && setComment("")); }}>
-                <input className="m-input fld-input" value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t("punch.commentPh")} maxLength={2000} enterKeyHint="send" />
+              <form className="fld-inline" onSubmit={(e) => { e.preventDefault(); void postComment(); }}>
+                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} disabled={busy} big up onSubmit={() => void postComment()} />
                 <button type="submit" className="fld-icon-btn fld-icon-primary" aria-label={t("punch.post")} disabled={busy || !comment.trim()}><Send size={18} /></button>
               </form>
             ) : null}

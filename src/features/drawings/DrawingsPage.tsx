@@ -7,6 +7,7 @@
 // Deep links: /drawings/<sheetId> opens the current revision, ?rev=<n> an older one, ?pin=<id> a pin.
 // Not real yet: drawing sets up to 500 MB with automatic split (R2), the current set as a zip
 // (R2), compare (R2), markups and offline sheets (R3), punch pins (Phase 3 step 3).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Download, FileDown, FileText, FileUp, GitCompareArrows, LayoutGrid, List, Loader2, Map as MapIcon, MapPin, ScanText, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,6 +30,7 @@ import { SheetViewer } from "./SheetViewer";
 import { compareRevision } from "./compare";
 import "./DrawingsPage.css";
 import { SkeletonPage } from "../../shared/m/Skeleton";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 export type T = (key: TranslationKey) => string;
@@ -482,7 +484,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     <Dialog
       title={<span className="m-row"><FileUp size={18} /> {preset ? fmt(t("drw.up.titleRev"), { number: preset.sheetNumber }) : t("drw.up.title")}</span>}
       onClose={() => { if (!busy) onClose(); }}
-      size="xl"
+      size="lg"
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{t("drw.up.footer")}</span>
         <Button variant="secondary" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
@@ -498,7 +500,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
           onDragLeave={() => setOver(false)}
           onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) addFiles(Array.from(e.dataTransfer.files)); }}
         >
-          <FileUp size={26} />
+          <FileUp size={20} />
           <strong>{t("drw.up.drop")}</strong>
           <span className="m-small">{preset ? fmt(t("drw.up.dropRev"), { number: preset.sheetNumber }) : t("drw.up.dropHint")}</span>
           <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple={!preset} onChange={(e) => onPick(e.target.files)} disabled={busy} />
@@ -534,10 +536,10 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
                 <Field label={t("drw.f.title")}><input className="m-input" value={r.title} maxLength={120} disabled={infoLocked} onChange={(e) => update(r.key, { title: e.target.value })} /></Field>
                 <Field label={t("drw.f.discipline")}><Select value={r.discipline} onChange={(v) => update(r.key, { discipline: v })} options={disciplines.map((d) => d.name)} placeholder={t("drw.f.choose")} disabled={infoLocked} /></Field>
                 <Field label={t("drw.f.set")}>
-                  <input className="m-input" value={r.setName} maxLength={60} list="m-drw-sets" disabled={infoLocked} onChange={(e) => update(r.key, { setName: e.target.value })} />
+                  <SuggestInput value={r.setName} maxLength={60} suggestions={sets} disabled={infoLocked} onChange={(v) => update(r.key, { setName: v })} />
                 </Field>
                 <Field label={t("drw.f.rev")}><input className="m-input" value={r.revisionLabel} maxLength={8} disabled={locked} onChange={(e) => update(r.key, { revisionLabel: e.target.value.toUpperCase().replace(/\s+/g, "") })} /></Field>
-                <Field label={t("drw.f.issued")}><input className="m-input" type="date" value={r.issuedDate} max={register.today} disabled={locked} onChange={(e) => update(r.key, { issuedDate: e.target.value })} /></Field>
+                <Field label={t("drw.f.issued")}><DatePicker value={r.issuedDate} max={register.today} disabled={locked} onChange={(iso) => update(r.key, { issuedDate: iso })} /></Field>
               </div>
               <Field label={t("drw.f.note")}><input className="m-input" value={r.note} maxLength={300} disabled={locked} onChange={(e) => update(r.key, { note: e.target.value })} placeholder={t("drw.f.notePh")} /></Field>
               {designerOnly && existing && r.state !== "done" ? <span className="m-small m-muted">{t("drw.up.designerInfo")}</span> : null}
@@ -546,7 +548,6 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
             </div>
           );
         })}
-        <datalist id="m-drw-sets">{sets.map((s) => <option key={s} value={s} />)}</datalist>
         {rows.length === 0 && !refused.length ? <Note tone="info">{t("drw.up.rules")}</Note> : null}
       </div>
     </Dialog>

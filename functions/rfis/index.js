@@ -6,7 +6,7 @@
 //   { action: "list", projectId }                         -> { rfis, role, canCreate }
 //   { action: "get", projectId, rfiId }                   -> detail
 //   { action: "create", projectId, clientRequestId, submit, subject, question, suggestedAnswer?,
-//     priority?, discipline?, location?, dueDate?, assigneeUserIds, distributionUserIds,
+//     priority?, discipline?, location?, placeCode?, dueDate?, assigneeUserIds, distributionUserIds,
 //     costImpact?, scheduleImpact?, costImpactAmount?, scheduleImpactDays?, internalNote?,
 //     pin?: { sheetId, revisionIndex, x, y } }   ("New RFI here" on a drawing: the pin is saved with it)
 //                                                          -> detail (+ created: true)
@@ -202,16 +202,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -231,9 +253,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -362,6 +385,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -616,7 +669,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -668,42 +722,134 @@ const ACTIVE = ["open", "answered"];
 const ATTACHMENT_FIELDS = "attachments { fileId thumbnailFileId fileName contentType sizeBytes uploadedBy uploadedAt }";
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation role status";
 const RFI_FIELDS =
-  "ItemId projectId number seq version clientRequestId subject question suggestedAnswer status priority discipline location dueDate " +
+  "ItemId projectId number seq version clientRequestId subject question suggestedAnswer status priority discipline location placeCode dueDate " +
   "managerUserId assigneeUserIds distributionUserIds ballInCourtUserId ballInCourtCompanyId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt openedDate answeredDate closedDate closedByUserId " +
   "officialResponseId officialAnswerText costImpact scheduleImpact costImpactAmount scheduleImpactDays internalNote " +
   "responseCount lastResponseAt isVoided voidReason " + ATTACHMENT_FIELDS;
-const RESPONSE_FIELDS = "ItemId rfiId rfiNumber body authorUserId authorCompanyId authorName authorRole postedAt isOfficial markedOfficialByUserId markedOfficialAt isVoided " + ATTACHMENT_FIELDS;
+const RESPONSE_FIELDS = "ItemId rfiId rfiNumber body authorUserId authorCompanyId authorName authorRole postedAt isOfficial markedOfficialByUserId markedOfficialAt mentionUserIds isVoided " + ATTACHMENT_FIELDS;
 const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary reason fromStatus toStatus";
 
 const COST_FIELDS = ["costImpact", "scheduleImpact", "costImpactAmount", "scheduleImpactDays"];
 
-// ---------- dates (project timezone, weekends only; public holidays come with the calendar) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
-const weekday = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay();
+// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
+//
+// Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
+// Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
+
+const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
 function addDays(iso, n) {
-  const d = new Date(`${iso}T12:00:00Z`);
+  const d = dayOf(iso);
   d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  return isoOf(d);
 }
+
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
+}
+
+/** The same day if it is a working day, else the next one that is. */
 function nextWorkingDay(iso) {
-  let d = iso;
-  while (weekday(d) === 0 || weekday(d) === 6) d = addDays(d, 1);
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
   return d;
 }
+
+/** The same day if it is a working day, else the previous one that is. */
+function previousWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
+  return d;
+}
+
+/** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
+function addWorkingDays(iso, n) {
+  let d = String(iso).slice(0, 10);
+  let left = Math.abs(Number(n) || 0);
+  const step = n < 0 ? -1 : 1;
+  let guard = 0;
+  while (left > 0 && guard++ < 5000) {
+    d = addDays(d, step);
+    if (isWorkingDay(d)) left -= 1;
+  }
+  return d;
+}
+
+/** Working days after `from` up to and including `to` (0 when `to` is not later). */
+function workingDaysBetween(from, to) {
+  let count = 0;
+  let d = String(from).slice(0, 10);
+  const end = String(to).slice(0, 10);
+  let guard = 0;
+  while (d < end && guard++ < 20000) {
+    d = addDays(d, 1);
+    if (isWorkingDay(d)) count += 1;
+  }
+  return count;
+}
+
+// ---------- places (Project settings › Places): the Building › Level › Room tree ----------
+// Punch items, RFIs and crew rows carry a place's code; the name and the path are looked up when shown.
+const PLACES_FIELDS = "places { code name level parentCode sortOrder }";
+const PLACE_CODE = /^[A-Z0-9][A-Z0-9.\-]{0,23}$/;
+const MAX_PLACES = 500;
+
+/** The places a project's settings carry, cleaned and in order. */
+function sitePlacesOf(settings) {
+  const rows = Array.isArray(settings?.places) ? settings.places : [];
+  return rows
+    .filter((p) => p && typeof p.code === "string" && p.code)
+    .map((p) => ({ code: String(p.code), name: String(p.name ?? ""), level: Number(p.level) || 1, parentCode: String(p.parentCode ?? ""), sortOrder: Number(p.sortOrder) || 0 }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+/** A place code someone chose: "" clears it; anything else must be in the project's tree. */
+function placeCodeInput(value, places) {
+  const code = String(value ?? "").trim().toUpperCase().slice(0, 24);
+  if (!code) return "";
+  if (!places.some((p) => p.code === code)) throw new Refused("BAD_PLACE", `"${code}" is not one of this project's places. The project manager keeps the tree in Project settings.`);
+  return code;
+}
+
+/** "Building A › Level 2 › Room 2.04" for a code ("" when unknown). */
+function placePathOf(code, places) {
+  const byCode = new Map(places.map((p) => [p.code, p]));
+  const parts = [];
+  let cur = byCode.get(code);
+  let guard = 0;
+  while (cur && guard++ < 5) {
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parentCode ? byCode.get(cur.parentCode) : undefined;
+  }
+  return parts.join(" › ");
+}
+// <<< shared calendar
 
 // ---------- who is asking, on which project ----------
 async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone", me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone settings { ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -713,7 +859,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   if (!mine) throw new Refused("NOT_ON_PROJECT", "You're not on this project's team. RFIs are open to the project team only.");
   const archived = project.status === "archived";
   if (write && archived) throw new Refused("ARCHIVED", "This project is archived and read-only.");
-  return { me, project, projectId: id, active, mine, role: mine.role, archived, today: todayIn(project.timezone) };
+  return { me, project, projectId: id, active, mine, role: mine.role, archived, today: todayIn(project.timezone), sitePlaces: sitePlacesOf(project.settings) };
 }
 
 const memberOf = (c, userId) => c.active.find((r) => r.userId === userId);
@@ -727,7 +873,9 @@ function involved(r, c) {
 // `c.answered` (roles that see only what involves them): RFIs that the caller or their company
 // has responded to. Someone who answered keeps seeing the RFI after the ball moves on.
 function canSee(r, c) {
-  if (r.status === "draft") return r.createdByUserId === c.me.userId || projectCan(c.role, "rfi.edit");
+  // A draft voided before it was submitted never got a number: it stays as private as the draft was
+  // (an owner saw "Test draft - to be voided" in the list, 7 Dec 2026).
+  if (r.status === "draft" || (r.status === "void" && !r.number)) return r.createdByUserId === c.me.userId || projectCan(c.role, "rfi.edit");
   if (projectCan(c.role, "rfi.view")) return true;
   if (projectCan(c.role, "rfi.view_involved")) {
     return involved(r, c) || (Boolean(r.createdByCompanyId) && r.createdByCompanyId === c.mine.companyId) || Boolean(c.answered?.has(r.ItemId));
@@ -743,6 +891,32 @@ async function loadAnswered(db, c, rfiId) {
   const company = c.mine.companyId;
   c.answered = new Set(rows.filter((x) => !x.isVoided && (x.authorUserId === c.me.userId || (company && x.authorCompanyId === company))).map((x) => x.rfiId));
 }
+
+// ---------- @mentions in responses (Block A, part 3) ----------
+// The people a response may mention: everyone on the team who can open this RFI (the general
+// contractor, the designers and owner who read every RFI, and the subcontractor people it involves).
+function mentionable(c, r) {
+  return c.active
+    .filter((m) => canSee(r, { me: { userId: m.userId }, role: m.role, mine: m }))
+    .map((m) => ({ userId: m.userId, displayName: m.displayName ?? "", role: m.role, companyName: m.companyName ?? "" }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+const MAX_MENTIONS = 10;
+// Cleans what the browser sent: ids as strings, no doubles, at most ten, each a person who can open
+// the RFI; anyone else is refused by name.
+function mentionsInput(raw, c, r) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((v) => String(v ?? "").trim()).filter(Boolean))];
+  if (ids.length > MAX_MENTIONS) throw new Refused("TOO_MANY_MENTIONS", `At most ${MAX_MENTIONS} people can be mentioned in one response.`);
+  const allowed = new Set(mentionable(c, r).map((p) => p.userId));
+  for (const id of ids) {
+    if (allowed.has(id)) continue;
+    const who = memberOf(c, id)?.displayName || "That person";
+    throw new Refused("CANT_MENTION", `${who} can't open ${r.number || "this RFI"}, so can't be mentioned on it.`);
+  }
+  return ids;
+}
+// The mentions of one stored response, with today's names (someone who left the team is dropped).
+const mentionsOf = (c, row) => (Array.isArray(row.mentionUserIds) ? row.mentionUserIds : []).filter(Boolean).map((id) => memberOf(c, id)).filter(Boolean).map((m) => ({ userId: m.userId, displayName: m.displayName ?? "" }));
 
 function abilities(r, c) {
   const u = c.me.userId;
@@ -803,6 +977,7 @@ function rfiInput(args, base, c, { submit }) {
     priority: has("priority") ? String(args.priority) : base.priority ?? "normal",
     discipline: has("discipline") ? text(args.discipline, 60) : base.discipline ?? "",
     location: has("location") ? text(args.location, 120) : base.location ?? "",
+    placeCode: has("placeCode") ? placeCodeInput(args.placeCode, c.sitePlaces) : base.placeCode ?? "",
     dueDate: has("dueDate") ? String(args.dueDate ?? "") : base.dueDate ?? "",
     assigneeUserIds: people(c, args.assigneeUserIds, { label: "assignees", max: 10, allowOwner: false }) ?? base.assigneeUserIds ?? [],
     distributionUserIds: people(c, args.distributionUserIds, { label: "the distribution list", max: 50, allowOwner: true }) ?? base.distributionUserIds ?? []
@@ -885,7 +1060,8 @@ async function detail(db, c, rfiOrId) {
     rfi: present(r, c),
     can: abilities(r, c),
     files: await fileLinksFor(db, r, responses),
-    responses: responses.map(({ tenantRole: _t, ...x }) => x),
+    responses: responses.map(({ tenantRole: _t, ...x }) => ({ ...x, mentions: mentionsOf(c, x) })),
+    people: mentionable(c, r),
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus }))
@@ -983,6 +1159,12 @@ function notices(c, before, r, event, extra) {
       : r.status === "answered" ? `${num} was answered: please review and close`
       : `${num} is waiting for you`;
     add(r.ballInCourtUserId, "turn", title, `${r.subject}${due} · from ${who}${why}${files}`, true);
+  }
+  // Named with @ in a response: a bell and an email with the words.
+  if (extra.mentionUserIds?.length) {
+    const words = String(extra.body ?? "");
+    const quote = words ? ` · “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”` : "";
+    for (const u of extra.mentionUserIds) add(u, "mention", `${who} mentioned you on ${num}`, `${r.subject}${quote}${files}`, true);
   }
   if (event === "answered") add(r.createdByUserId, "decided", `Your ${num} was answered`, `${r.subject} · answered by ${extra.answeredBy || who}${files}`, true);
   if (event === "closed") add(r.createdByUserId, "decided", `Your ${num} was closed`, `${r.subject} · closed by ${who}`, true);
@@ -1235,6 +1417,7 @@ async function respond(db, me, args) {
   if (!body && (official || !attachments.length)) throw new Refused("BAD_BODY", official ? "Write the answer before marking it official." : "Write a response or add a file first.");
   if (body.length > 10000) throw new Refused("TOO_LONG", "A response can be at most 10 000 characters.");
   if (official && !(can.markOfficial || can.markOfficialOwn)) throw new Refused("OFFICIAL_NOT_ALLOWED", "Your role can't mark an answer as official.");
+  const mentionUserIds = mentionsInput(args.mentionUserIds, c, r);
   const now = new Date().toISOString();
   const responseId = await db.insert("RfiResponse", {
     tenantRole: me.tenantRole,
@@ -1250,6 +1433,7 @@ async function respond(db, me, args) {
     isOfficial: false,
     source: "app",
     attachments,
+    mentionUserIds,
     isVoided: false
   });
   const response = { ItemId: responseId, body, authorUserId: me.userId };
@@ -1270,7 +1454,7 @@ async function respond(db, me, args) {
   }
   const [, notified] = await Promise.all([
     history(db, c, r, official ? "answeredOfficially" : "responded", (official ? `${actor(c)} answered ${label(r)} and marked the answer official` : `${actor(c)} responded`) + withFiles(attachments.length), official ? { toStatus: "answered" } : {}),
-    tell(db, c, before, r, official ? "answered" : "responded", { files: attachments.length })
+    tell(db, c, before, r, official ? "answered" : "responded", { files: attachments.length, mentionUserIds, body })
   ]);
   return { ...(await detail(db, c, r)), notified };
 }
@@ -1424,20 +1608,10 @@ const REMINDER_HOUR = 7;
 const DUE_SOON_DAYS = 2;
 const REMINDER_BUDGET_MS = 22_000;
 
-function workingDaysBetween(from, to) {
-  let count = 0;
-  let d = String(from).slice(0, 10);
-  const end = String(to).slice(0, 10);
-  while (d < end) {
-    d = addDays(d, 1);
-    if (weekday(d) !== 0 && weekday(d) !== 6) count += 1;
-  }
-  return count;
-}
 
 function hourIn(timeZone) {
   try {
-    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "UTC", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
   } catch {
     return new Date().getUTCHours();
   }
@@ -1504,7 +1678,7 @@ async function remindProject(db, project, rfis, now, out, options) {
         ButtonLabel: kind === "rfi.digest" ? "Open the overdue RFIs" : "Open the RFI",
         ButtonUrl: `${db.appUrl}${link}`,
         SettingsUrl: `${db.appUrl}/inbox?tab=settings`
-      }).then(() => { out.email += 1; }));
+      }, tenantRole).then(() => { out.email += 1; }));
     }
     for (const x of await Promise.allSettled(tasks)) if (x.status === "rejected") out.failed.push(String(x.reason?.message ?? x.reason).slice(0, 200));
   };
@@ -1557,11 +1731,11 @@ async function runReminders(ctx, options = {}) {
     );
     const open = (data?.getRfis?.items ?? []).filter((r) => r.status === "open" && r.dueDate);
     if (!open.length) return out;
-    const projects = await db.listAll("Project", "ItemId number name status timezone");
+    const projects = await db.listAll("Project", `ItemId number name status timezone`);
     for (const project of projects) {
       if (project.status === "archived") continue;
       const today = todayIn(project.timezone);
-      if (!options.anyTime && (weekday(today) === 0 || weekday(today) === 6)) continue;
+      if (!options.anyTime && !isWorkingDay(today)) continue;
       if (!options.anyTime && hourIn(project.timezone) < REMINDER_HOUR) continue;
       const rfis = open.filter((r) => r.tenantRole === project.tenantRole && r.projectId === project.ItemId);
       if (!rfis.length) continue;

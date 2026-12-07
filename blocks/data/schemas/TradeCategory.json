@@ -1,0 +1,27 @@
+{
+  "schemaName": "TradeCategory",
+  "collectionName": "TradeCategorys",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "code",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "name",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "colour",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "isActive",
+      "type": "Boolean",
+      "isArray": false
+    }
+  ]
+}

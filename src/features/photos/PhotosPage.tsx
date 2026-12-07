@@ -9,6 +9,7 @@
 // sheet pins for photos not on a daily log (a log photo is pinned with "Pin on a drawing"),
 // linking an existing photo to another record (R2), download as a zip (R2), Draft RFI from a
 // photo (R3), uploads that continue after the app is closed (R2, PWA).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, ChevronLeft, ChevronRight, CloudUpload, Download, Image as ImageIcon, ImagePlus, Link2, Loader2, MapPin, RotateCcw, Sparkles,
@@ -37,6 +38,8 @@ import {
 import type { LinkableRfi, Photo, QueueItem } from "./photosApi";
 import "./PhotosPage.css";
 import { Sk, SkGallery, SkeletonPage } from "../../shared/m/Skeleton";
+import { SuggestInput } from "../../shared/m/SuggestInput";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -52,7 +55,7 @@ const dayOf = (iso: string) => {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-const timeOf = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit" });
 const titleOf = (p: Photo) => p.caption || p.fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
 const splitTags = (text: string) => text.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
 
@@ -197,7 +200,7 @@ function PhotosView({ projectId, openId, onNavigate, toast, t }: { projectId: st
         const g = out.find((x) => x.key === day);
         if (g) g.items.push(p);
         else {
-          const label = `${new Date(`${day}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long" })} · ${fmtDate(`${day}T12:00:00`)}`;
+          const label = `${new Date(`${day}T12:00:00`).toLocaleDateString(uiLocale(), { weekday: "long" })} · ${fmtDate(`${day}T12:00:00`)}`;
           out.push({ key: day, title: day === today ? `${label} · ${t("photo.today")}` : label, items: [p] });
         }
       }
@@ -284,8 +287,9 @@ function PhotosView({ projectId, openId, onNavigate, toast, t }: { projectId: st
 
       <div className="m-pho-filters">
         <SearchInput value={q} onChange={setQ} placeholder={t("photo.search")} />
-        <input className="m-input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label={t("photo.from")} title={t("photo.from")} />
-        <input className="m-input" type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label={t("photo.to")} title={t("photo.to")} />
+        {/* A range: To cannot be before From, and From cannot be after To. */}
+        <DatePicker value={from} max={to || undefined} onChange={(iso) => setFrom(iso)} aria-label={t("photo.from")} />
+        <DatePicker value={to} min={from || undefined} onChange={(iso) => setTo(iso)} aria-label={t("photo.to")} />
         <Select value={loc} onChange={setLoc} options={locations} placeholder={t("photo.allLocations")} />
         <Select value={tag} onChange={setTag} options={allTags.map((x) => ({ value: x, label: `#${x}` }))} placeholder={t("photo.allTags")} />
         <Select value={author} onChange={setAuthor} options={authors} placeholder={t("photo.allAuthors")} />
@@ -315,8 +319,7 @@ function PhotosView({ projectId, openId, onNavigate, toast, t }: { projectId: st
           <b>{fmt(t("photo.selected"), { count: sel.length })}</b>
           <span style={{ flex: 1 }} />
           <Tag size={15} />
-          <input className="m-input" value={bulkTag} onChange={(e) => setBulkTag(e.target.value)} placeholder={t("photo.addTagBulk")} list="m-pho-taglist" onKeyDown={(e) => { if (e.key === "Enter") applyBulkTag(); }} disabled={!can.upload} />
-          <datalist id="m-pho-taglist">{allTags.map((x) => <option key={x} value={x} />)}</datalist>
+          <SuggestInput value={bulkTag} onChange={setBulkTag} suggestions={allTags} placeholder={t("photo.addTagBulk")} onKeyDown={(e) => { if (e.key === "Enter") applyBulkTag(); }} disabled={!can.upload} />
           <Button small onClick={applyBulkTag} disabled={!bulkTag.trim() || !can.upload || action.isPending} title={can.upload ? undefined : t("photo.ownerNoTag")}>{t("photo.tag")}</Button>
           <Button small variant="secondary" icon={<Download size={14} />} disabled title={t("photo.zipLater")}>{t("photo.download")} <ReleaseTag release="R2" /></Button>
           <Button small variant="secondary" icon={<X size={14} />} onClick={() => setSel([])}>{t("photo.clear")}</Button>
@@ -617,8 +620,7 @@ function Lightbox({ projectId, photo, previewUrl, index, total, myCompanyId, can
           </div>
           {editable ? (
             <div className="m-row">
-              <input className="m-input" value={newTag} onChange={(e) => setNewTag(e.target.value)} placeholder={t("photo.addTag")} list="m-pho-taglist-light" onKeyDown={(e) => { if (e.key === "Enter") addTag(); }} />
-              <datalist id="m-pho-taglist-light">{allTags.filter((x) => !photo.tags.includes(x)).map((x) => <option key={x} value={x} />)}</datalist>
+              <SuggestInput value={newTag} onChange={setNewTag} suggestions={allTags} exclude={photo.tags} placeholder={t("photo.addTag")} onKeyDown={(e) => { if (e.key === "Enter") addTag(); }} />
               <Button small onClick={addTag} disabled={!newTag.trim() || action.isPending}>{t("photo.add")}</Button>
             </div>
           ) : !photo.removed ? <span className="m-muted m-small">{t("photo.viewOnly")}</span> : null}
@@ -729,8 +731,7 @@ function UploadPhotosDialog({ t, rfis, locations, allTags, onClose, onStart }: {
         ) : null}
         <div className="m-form">
           <Field label={t("photo.location")}>
-            <input className="m-input" maxLength={120} value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("photo.locationPlaceholder")} list="m-pho-loclist" />
-            <datalist id="m-pho-loclist">{locations.map((x) => <option key={x} value={x} />)}</datalist>
+            <SuggestInput maxLength={120} value={location} onChange={setLocation} suggestions={locations} placeholder={t("photo.locationPlaceholder")} />
           </Field>
           <Field label={t("photo.tags")} hint={t("photo.tagsHint")}>
             <input className="m-input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder={allTags.slice(0, 3).join(", ") || t("photo.tagsPlaceholder")} />

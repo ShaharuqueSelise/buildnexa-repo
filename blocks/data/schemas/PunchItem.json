@@ -64,6 +64,11 @@
       "isArray": false
     },
     {
+      "name": "placeCode",
+      "type": "String",
+      "isArray": false
+    },
+    {
       "name": "dueDate",
       "type": "String",
       "isArray": false
@@ -177,6 +182,11 @@
       "name": "pinId",
       "type": "ID",
       "isArray": false
+    },
+    {
+      "name": "checklist",
+      "type": "ChecklistEntry",
+      "isArray": true
     },
     {
       "name": "notifyPending",

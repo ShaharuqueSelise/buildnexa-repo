@@ -35,6 +35,7 @@ import type { Revision, SheetDetail, SheetPin } from "./drawingsApi";
 import { DEFAULT_SET, UploadDialog, errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
 import { SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 const PAPER_W = 1200; // the page's width on the stage at 100 %; its height follows the page size
 const RFI_TONE: Record<string, Tone> = { draft: "gray", open: "blue", answered: "amber", closed: "green" };
@@ -47,8 +48,8 @@ const statusOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.badge") : t((
 const labelOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.label") : p.number || t(isPunch(p) ? "drw.v.newPunch" : "drw.v.draftRfi"));
 /** "a site photo" for photo pins in toasts, the record number for the rest. */
 const nameOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.aPhoto") : p.number);
-const dayOf = (iso?: string) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
-const whenOf = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+const dayOf = (iso?: string) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
+const whenOf = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
 type View = { s: number; tx: number; ty: number };
 type SideTab = "revisions" | "changes" | "pins" | "info";
@@ -154,11 +155,11 @@ function PinMarker({ pin, selected, scale, paperW, paperH, warn, onSelect }: {
     <button
       type="button"
       className={cx("m-drw-pin", isPhoto(pin) ? "m-drw-pin-photo" : isPunch(pin) ? "m-drw-pin-punch" : "m-drw-pin-rfi", pin.closed && "m-drw-pin-closed", selected && "m-drw-pin-sel", pin.saving && "m-drw-pin-saving")}
-      style={{ left: pin.x * paperW, top: pin.y * paperH, transform: `translate(-50%, -100%) scale(${1 / scale})` }}
+      style={{ left: pin.x * paperW, top: pin.y * paperH, transform: `translate(-50%, -100%) scale(${1 / scale})`, ...(isPunch(pin) && pin.tradeColour ? { color: pin.tradeColour } : {}) }}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => { e.stopPropagation(); onSelect(); }}
-      title={isPhoto(pin) ? `${pin.title || "Photo"} · ${dayOf(pin.logDate)}` : `${pin.number} · ${pin.title}`}
+      title={isPhoto(pin) ? `${pin.title || "Photo"} · ${dayOf(pin.logDate)}` : `${pin.number}${pin.trade ? ` · ${pin.trade} ${pin.tradeName ?? ""}`.trimEnd() : ""} · ${pin.title}`}
       aria-label={isPhoto(pin) ? `Photo ${pin.title}` : `${pin.number} ${pin.title}`}
     >
       <svg width={28} height={34} viewBox="0 0 28 34"><path d="M14 33 C14 33 2 20 2 12 A12 12 0 0 1 26 12 C26 20 14 33 14 33 Z" fill="currentColor" stroke="#fff" strokeWidth={2} /></svg>
@@ -651,12 +652,13 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                 ) : selected ? (
                   <>
                     <div className="m-drw-pop-head">
-                      <span className="m-row">{isPunch(selected) ? <ClipboardCheck size={16} color={PIN_COLOR.punchItem} /> : <FileQuestion size={16} color={PIN_COLOR.rfi} />}<b>{labelOf(t, selected)}</b></span>
+                      <span className="m-row">{isPunch(selected) ? <ClipboardCheck size={16} color={selected.tradeColour || PIN_COLOR.punchItem} /> : <FileQuestion size={16} color={PIN_COLOR.rfi} />}<b>{labelOf(t, selected)}</b></span>
                       <Badge tone={toneOf(selected)}>{statusOf(t, selected)}</Badge>
                     </div>
                     <div className="m-strong">{selected.title}</div>
                     <KeyValue items={[
                       ...(isPunch(selected) ? [[t("drw.v.company"), selected.companyName || <span className="m-muted">—</span>] as [string, ReactNode]] : []),
+                      ...(isPunch(selected) && selected.trade ? [[t("punch.trade"), <span key="tr" className="m-row" style={{ gap: 6 }}><span className="m-dot" style={{ background: selected.tradeColour || PIN_COLOR.punchItem }} />{selected.trade} · {selected.tradeName}</span>] as [string, ReactNode]] : []),
                       [t("drw.v.ball"), selected.ballInCourtName || <span className="m-muted">—</span>],
                       [t("drw.v.due"), selected.dueDate ? fmtDate(selected.dueDate) : <span className="m-muted">—</span>],
                       [t("drw.v.placedBy"), selected.createdByName ? `${selected.createdByName} · ${fmt(t("drw.rev"), { label: revisions.find((r) => r.revisionIndex === selected.fromRevisionIndex)?.revisionLabel ?? "?" })}` : <span className="m-muted">—</span>]
@@ -780,13 +782,13 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                 <div className="m-drw-list">
                   {shown.map((p) => (
                     <button key={p.ItemId} type="button" className={cx("m-drw-item", p.ItemId === selPin && "m-drw-item-on")} onClick={() => { setDraft(null); setSelPin(p.ItemId); focusOn(p.x, p.y); }}>
-                      <span className="m-drw-dotpin" style={{ background: PIN_COLOR[p.type], opacity: p.closed ? 0.5 : 1 }} />
+                      <span className="m-drw-dotpin" style={{ background: (isPunch(p) && p.tradeColour) || PIN_COLOR[p.type], opacity: p.closed ? 0.5 : 1 }} />
                       <span style={{ minWidth: 0 }}>
                         <span className="m-drw-item-title">{labelOf(t, p)}{p.title ? ` · ${p.title}` : ""}</span>
                         <span className="m-small m-muted">
                           {p.saving ? t("drw.v.saving")
                             : isPhoto(p) ? [fmt(t("drw.photo.logOf"), { date: dayOf(p.logDate) }), p.takenByName ?? ""].filter(Boolean).join(" · ")
-                            : [p.dueDate ? fmt(t("drw.v.dueOn"), { date: fmtShortDate(p.dueDate) }) : "", isPunch(p) ? p.companyName ?? "" : p.dueDate ? "" : p.ballInCourtName].filter(Boolean).join(" · ")}
+                            : [isPunch(p) && p.trade ? `${p.trade} ${p.tradeName ?? ""}`.trim() : "", p.dueDate ? fmt(t("drw.v.dueOn"), { date: fmtShortDate(p.dueDate) }) : "", isPunch(p) ? p.companyName ?? "" : p.dueDate ? "" : p.ballInCourtName].filter(Boolean).join(" · ")}
                           {outOfPlace(p) ? ` · ${t("drw.v.checkSpot")}` : ""}
                         </span>
                       </span>

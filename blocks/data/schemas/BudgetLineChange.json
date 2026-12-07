@@ -1,0 +1,57 @@
+{
+  "schemaName": "BudgetLineChange",
+  "collectionName": "BudgetLineChanges",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "key",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "kind",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "budgetLineId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "costCodeId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "changeOrderId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "changeOrderNumber",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "amount",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "appliedAt",
+      "type": "DateTime",
+      "isArray": false
+    }
+  ]
+}

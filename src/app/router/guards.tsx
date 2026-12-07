@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { useAuth } from "../providers/AuthProvider";
-import { AuthSkeleton, ShellSkeleton } from "../layout/ShellSkeleton";
+import { AuthSkeleton } from "../../features/auth/AuthLayout";
+import { ShellSkeleton } from "../layout/ShellSkeleton";
 
 type GuardProps = { children: ReactNode; onNavigate: (path: string) => void };
 

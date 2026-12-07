@@ -1,9 +1,19 @@
-// RFIs: every read and write goes through the rfis Function (functions/rfis), because only the
-// Function can check project membership and strip cost fields and internal notes for roles that
-// may not see them. Every change answers with the RFI's full detail, which goes straight into the
-// cache, so the screen updates without a second call.
+// RFIs. The list is read two ways:
+// - The company's own staff (PMs, superintendents, document controllers) read it straight from the
+//   Data Gateway with their own token: the Rfi access rules let staff and company admins read their
+//   company's rows, and those project roles see every RFI, cost and internal notes, so nothing has
+//   to be hidden on the way. It answers in well under a second instead of waiting in the Function
+//   queue. The same visibility rule as the Function applies to drafts (creator, or roles that edit).
+// - Partners (subcontractors, designers, owners) read through the rfis Function, which hides cost
+//   and notes and RFIs they aren't involved in.
+// The detail and every write stay on the Function (functions/rfis): it checks project membership,
+// hands out file links and records history. Every change answers with the RFI's full detail, which
+// goes straight into the cache, so the screen updates without a second call.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
+import { projectCan } from "../../lib/permissions";
+import { useWorkspace } from "../projects/projectsApi";
 import type { Attachment, FileLinks, NewAttachment, UploadRequest, UploadSlot } from "../files/files";
 
 export type RfiStatus = "draft" | "open" | "answered" | "closed" | "void";
@@ -22,6 +32,8 @@ export type RfiRow = {
   priority?: "low" | "normal" | "high";
   discipline?: string;
   location?: string;
+  /** A place code from Project settings › Places (Block E, Part 1). */
+  placeCode?: string;
   dueDate?: string;
   managerUserId?: string;
   assigneeUserIds?: string[];
@@ -63,7 +75,12 @@ export type RfiResponseRow = {
   isOfficial?: boolean;
   markedOfficialAt?: string;
   attachments?: Attachment[];
+  /** The people named with @ in the response (names as on the team today). */
+  mentions?: { userId: string; displayName: string }[];
 };
+
+/** Someone a response may mention: a person on the team who can open the RFI. */
+export type RfiPerson = { userId: string; displayName: string; role: string; companyName: string };
 
 export type RfiHistoryRow = {
   ItemId: string;
@@ -90,7 +107,7 @@ export type RfiCan = {
 };
 
 /** `files`: download links for the RFI's and its responses' files (they run out after an hour). */
-export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; history: RfiHistoryRow[]; files?: FileLinks };
+export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; people?: RfiPerson[]; history: RfiHistoryRow[]; files?: FileLinks };
 /** Who was told about a change (the Function sends the bell and emails itself). */
 export type RfiNotified = { bell: number; email: number; failed: string[] };
 export type RfiList = { role: string; canCreate: boolean; seesCost: boolean; seesInternal: boolean; rfis: RfiRow[] };
@@ -103,6 +120,7 @@ export type RfiInput = {
   priority: "low" | "normal" | "high";
   discipline: string;
   location: string;
+  placeCode?: string;
   dueDate: string;
   assigneeUserIds: string[];
   distributionUserIds: string[];
@@ -120,11 +138,55 @@ const detailKey = (projectId?: string, rfiId?: string) => ["rfi", projectId ?? "
 
 const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.rfis, body);
 
+// The same fields the Function's list returns (functions/rfis RFI_FIELDS, without the tag and the
+// request id), so both paths give the screens the same rows.
+const RFI_LIST_FIELDS =
+  "ItemId projectId number seq version subject question suggestedAnswer status priority discipline location placeCode dueDate " +
+  "managerUserId assigneeUserIds distributionUserIds ballInCourtUserId ballInCourtCompanyId ballInCourtName ballInCourtRole " +
+  "createdByUserId createdByCompanyId createdByName createdAt openedDate answeredDate closedDate closedByUserId " +
+  "officialResponseId officialAnswerText costImpact scheduleImpact costImpactAmount scheduleImpactDays internalNote " +
+  "responseCount lastResponseAt isVoided voidReason attachments { fileId thumbnailFileId fileName contentType sizeBytes uploadedBy uploadedAt }";
+const LIST_QUERY = `query rfiList($input: DynamicQueryInput) { getRfis(input: $input) { items { ${RFI_LIST_FIELDS} } } }`;
+
+type ListResponse = { data?: { getRfis?: { items?: RfiRow[] } }; errors?: { message?: string }[] };
+
+/** Staff path: one gateway read of the project's RFIs with the signed-in person's token. */
+async function loadRfisDirect(projectId: string, role: string, myUserId: string, archived: boolean): Promise<RfiList> {
+  const res = (await blocksClient.data.graphql({
+    operationName: "rfiList",
+    query: LIST_QUERY,
+    variables: { input: { pageNo: 1, pageSize: 1000, filter: JSON.stringify({ projectId }) } }
+  })) as ListResponse;
+  if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+  const rows = (res.data?.getRfis?.items ?? []).filter((r) => r.projectId === projectId);
+  // Drafts: only their creator and the roles that edit RFIs see them (the Function's canSee).
+  const canEdit = projectCan(role, "rfi.edit");
+  return {
+    role,
+    canCreate: !archived && projectCan(role, "rfi.create"),
+    seesCost: true,
+    seesInternal: true,
+    rfis: rows.filter((r) => r.status !== "draft" || r.createdByUserId === myUserId || canEdit)
+  };
+}
+
 export function useRfiList(projectId?: string) {
+  const { query: ws, roles, myUserId } = useWorkspace();
+  const isStaff = roles?.some((r) => r === "staff" || r === "company-admin") ?? false;
+  const project = ws.data?.projects.find((p) => p.ItemId === projectId);
+  const myRole = ws.data?.team.find((r) => r.projectId === projectId && r.userId === myUserId && r.status === "active")?.role;
+  // Straight from the gateway only for roles that see everything (cost and notes included), so
+  // nothing has to be hidden client-side; everyone else goes through the Function as before.
+  const direct = isStaff && Boolean(myRole) && projectCan(myRole, "rfi.view") && projectCan(myRole, "rfi.see_cost") && projectCan(myRole, "rfi.see_internal");
+  // Staff wait for the workspace read (the fast one) before choosing a path, so the choice is final.
+  const ready = Boolean(projectId && FUNCTIONS.rfis) && roles !== undefined && (!isStaff || ws.isFetched);
   return useQuery({
     queryKey: listKey(projectId),
-    queryFn: () => call<RfiList>({ action: "list", projectId }),
-    enabled: Boolean(projectId && FUNCTIONS.rfis)
+    queryFn: () =>
+      direct && projectId && myRole
+        ? loadRfisDirect(projectId, myRole, myUserId, project?.status === "archived")
+        : call<RfiList>({ action: "list", projectId }),
+    enabled: ready
   });
 }
 
@@ -144,7 +206,7 @@ type ActionBody =
   | { action: "edit"; rfiId: string; changes: Partial<RfiInput> }
   | { action: "submit"; rfiId: string }
   | { action: "reassign"; rfiId: string; toUserId: string; note?: string }
-  | { action: "respond"; rfiId: string; body: string; asOfficial?: boolean; attachments?: NewAttachment[] }
+  | { action: "respond"; rfiId: string; body: string; asOfficial?: boolean; attachments?: NewAttachment[]; mentionUserIds?: string[] }
   | { action: "markOfficial"; rfiId: string; responseId: string }
   | { action: "askAgain"; rfiId: string; reason: string }
   | { action: "close"; rfiId: string }

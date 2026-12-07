@@ -18,6 +18,6 @@
 
 @media (max-width: 880px) {
   .m-inbox-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .m-inbox-icon { display: none; }
+  .m-inbox-icon { border-radius: 10px; display: none; }
   .m-inbox-c { width: 70px; }
 }

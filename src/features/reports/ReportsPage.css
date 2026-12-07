@@ -1,0 +1,28 @@
+/* Reports & exports (Block B, part 1). Prefix: m-reports- (from mock/src/mock/pages/Reports.css). */
+.m-reports-list { display: grid; }
+.m-reports-item { align-items: center; border-top: 1px solid hsl(var(--border)); display: grid; gap: 12px; grid-template-columns: 38px minmax(0, 1fr) auto; padding: 12px 0; }
+.m-reports-item:first-child { border-top: 0; padding-top: 0; }
+.m-reports-item:last-child { padding-bottom: 0; }
+.m-reports-icon { border-radius: 10px; display: grid; height: 38px; place-items: center; width: 38px; }
+.m-reports-text { display: grid; gap: 2px; min-width: 0; }
+.m-reports-text b { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; }
+.m-reports-act { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.m-reports-act .m-input { max-width: 220px; width: auto; }
+.m-reports-busy { color: hsl(var(--muted-foreground)); font-size: 12.5px; }
+
+.m-reports-table td { vertical-align: top; }
+.m-reports-row-hl td { background: hsl(var(--m-amber-bg)); }
+.m-reports-name { display: grid; gap: 2px; }
+.m-reports-name b { font-weight: 600; }
+.m-reports-name span { color: hsl(var(--muted-foreground)); font-size: 12px; }
+.m-reports-sentto { color: hsl(var(--muted-foreground)); font-size: 12px; max-width: 260px; }
+.m-reports-notice { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+
+.m-reports-people { display: grid; gap: 6px; max-height: 300px; overflow: auto; }
+.m-reports-person { align-items: center; display: flex; gap: 8px; }
+.m-reports-person small { color: hsl(var(--muted-foreground)); }
+
+@media (max-width: 880px) {
+  .m-reports-item { grid-template-columns: 38px minmax(0, 1fr); }
+  .m-reports-act { grid-column: 1 / -1; justify-content: flex-start; }
+}

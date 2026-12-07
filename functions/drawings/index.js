@@ -230,16 +230,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -259,9 +281,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -390,6 +413,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -644,7 +697,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -688,6 +742,81 @@ function mayHoldProjectRole(companyRelation, projectRole) {
 }
 // <<< shared
 
+// >>> shared trades: functions/_shared/trades.js (copied by tools/sync-functions.mjs, do not edit here)
+// Trade categories (Block A, Part 1): the per-project list a punch item's `trade` code comes from,
+// kept in Project.settings.trades (TradeCategory Dto: code, name, colour, isActive). A project
+// without a list uses DEFAULT_TRADES (every project made before the list existed). The Project
+// Manager edits the list on the Project settings page (projects Function, updateSettings).
+// Shared by the projects, punch and drawings Functions (copied in by tools/sync-functions.mjs
+// between the "shared trades" markers) and by the screens (src/lib/trades.ts imports this file),
+// so the server and the app agree on codes, names and colours.
+
+const DEFAULT_TRADES = [
+  { code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true },
+  { code: "PL", name: "Plumbing", colour: "#2563eb", isActive: true },
+  { code: "HV", name: "HVAC", colour: "#0891b2", isActive: true },
+  { code: "DR", name: "Drywall", colour: "#a16207", isActive: true },
+  { code: "PA", name: "Paint", colour: "#db2777", isActive: true },
+  { code: "FL", name: "Flooring", colour: "#7c3aed", isActive: true },
+  { code: "CO", name: "Concrete", colour: "#6b7280", isActive: true },
+  { code: "MA", name: "Masonry", colour: "#b91c1c", isActive: true },
+  { code: "RO", name: "Roofing", colour: "#475569", isActive: true },
+  { code: "CA", name: "Carpentry", colour: "#ca8a04", isActive: true },
+  { code: "DW", name: "Doors and windows", colour: "#0d9488", isActive: true },
+  { code: "LA", name: "Landscaping", colour: "#16a34a", isActive: true },
+  { code: "SA", name: "Safety", colour: "#ea580c", isActive: true },
+  { code: "CU", name: "Clean-up", colour: "#64748b", isActive: true },
+  { code: "GE", name: "General", colour: "#1d4ed8", isActive: true }
+];
+
+/** A code is 2 or 3 capital letters (EL, HV, DRY). */
+const TRADE_CODE = /^[A-Z]{2,3}$/;
+const TRADE_COLOUR = /^#[0-9a-fA-F]{6}$/;
+const TRADE_NAME_MAX = 40;
+const MAX_TRADES = 40;
+const FALLBACK_COLOUR = "#6b7280";
+
+/** The project's trade list, cleaned: what its settings hold, else the defaults. */
+function tradesOf(settings) {
+  const raw = Array.isArray(settings?.trades) ? settings.trades : [];
+  const list = raw
+    .filter((t) => t && TRADE_CODE.test(String(t.code ?? "")))
+    .map((t) => ({
+      code: String(t.code),
+      name: String(t.name ?? "").trim() || String(t.code),
+      colour: TRADE_COLOUR.test(String(t.colour ?? "")) ? String(t.colour).toLowerCase() : FALLBACK_COLOUR,
+      isActive: t.isActive !== false
+    }));
+  return list.length ? list : DEFAULT_TRADES;
+}
+
+/** The trades a new item may be given (the inactive ones stay on old items only). */
+function activeTrades(trades) {
+  return trades.filter((t) => t.isActive);
+}
+
+/**
+ * The category behind a stored `trade` value: by code (EL), else by name (older items and a
+ * company's trade text hold names such as "Electrical"), else the first category whose name the
+ * text contains ("Electrical contractor"). Undefined when nothing matches.
+ */
+function tradeOf(trades, value) {
+  const v = String(value ?? "").trim();
+  if (!v) return undefined;
+  const lower = v.toLowerCase();
+  return (
+    trades.find((t) => t.code.toLowerCase() === lower) ??
+    trades.find((t) => t.name.toLowerCase() === lower) ??
+    trades.find((t) => t.name.length >= 4 && lower.includes(t.name.toLowerCase()))
+  );
+}
+
+/** The code to store for a value people typed or a company's trade text; "" when it matches nothing. */
+function tradeCodeOf(trades, value) {
+  return tradeOf(trades, value)?.code ?? "";
+}
+// <<< shared trades
+
 // ---------- limits ----------
 const PDF_TYPE = "application/pdf";
 // THUMB_TYPES (jpeg, webp, png) comes from the shared code.
@@ -728,7 +857,7 @@ const TEAM_FIELDS = "ItemId userId displayName email companyId companyName role 
 const RFI_FIELDS =
   "ItemId number subject status isVoided dueDate ballInCourtUserId ballInCourtName createdByUserId createdByCompanyId assigneeUserIds distributionUserIds";
 const PREF_FIELDS = "ItemId userId emailEnabled";
-const PUNCH_FIELDS = "ItemId number title status isVoided dueDate assigneeCompanyId assigneeCompanyName ballInCourtUserId ballInCourtName createdByUserId";
+const PUNCH_FIELDS = "ItemId number title status isVoided dueDate trade assigneeCompanyId assigneeCompanyName ballInCourtUserId ballInCourtName createdByUserId";
 const PUNCH_ACTIVE = ["open", "inProgress", "readyForReview"];
 const PHOTO_FIELDS =
   "ItemId thumbFileId previewFileId fileName caption takenAt uploadedAt uploadedByUserId uploadedByName uploaderCompanyId " +
@@ -760,7 +889,7 @@ function labelOf(v) {
 
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
@@ -771,7 +900,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone settings { disciplines { code name sheetPrefix } }", me.tenantRole, { ItemId: id }),
+    db.list("Project", "ItemId number name status timezone settings { disciplines { code name sheetPrefix } trades { code name colour isActive } }", me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -794,6 +923,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     archived,
     today: todayIn(project.timezone),
     disciplines: fromSettings.length ? fromSettings : DEFAULT_DISCIPLINES,
+    trades: tradesOf(project.settings),
     upload: projectCan(role, "drawing.upload"),
     manager: projectCan(role, "drawing.manage_versions"),
     pinner: projectCan(role, "drawing.pin"),
@@ -985,6 +1115,10 @@ function punchPinView(p, c) {
     dueDate: i.dueDate ?? "",
     ballInCourtName: i.ballInCourtName ?? "",
     companyName: i.assigneeCompanyName ?? "",
+    // Block A, Part 1: the pin takes the trade's colour and shows its code.
+    trade: tradeOf(c.trades, i.trade)?.code ?? "",
+    tradeName: tradeOf(c.trades, i.trade)?.name ?? "",
+    tradeColour: tradeOf(c.trades, i.trade)?.colour ?? "",
     createdByName: p.createdByName ?? "",
     createdAt: p.createdAt,
     canMove: !c.archived && (c.manager || (c.pinner && mineToo)),

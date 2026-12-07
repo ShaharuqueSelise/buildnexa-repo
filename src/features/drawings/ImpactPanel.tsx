@@ -11,9 +11,10 @@ import { useDrawingAction } from "./drawingsApi";
 import type { CompanyAnswer, Impact, SheetDetail, SheetPin } from "./drawingsApi";
 import { errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
+import { uiLocale } from "../../lib/region";
 
 const REMIND_EVERY_MS = 12 * 3600_000;
-const timeOf = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+const timeOf = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
 export function ImpactPanel({ projectId, data, impact, comparing, viewingIndex, showClouds, myName, t, toast, onShowClouds, onFocus, onMove, onViewCurrent }: {
   projectId: string;

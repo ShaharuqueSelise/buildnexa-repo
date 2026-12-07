@@ -10,17 +10,24 @@
 // preview of the sheet, and opens the sheet on that pin.
 // Not real yet: the bell and emails for punch changes and the overdue digest (Part 4), walkthrough
 // mode, the punch report PDF and offline capture (R2).
+import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, ReactNode } from "react";
 import {
   AlertTriangle, Camera, CheckCircle2, ClipboardCheck, Download, FileText, ImageOff, Kanban, Loader2, Lock, MapPin, MessageSquare, Pencil,
-  Play, Plus, RefreshCw, RotateCcw, Table2, Timer, Upload, UserRoundCog, Users, XCircle
+  Play, Plus, RefreshCw, RotateCcw, Table2, Upload, UserRoundCog, Users, Wrench, XCircle
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import { addDays, todayIso } from "../../lib/workdays";
+import { placeAndDescendants, placePath, placeTexts, placeTree, placesOf } from "../../lib/places";
+import { SuggestInput } from "../../shared/m/SuggestInput";
+import type { Place } from "../../lib/places";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
+import { activeTrades, tradeOf } from "../../lib/trades";
+import type { TradeCategory } from "../../lib/trades";
 import {
   Badge, Button, Checkbox, CompanyChip, Dialog, Drawer, Empty, Field, KeyValue, Kpi, Note, PageTitle, Panel, ReleaseTag, SearchInput, Segmented,
   Select, Timeline, Toasts, Toggle, colorFor, cx, downloadCsv, fmt, useToasts
@@ -28,6 +35,11 @@ import {
 import type { Tone, ToastTone } from "../../shared/m/ui";
 import { useProjects } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
+import { visibleModules } from "../../app/layout/navItems";
+import { ChecklistBlock, ChecklistChip } from "./Checklist";
+import { MentionBox, MentionText, mentionIds } from "./Mentions";
+import { ImportDialog } from "./ImportDialog";
+import type { MentionPerson } from "./Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { photoRefusal, retryPhoto } from "../photos/photosApi";
 import {
@@ -37,6 +49,7 @@ import {
 import type { PendingCreate, PunchBulkOp, PunchDetail, PunchInput, PunchList, PunchPhoto, PunchPin, PunchPriority, PunchRow, PunchStatus } from "./punchApi";
 import "./PunchPage.css";
 import { SkLines, SkRows, SkStatus, SkTable, SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -47,7 +60,7 @@ const PRIORITIES: PunchPriority[] = ["high", "normal", "low"];
 const STEPS: PunchStatus[] = ["open", "inProgress", "readyForReview", "closed"];
 
 const fmtDateTime = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const isActive = (s: PunchStatus) => PUNCH_ACTIVE.includes(s);
 
 type Ctx = {
@@ -67,6 +80,23 @@ export function StatusPill({ status, t }: { status: PunchStatus; t: T }) {
 function PriorityPill({ priority, t }: { priority: PunchPriority; t: T }) {
   return <Badge tone={PRIORITY_TONE[priority] ?? "gray"}>{t(`punch.priority.${priority}` as TranslationKey)}</Badge>;
 }
+
+/** The item's trade as a coloured chip: the code, and the name when asked. Older free-text trades show as text. */
+export function TradeChip({ trades, value, withName }: { trades: readonly TradeCategory[]; value?: string; withName?: boolean }) {
+  if (!value) return null;
+  const tr = tradeOf(trades, value);
+  if (!tr) return <span className="m-punch-trade" title={value}><span className="m-dot" style={{ background: "#6b7280" }} />{value}</span>;
+  return (
+    <span className="m-punch-trade" title={`${tr.code} · ${tr.name}`}>
+      <span className="m-dot" style={{ background: tr.colour }} />{tr.code}{withName ? <span className="m-muted"> · {tr.name}</span> : null}
+    </span>
+  );
+}
+
+/** How items are grouped and filtered by trade: the code, the raw text of an older item, or "" for none. */
+const tradeKeyOf = (trades: readonly TradeCategory[], p: Pick<PunchRow, "trade">) => tradeOf(trades, p.trade)?.code ?? (p.trade ?? "");
+/** The filter value for items without a trade. */
+const NO_TRADE = "-";
 
 /** The sheet viewer on this item's pin. */
 const sheetLink = (p: { sheetId?: string; pinId?: string }) => `/drawings/${encodeURIComponent(p.sheetId ?? "")}${p.pinId ? `?pin=${encodeURIComponent(p.pinId)}` : ""}`;
@@ -114,7 +144,8 @@ export function PunchPage({ onNavigate, params = [] }: Nav) {
 }
 
 // ---------- list ----------
-type View = "table" | "board" | "company";
+type View = "table" | "board" | "company" | "trade" | "place";
+const NO_PLACE = "__none__";
 type StatusFilter = "" | "active" | PunchStatus;
 type SortKey = "newest" | "due" | "priority";
 
@@ -130,18 +161,25 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
   const [company, setCompany] = useState(() => search.get("company") ?? "");
   const [location, setLocation] = useState("");
   const [priority, setPriority] = useState("");
+  const [trade, setTrade] = useState("");
   const [ball, setBall] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(() => search.get("overdue") === "1");
   const [mine, setMine] = useState(false);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<SortKey>("newest");
   const [quickOpen, setQuickOpen] = useState(() => search.get("new") === "1");
+  const [importOpen, setImportOpen] = useState(false);
 
   const data = list.data;
   const today = data?.today ?? ctx.today;
   const items = useMemo(() => data?.items ?? [], [data]);
+  const trades = useMemo(() => data?.trades ?? [], [data]);
+  const places = useMemo(() => placesOf(data?.places), [data]);
+  const [place, setPlace] = useState("");
   const manage = data?.can.bulk ?? false;
   const seesAll = data?.can.seesAllCompanies ?? true;
+  // The PDF is built on the Reports page (Block B, part 1), for the roles whose menu has it.
+  const reportsPage = Boolean(data) && visibleModules({ projectRole: data?.role, isAdmin: false }).has("reports");
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -150,17 +188,19 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       (status === "" || (status === "active" ? isActive(p.status) : p.status === status)) &&
       (!company || p.assigneeCompanyId === company) &&
       (!location || p.location === location) &&
+      (!place || placeAndDescendants(place, places).has(p.placeCode ?? "")) &&
       (!priority || p.priority === priority) &&
+      (!trade || (trade === NO_TRADE ? !tradeKeyOf(trades, p) : tradeKeyOf(trades, p) === trade)) &&
       (!ball || p.ballInCourtUserId === ball) &&
       (!overdueOnly || p.overdue) &&
       (!mine || p.createdByUserId === myUserId || p.assigneeUserId === myUserId || p.ballInCourtUserId === myUserId) &&
-      (!needle || `${p.number} ${p.title} ${p.location ?? ""} ${p.assigneeCompanyName ?? ""} ${p.assigneeName ?? ""} ${p.description ?? ""}`.toLowerCase().includes(needle))
+      (!needle || `${p.number} ${p.title} ${p.location ?? ""} ${p.assigneeCompanyName ?? ""} ${p.assigneeName ?? ""} ${p.description ?? ""} ${tradeOf(trades, p.trade)?.name ?? p.trade ?? ""}`.toLowerCase().includes(needle))
     );
     if (sort === "due") out.sort((a, b) => String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999")));
     else if (sort === "priority") out.sort((a, b) => rank[a.priority] - rank[b.priority] || Number(b.seq ?? 0) - Number(a.seq ?? 0));
     else out.sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0));
     return out;
-  }, [items, status, company, location, priority, ball, overdueOnly, mine, q, sort, myUserId]);
+  }, [items, status, company, location, place, places, priority, trade, trades, ball, overdueOnly, mine, q, sort, myUserId]);
 
   const count = (s: PunchStatus) => items.filter((p) => p.status === s).length;
   const weekAgo = addDays(today, -6);
@@ -173,24 +213,30 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
     return [...m.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   }, [items]);
   const locations = useMemo(() => [...new Set(items.map((p) => p.location).filter((x): x is string => Boolean(x)))].sort(), [items]);
+  const tradeOptions = useMemo(() => {
+    const keys = [...new Set(items.map((p) => tradeKeyOf(trades, p)))];
+    const out = keys.filter(Boolean).map((k) => { const tr = tradeOf(trades, k); return { value: k, label: tr ? `${tr.code} · ${tr.name}` : k }; }).sort((a, b) => a.label.localeCompare(b.label));
+    return keys.includes("") ? [...out, { value: NO_TRADE, label: t("punch.noTrade") }] : out;
+  }, [items, trades, t]);
   const balls = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of items) if (p.ballInCourtUserId && isActive(p.status)) m.set(p.ballInCourtUserId, p.ballInCourtName ?? "");
     return [...m.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   }, [items]);
 
-  const reset = () => { setStatus(""); setCompany(""); setLocation(""); setPriority(""); setBall(""); setOverdueOnly(false); setMine(false); setQ(""); };
+  const reset = () => { setStatus(""); setCompany(""); setLocation(""); setPriority(""); setTrade(""); setBall(""); setOverdueOnly(false); setMine(false); setQ(""); };
   const kpiFilter = (s: StatusFilter, over = false) => { reset(); setStatus(s); setOverdueOnly(over); };
-  const filtersOn = status !== "active" || company || location || priority || ball || overdueOnly || mine || q;
+  const filtersOn = status !== "active" || company || location || priority || trade || ball || overdueOnly || mine || q;
 
   const exportCsv = () => {
-    const headers = ["Number", "Title", "Status", "Priority", "Location", "Company", "Assignee", "Ball in court", "Due date", "Overdue", "Created on", "Created by", "Before photos", "After photos", "Times sent back"];
+    const headers = ["Number", "Title", "Status", "Priority", "Trade", "Location", "Company", "Assignee", "Ball in court", "Due date", "Overdue", "Created on", "Created by", "Before photos", "After photos", "Times sent back"];
     downloadCsv(`${ctx.projectNumber || "project"}-punch-list-${today}.csv`, filtered.map((p) => ({
       number: p.number,
       title: p.title,
       status: t(`punch.status.${p.status}` as TranslationKey),
       priority: t(`punch.priority.${p.priority}` as TranslationKey),
-      location: p.location ?? "",
+      trade: tradeOf(trades, p.trade) ? `${tradeOf(trades, p.trade)!.code} ${tradeOf(trades, p.trade)!.name}` : p.trade ?? "",
+      location: placeLabel(p.placeCode, p.location, places),
       company: p.assigneeCompanyName ?? "",
       assignee: p.assigneeName ?? "",
       ball: isActive(p.status) ? p.ballInCourtName ?? "" : "",
@@ -219,9 +265,10 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
         subtitle={seesAll ? t("punch.subtitle") : t("punch.subtitleSub")}
         actions={
           <>
-            <Button variant="secondary" icon={<FileText size={15} />} disabled title={t("punch.reportLater")}>{t("punch.report")} <ReleaseTag release="R2" /></Button>
+            {reportsPage ? <Button variant="secondary" icon={<FileText size={15} />} onClick={() => onNavigate(`/reports?kind=punch&status=${status === "" ? "all" : status === "closed" ? "closed" : "active"}${company ? `&company=${encodeURIComponent(company)}` : ""}`)} title={t("punch.reportLater")}>{t("punch.report")}</Button> : null}
             <Button variant="secondary" icon={<Download size={15} />} onClick={exportCsv} disabled={!filtered.length}>{t("coadmin.exportCsv")}</Button>
-            <Button icon={<Plus size={15} />} onClick={() => setQuickOpen(true)} disabled={!data?.can.create} title={createWhy ?? t("punch.quickHint")}>{t("punch.new")}</Button>
+            {data?.can.create ? <Button variant="secondary" icon={<Upload size={15} />} onClick={() => setImportOpen(true)} title={t("pimp.hint")}>{t("pimp.button")}</Button> : null}
+            <Button icon={<Plus size={15} />} onClick={() => setQuickOpen(true)} disabled={!data?.can.create} title={createWhy}>{t("punch.new")}</Button>
           </>
         }
       />
@@ -247,7 +294,9 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
               options={[
                 { key: "table", label: <span className="m-row" style={{ gap: 5 }}><Table2 size={14} />{t("punch.view.table")}</span> },
                 { key: "board", label: <span className="m-row" style={{ gap: 5 }}><Kanban size={14} />{t("punch.view.board")}</span> },
-                { key: "company", label: <span className="m-row" style={{ gap: 5 }}><Users size={14} />{t("punch.view.company")}</span> }
+                { key: "company", label: <span className="m-row" style={{ gap: 5 }}><Users size={14} />{t("punch.view.company")}</span> },
+                { key: "trade", label: <span className="m-row" style={{ gap: 5 }}><Wrench size={14} />{t("punch.view.trade")}</span> },
+                ...(places.length ? [{ key: "place" as View, label: <span className="m-row" style={{ gap: 5 }}><MapPin size={14} />{t("punch.view.place")}</span> }] : [])
               ]}
             />
           </div>
@@ -260,8 +309,10 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
             options={[{ value: "", label: t("punch.allStatuses") }, { value: "active", label: t("punch.activeOnly") }, ...PUNCH_STATUSES.map((s) => ({ value: s, label: t(`punch.status.${s}` as TranslationKey) }))]}
           />
           {seesAll ? <Select value={company} onChange={setCompany} placeholder={t("punch.allCompanies")} options={companies} /> : null}
+          {places.length ? <Select value={place} onChange={setPlace} placeholder={t("punch.allPlaces")} options={places.map((x) => ({ value: x.code, label: placePath(x.code, places) }))} /> : null}
           <Select value={location} onChange={setLocation} placeholder={t("punch.allLocations")} options={locations} />
           <Select value={priority} onChange={setPriority} placeholder={t("punch.anyPriority")} options={PRIORITIES.map((p) => ({ value: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
+          <Select value={trade} onChange={setTrade} placeholder={t("punch.allTrades")} options={tradeOptions} />
           <Select value={ball} onChange={setBall} placeholder={t("punch.anyBall")} options={balls} />
           <Select
             value={sort}
@@ -287,13 +338,18 @@ function PunchListView({ ctx, openId }: { ctx: Ctx; openId?: string }) {
       ) : view === "table" ? (
         <TableView ctx={ctx} items={filtered} data={data!} photoQueue={photoQueue} />
       ) : view === "board" ? (
-        <BoardView ctx={ctx} items={filtered} photoQueue={photoQueue} />
+        <BoardView ctx={ctx} items={filtered} trades={trades} places={places} photoQueue={photoQueue} />
+      ) : view === "place" ? (
+        <PlaceView ctx={ctx} items={filtered} places={places} onFilter={(code) => { setPlace(code); setView("table"); }} />
+      ) : view === "trade" ? (
+        <TradeView ctx={ctx} items={filtered} trades={trades} onFilter={(key) => { setTrade(key); setView("table"); }} />
       ) : (
         <CompanyView ctx={ctx} items={filtered} onFilter={(cid) => { setCompany(cid); setView("table"); }} />
       )}
 
       {openId ? <PunchDrawer ctx={ctx} itemId={openId} list={data} photoQueue={photoQueue} onClose={() => onNavigate("/punch")} /> : null}
       {quickOpen && data ? <QuickCreate ctx={ctx} data={data} onClose={closeQuick} /> : null}
+      {importOpen && data ? <ImportDialog projectId={ctx.projectId} projectNumber={ctx.projectNumber} today={ctx.today} data={data} onClose={() => setImportOpen(false)} toast={ctx.toast} /> : null}
     </>
   );
 }
@@ -346,6 +402,7 @@ function rowThumb(p: PunchRow, queue: PhotoQueueState): { url?: string; state?: 
 
 // ---------- table + bulk changes ----------
 function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow[]; data: PunchList; photoQueue: PhotoQueueState }) {
+  const places = useMemo(() => placesOf(data.places), [data.places]);
   const { t, projectId, today, onNavigate } = ctx;
   const queryClient = useQueryClient();
   const action = usePunchAction(projectId);
@@ -414,18 +471,16 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
         <div className="m-punch-bulk">
           <b>{fmt(t("punch.selected"), { count: sel.length })}</b>
           <span className="m-small">{fmt(t("punch.bulkNote"), { count: BULK_MAX })}</span>
-          <select className="m-input" value={bulkCompany} onChange={(e) => setBulkCompany(e.target.value)} disabled={busy}>
-            <option value="">{t("punch.assignTo")}</option>
-            {data.companies.map((c) => <option key={c.companyId} value={c.companyId}>{c.companyName}{c.trade ? ` · ${c.trade}` : ""}</option>)}
-          </select>
+          <Select value={bulkCompany} onChange={setBulkCompany} disabled={busy} placeholder={t("punch.assignTo")}
+            options={data.companies.map((c) => ({ value: c.companyId, label: `${c.companyName}${c.trade ? ` · ${c.trade}` : ""}` }))} />
           <Button small onClick={() => void bulk("reassign", { assigneeCompanyId: bulkCompany })} disabled={!bulkCompany || busy}>{t("punch.assign")}</Button>
-          <select className="m-input" value={bulkOp} onChange={(e) => setBulkOp(e.target.value)} disabled={busy}>
-            <option value="">{t("punch.changeStatus")}</option>
-            <option value="start">{t("punch.action.start")}</option>
-            <option value="markReady">{t("punch.action.markReady")}</option>
-            <option value="close">{t("punch.action.close")}</option>
-            {data.can.void ? <option value="void">{t("punch.action.void")}</option> : null}
-          </select>
+          <Select value={bulkOp} onChange={setBulkOp} disabled={busy} placeholder={t("punch.changeStatus")}
+            options={[
+              { value: "start", label: t("punch.action.start") },
+              { value: "markReady", label: t("punch.action.markReady") },
+              { value: "close", label: t("punch.action.close") },
+              ...(data.can.void ? [{ value: "void", label: t("punch.action.void") }] : [])
+            ]} />
           <Button
             small
             disabled={!bulkOp || busy}
@@ -433,7 +488,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
           >
             {t("punch.apply")}
           </Button>
-          <input className="m-input" type="date" value={bulkDue} min={today} onChange={(e) => setBulkDue(e.target.value)} aria-label={t("punch.newDue")} disabled={busy} />
+          <DatePicker value={bulkDue} min={today} onChange={(iso) => setBulkDue(iso)} aria-label={t("punch.newDue")} disabled={busy} />
           <Button small onClick={() => void bulk("setDue", { dueDate: bulkDue })} disabled={!bulkDue || busy}>{t("punch.setDue")}</Button>
           {busy ? <Loader2 size={16} className="spin" /> : <Button small variant="ghost" onClick={() => setSelected(new Set())}>{t("punch.clearSelection")}</Button>}
         </div>
@@ -466,6 +521,8 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
                       <div style={{ minWidth: 0 }}>
                         <div className="m-strong">{p.title}</div>
                         <div className="m-small m-muted">
+                          {p.trade ? <><TradeChip trades={data.trades} value={p.trade} /> · </> : null}
+                          {p.checklist?.length ? <><ChecklistChip entries={p.checklist} t={t} /> · </> : null}
                           {p.assigneeName || p.assigneeCompanyName}
                           {p.afterPhotos ? ` · ${t("punch.afterPhotoTick")}` : ""}
                           {p.reopenCount ? ` · ${fmt(t("punch.sentBackN"), { count: p.reopenCount })}` : ""}
@@ -474,7 +531,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
                       </div>
                     </div>
                   </td>
-                  <td className="m-small m-hide-mobile">{p.location || <span className="m-muted">—</span>}</td>
+                  <td className="m-small m-hide-mobile">{placeLabel(p.placeCode, p.location, places) || <span className="m-muted">—</span>}</td>
                   <td className="m-hide-mobile">{p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : null}</td>
                   <td className="m-hide-mobile"><PriorityPill priority={p.priority} t={t} /></td>
                   <td><StatusPill status={p.status} t={t} /></td>
@@ -532,7 +589,7 @@ function moveOf(from: PunchStatus, to: PunchStatus): { op: "start" | "markReady"
   return { why: "punch.move.notThere" };
 }
 
-function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; photoQueue: PhotoQueueState }) {
+function BoardView({ ctx, items, trades, places, photoQueue }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; places: Place[]; photoQueue: PhotoQueueState }) {
   const { t, projectId, today, onNavigate } = ctx;
   const action = usePunchAction(projectId);
   const [over, setOver] = useState<PunchStatus | null>(null);
@@ -595,7 +652,7 @@ function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; ph
                     onClick={() => onNavigate(`/punch/${p.ItemId}`)}
                   >
                     <div className="m-row" style={{ justifyContent: "space-between" }}>
-                      <span className="m-mono m-muted">{p.number}</span>
+                      <span className="m-row" style={{ gap: 6 }}><span className="m-mono m-muted">{p.number}</span><TradeChip trades={trades} value={p.trade} /><ChecklistChip entries={p.checklist} t={t} /></span>
                       {busy.has(p.ItemId) ? <Loader2 size={14} className="spin" /> : <PriorityPill priority={p.priority} t={t} />}
                     </div>
                     <div className="m-row" style={{ alignItems: "flex-start" }}>
@@ -606,7 +663,7 @@ function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; ph
                       {p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : <span />}
                       <DueLabel due={p.dueDate} done={!isActive(p.status)} today={today} t={t} />
                     </div>
-                    {p.location ? <span className="m-small m-muted">{p.location}</span> : null}
+                    {placeLabel(p.placeCode, p.location, places) ? <span className="m-small m-muted">{placeLabel(p.placeCode, p.location, places)}</span> : null}
                   </button>
                 ))}
                 {col.length > 60 ? <span className="m-small m-muted">{fmt(t("punch.boardMore"), { count: col.length - 60 })}</span> : null}
@@ -634,7 +691,196 @@ function BoardView({ ctx, items, photoQueue }: { ctx: Ctx; items: PunchRow[]; ph
   );
 }
 
+// ---------- by trade (Block A, Part 1) ----------
+function TradeView({ ctx, items, trades, onFilter }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; onFilter: (key: string) => void }) {
+  const { t } = ctx;
+  const rows = useMemo(() => {
+    const keys = [...new Set(items.map((p) => tradeKeyOf(trades, p)))];
+    return keys.map((key) => {
+      const mine = items.filter((p) => tradeKeyOf(trades, p) === key);
+      const tr = tradeOf(trades, key);
+      return {
+        key: key || NO_TRADE,
+        code: tr?.code ?? key,
+        name: tr ? tr.name : key || t("punch.noTrade"),
+        colour: tr?.colour ?? "#6b7280",
+        off: tr ? !tr.isActive : false,
+        open: mine.filter((p) => p.status === "open").length,
+        prog: mine.filter((p) => p.status === "inProgress").length,
+        ready: mine.filter((p) => p.status === "readyForReview").length,
+        closed: mine.filter((p) => p.status === "closed").length,
+        overdue: mine.filter((p) => p.overdue).length,
+        total: mine.length
+      };
+    }).sort((a, b) => b.open + b.prog + b.ready - (a.open + a.prog + a.ready) || a.name.localeCompare(b.name));
+  }, [items, trades, t]);
+  const max = Math.max(1, ...rows.map((r) => r.open + r.prog + r.ready));
+  const maxOver = Math.max(1, ...rows.map((r) => r.overdue));
+  const label = (r: (typeof rows)[number]) => (
+    <span className="m-row" style={{ gap: 7 }}>
+      <span className="m-dot" style={{ background: r.colour }} />
+      {r.code ? <b className="m-mono">{r.code}</b> : null}
+      <span>{r.name}</span>
+      {r.off ? <Badge tone="gray">{t("punch.tradeOff")}</Badge> : null}
+    </span>
+  );
+  return (
+    <div className="m-grid m-grid-main">
+      <div className="m-table-wrap">
+        <table className="m-table">
+          <thead>
+            <tr>
+              <th>{t("punch.trade")}</th>
+              <th className="m-num">{t("punch.status.open")}</th>
+              <th className="m-num">{t("punch.status.inProgress")}</th>
+              <th className="m-num">{t("punch.readyShort")}</th>
+              <th className="m-num">{t("punch.kpi.overdue")}</th>
+              <th className="m-num m-hide-mobile">{t("punch.status.closed")}</th>
+              <th className="m-num">{t("punch.total")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className="m-clickable" onClick={() => onFilter(r.key)}>
+                <td>{label(r)}</td>
+                <td className="m-num">{r.open}</td>
+                <td className="m-num">{r.prog}</td>
+                <td className="m-num">{r.ready}</td>
+                <td className="m-num">{r.overdue ? <span className="m-due-over">{r.overdue}</span> : 0}</td>
+                <td className="m-num m-hide-mobile">{r.closed}</td>
+                <td className="m-num m-strong">{r.total}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Panel title={t("punch.openByTrade")}>
+        <div className="m-punch-bars">
+          {rows.map((r) => (
+            <button key={r.key} type="button" onClick={() => onFilter(r.key)}>
+              <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+              <span className="m-punch-bar"><i style={{ width: `${((r.open + r.prog + r.ready) / max) * 100}%`, background: r.colour }} /></span>
+              <b>{r.open + r.prog + r.ready}</b>
+            </button>
+          ))}
+        </div>
+        {rows.some((r) => r.overdue) ? (
+          <>
+            <hr className="m-sep" />
+            <h4 className="m-small m-muted" style={{ margin: "0 0 8px" }}>{t("punch.overdueByTrade")}</h4>
+            <div className="m-punch-bars">
+              {rows.filter((r) => r.overdue).map((r) => (
+                <button key={r.key} type="button" onClick={() => onFilter(r.key)}>
+                  <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+                  <span className="m-punch-bar"><i style={{ width: `${(r.overdue / maxOver) * 100}%`, background: "hsl(var(--m-red-fg))" }} /></span>
+                  <b>{r.overdue}</b>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </Panel>
+    </div>
+  );
+}
+
 // ---------- by company ----------
+// By place (Block E, Part 1): the buildings and their levels (rooms counted into their level), with
+// the items that have no place last. A row filters the table to that place and everything under it.
+function PlaceView({ ctx, items, places, onFilter }: { ctx: Ctx; items: PunchRow[]; places: Place[]; onFilter: (code: string) => void }) {
+  const { t } = ctx;
+  const rows = useMemo(() => {
+    type Row = { key: string; code: string; name: string; depth: number; open: number; prog: number; ready: number; closed: number; overdue: number; total: number };
+    const count = (mine: PunchRow[], key: string, code: string, name: string, depth: number): Row => ({
+      key, code, name, depth,
+      open: mine.filter((p) => p.status === "open").length,
+      prog: mine.filter((p) => p.status === "inProgress").length,
+      ready: mine.filter((p) => p.status === "readyForReview").length,
+      closed: mine.filter((p) => p.status === "closed").length,
+      overdue: mine.filter((p) => p.overdue).length,
+      total: mine.length
+    });
+    const out: Row[] = [];
+    for (const b of placeTree(places)) {
+      const under = placeAndDescendants(b.code, places);
+      const mine = items.filter((p) => p.placeCode && under.has(p.placeCode));
+      if (!mine.length) continue;
+      out.push(count(mine, b.code, b.code, b.name || b.code, 0));
+      for (const l of b.children) {
+        const lu = placeAndDescendants(l.code, places);
+        const lm = mine.filter((p) => lu.has(p.placeCode!));
+        if (lm.length) out.push(count(lm, l.code, l.code, l.name || l.code, 1));
+      }
+    }
+    const none = items.filter((p) => !p.placeCode || !places.some((x) => x.code === p.placeCode));
+    if (none.length) out.push(count(none, NO_PLACE, "", t("punch.noPlace"), 0));
+    return out;
+  }, [items, places, t]);
+  const tops = rows.filter((r) => r.depth === 0);
+  const max = Math.max(1, ...tops.map((r) => r.open + r.prog + r.ready));
+  const maxOver = Math.max(1, ...tops.map((r) => r.overdue));
+  return (
+    <div className="m-grid m-grid-main">
+      <div className="m-table-wrap">
+        <table className="m-table">
+          <thead>
+            <tr>
+              <th>{t("punch.place")}</th>
+              <th className="m-num">{t("punch.status.open")}</th>
+              <th className="m-num">{t("punch.status.inProgress")}</th>
+              <th className="m-num">{t("punch.readyShort")}</th>
+              <th className="m-num">{t("punch.kpi.overdue")}</th>
+              <th className="m-num m-hide-mobile">{t("punch.status.closed")}</th>
+              <th className="m-num">{t("punch.total")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className="m-clickable" onClick={() => onFilter(r.key === NO_PLACE ? "" : r.key)}>
+                <td style={{ paddingLeft: r.depth ? 34 : undefined }} className={r.depth ? "m-small" : undefined}>
+                  <span className="m-row" style={{ gap: 7 }}>{r.code ? <b className="m-mono">{r.code}</b> : null}<span>{r.name}</span></span>
+                </td>
+                <td className="m-num">{r.open}</td>
+                <td className="m-num">{r.prog}</td>
+                <td className="m-num">{r.ready}</td>
+                <td className="m-num">{r.overdue ? <span className="m-due-over">{r.overdue}</span> : 0}</td>
+                <td className="m-num m-hide-mobile">{r.closed}</td>
+                <td className="m-num m-strong">{r.total}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Panel title={t("punch.openByPlace")}>
+        <div className="m-punch-bars">
+          {tops.map((r) => (
+            <button key={r.key} type="button" onClick={() => onFilter(r.key === NO_PLACE ? "" : r.key)}>
+              <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+              <span className="m-punch-bar"><i style={{ width: `${((r.open + r.prog + r.ready) / max) * 100}%`, background: "hsl(var(--m-blue-fg))" }} /></span>
+              <b>{r.open + r.prog + r.ready}</b>
+            </button>
+          ))}
+        </div>
+        {tops.some((r) => r.overdue) ? (
+          <>
+            <hr className="m-sep" />
+            <h4 className="m-small m-muted" style={{ margin: "0 0 8px" }}>{t("punch.overdueByPlace")}</h4>
+            <div className="m-punch-bars">
+              {tops.filter((r) => r.overdue).map((r) => (
+                <button key={r.key} type="button" onClick={() => onFilter(r.key === NO_PLACE ? "" : r.key)}>
+                  <span>{r.code ? `${r.code} · ${r.name}` : r.name}</span>
+                  <span className="m-punch-bar"><i style={{ width: `${(r.overdue / maxOver) * 100}%`, background: "hsl(var(--m-red-fg))" }} /></span>
+                  <b>{r.overdue}</b>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </Panel>
+    </div>
+  );
+}
+
 function CompanyView({ ctx, items, onFilter }: { ctx: Ctx; items: PunchRow[]; onFilter: (companyId: string) => void }) {
   const { t } = ctx;
   const rows = useMemo(() => {
@@ -682,7 +928,7 @@ function CompanyView({ ctx, items, onFilter }: { ctx: Ctx; items: PunchRow[]; on
                 <td className="m-num m-hide-mobile">{r.closed}</td>
                 <td className="m-num m-strong">{r.total}</td>
                 <td className="m-hide-mobile" onClick={(e) => e.stopPropagation()}>
-                  <Button small variant="ghost" icon={<FileText size={14} />} disabled title={t("punch.reportLater")}>PDF <ReleaseTag release="R2" /></Button>
+                  <Button small variant="ghost" icon={<FileText size={14} />} onClick={() => ctx.onNavigate(`/reports?kind=punch&status=active&company=${encodeURIComponent(r.cid)}`)} title={t("punch.reportLater")}>PDF</Button>
                 </td>
               </tr>
             ))}
@@ -737,19 +983,22 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
   const [companyId, setCompanyId] = useState(() => (data.companies.some((c) => c.companyId === data.suggestions.lastCompanyId) ? data.suggestions.lastCompanyId : ""));
   const [personId, setPersonId] = useState("");
   const [location, setLocation] = useState("");
+  const [placeCode, setPlaceCode] = useState("");
+  const places = useMemo(() => placesOf(data.places), [data.places]);
   const [priority, setPriority] = useState<PunchPriority>("normal");
   const [due, setDue] = useState(data.defaultDueDate);
   const [description, setDescription] = useState("");
-  const [startedAt] = useState(() => Date.now());
-  const [secs, setSecs] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setSecs(Math.floor((Date.now() - startedAt) / 1000)), 500);
-    return () => window.clearInterval(timer);
-  }, [startedAt]);
+  // The trade: the chosen company's trade until the person picks one themselves.
+  const [trade, setTrade] = useState(() => data.companies.find((c) => c.companyId === data.suggestions.lastCompanyId)?.tradeCode ?? "");
+  const [tradePicked, setTradePicked] = useState(false);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const company = data.companies.find((c) => c.companyId === companyId);
+  const pickCompany = (id: string) => {
+    setCompanyId(id);
+    setPersonId("");
+    if (!tradePicked) setTrade(data.companies.find((c) => c.companyId === id)?.tradeCode ?? "");
+  };
   const titleOk = title.trim().length >= 3;
   const valid = Boolean(file || pin) && titleOk && Boolean(company);
   const missing = !file && !pin ? t("punch.needPhoto") : !titleOk ? t("punch.needTitle") : !company ? t("punch.needCompany") : "";
@@ -769,7 +1018,9 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
       description: description.trim() || undefined,
       priority,
       location: location.trim() || undefined,
+      placeCode: placeCode || undefined,
       dueDate: due || undefined,
+      trade: trade || undefined,
       assigneeCompanyId: company.companyId,
       assigneeUserId: personId || undefined,
       pin: pin ? { sheetId: pin.sheetId, revisionIndex: pin.revisionIndex, x: pin.x, y: pin.y } : undefined
@@ -779,14 +1030,14 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
     saving
       .then((d) => ctx.toast(fmt(t("punch.savedToast"), { number: d.item.number, company: d.item.assigneeCompanyName ?? "" })))
       .catch((e) => ctx.toast(refusalText(e, t("punch.sendFailed")), "warn"));
-    ctx.toast(fmt(t("punch.savingToast"), { secs }));
+    ctx.toast(t("punch.savingToast"));
     onClose();
   };
 
   return (
     <Dialog
       size="md"
-      title={<>{t("punch.new")} <Badge tone={secs <= 15 ? "green" : "amber"}><Timer size={12} /> <span className="m-punch-timer">{secs} s</span></Badge></>}
+      title={t("punch.new")}
       onClose={onClose}
       footer={
         <>
@@ -820,8 +1071,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
           </div>
         )}
         <Field label={t("punch.whatsWrong")}>
-          <input className="m-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("punch.titlePh")} list="punch-titles" maxLength={140} />
-          <datalist id="punch-titles">{data.suggestions.titles.map((x) => <option key={x} value={x} />)}</datalist>
+          <SuggestInput value={title} onChange={setTitle} suggestions={data.suggestions.titles} placeholder={t("punch.titlePh")} maxLength={140} />
         </Field>
         {data.suggestions.titles.length ? (
           <div className="m-punch-chips">
@@ -833,7 +1083,7 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
           <Field label={t("punch.company")}>
             <Select
               value={companyId}
-              onChange={(v) => { setCompanyId(v); setPersonId(""); }}
+              onChange={pickCompany}
               placeholder={t("punch.chooseCompany")}
               options={data.companies.map((c) => ({ value: c.companyId, label: c.trade ? `${c.companyName} · ${c.trade}` : c.companyName }))}
             />
@@ -847,12 +1097,16 @@ function QuickCreate({ ctx, data, onClose, pin, onSaving }: {
               options={(company?.people ?? []).map((p) => ({ value: p.userId, label: p.displayName }))}
             />
           </Field>
+          {places.length ? <Field label={t("punch.place")}><PlacePicker places={places} value={placeCode} onChange={setPlaceCode} placeholder={t("common.placePh")} /></Field> : null}
           <Field label={t("punch.location")}>
-            <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="punch-locations" maxLength={120} />
-            <datalist id="punch-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
+            {/* Earlier free-text locations; rooms that are places already are left to the Place picker. */}
+            <SuggestInput value={location} onChange={setLocation} suggestions={data.suggestions.locations} exclude={placeTexts(places)} placeholder={t("punch.locationPh")} maxLength={120} />
           </Field>
-          <Field label={t("punch.due")} hint={t("punch.dueHint")}>
-            <input className="m-input" type="date" value={due} min={today} onChange={(e) => setDue(e.target.value)} />
+          <Field label={t("punch.trade")} hint={t("punch.tradeHint")}>
+            <TradeSelect trades={data.trades} value={trade} placeholder={t("punch.noTrade")} onChange={(v) => { setTrade(v); setTradePicked(true); }} />
+          </Field>
+          <Field label={t("punch.due")} hint={fmt(t("punch.dueHint"), { n: data.defaultDueDays })}>
+            <DatePicker value={due} min={today} onChange={(iso) => setDue(iso)} />
           </Field>
           <Field label={t("punch.priority")} wide>
             <Segmented<PunchPriority> value={priority} onChange={setPriority} options={(["low", "normal", "high"] as PunchPriority[]).map((p) => ({ key: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
@@ -918,6 +1172,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   const action = usePunchAction(projectId);
   const [reason, setReason] = useState<null | "sendBack" | "reopen" | "void">(null);
   const [comment, setComment] = useState("");
+  const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
   const [editing, setEditing] = useState(false);
   const [reassign, setReassign] = useState(false);
   const beforeInput = useRef<HTMLInputElement>(null);
@@ -984,7 +1239,9 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           </div>
         ) : (
           <div className="m-punch-nophoto">
-            {uploading ? (
+            {uploading && q.previews[role][0] ? (
+              <span className="m-punch-sending"><img src={q.previews[role][0]} alt="" /><small><Upload size={12} /> {t("punch.photoUploading")}</small></span>
+            ) : uploading ? (
               <><Upload size={22} /><span>{t("punch.photoUploading")}</span></>
             ) : role === "before" && p.pinId && !p.photoMissing ? (
               <><MapPin size={22} /><span>{t("punch.fromPin")}</span></>
@@ -1042,14 +1299,27 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
       </div>
       {d.pin ? <PinPreview pin={d.pin} t={t} onNavigate={onNavigate} /> : null}
 
+      <ChecklistBlock
+        t={t}
+        entries={p.checklist ?? []}
+        canSet={can.setChecklist}
+        canTick={can.tickChecklist}
+        templates={list?.checklistTemplates ?? []}
+        busy={busy}
+        fmtWhen={fmtDateTime}
+        onTick={(e, done) => void run({ action: "tickChecklist", itemId: p.ItemId, entryId: e.id, done }, fmt(t(done ? "punch.checklistTicked" : "punch.checklistUnticked"), { number: p.number }))}
+        onSetLines={(lines) => run({ action: "setChecklist", itemId: p.ItemId, lines }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+        onApplyTemplate={(templateId) => run({ action: "applyTemplate", itemId: p.ItemId, templateId }, fmt(t("punch.checklistSaved"), { number: p.number }))}
+      />
+
       <div className="m-punch-actions">
         {can.start ? <Button icon={<Play size={15} />} disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}>{t("punch.action.start")}</Button> : null}
         {can.markReady ? (
           <Button
             variant="success"
             icon={<CheckCircle2 size={15} />}
-            disabled={busy || !can.hasAfterPhoto}
-            title={can.hasAfterPhoto ? t("punch.markReadyHint") : t("punch.needAfterFirst")}
+            disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0}
+            title={!can.hasAfterPhoto ? t("punch.needAfterFirst") : can.checklistOpen ? fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 }) : t("punch.markReadyHint")}
             onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}
           >
             {t("punch.action.markReady")}
@@ -1058,8 +1328,8 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         {can.close ? (
           <Button
             icon={<ClipboardCheck size={15} />}
-            disabled={busy || !can.hasAfterPhoto}
-            title={can.hasAfterPhoto ? t("punch.closeHint") : t("punch.closeNeedsAfter")}
+            disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0}
+            title={!can.hasAfterPhoto ? t("punch.closeNeedsAfter") : can.checklistOpen ? fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 }) : t("punch.closeHint")}
             onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}
           >
             {t("punch.action.close")}
@@ -1071,14 +1341,16 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         {busy ? <Loader2 size={16} className="spin" style={{ alignSelf: "center" }} /> : null}
         {!anything ? <span className="m-small m-muted" style={{ alignSelf: "center" }}><Lock size={12} /> {isActive(p.status) ? t("punch.viewOnly") : t("punch.nothingToDo")}</span> : null}
         {(can.markReady || can.close) && !can.hasAfterPhoto ? <span className="m-small m-muted" style={{ alignSelf: "center", flexBasis: "100%" }}>{t("punch.afterFirstNote")}</span> : null}
+        {(can.markReady || can.close) && can.hasAfterPhoto && can.checklistOpen > 0 ? <span className="m-small m-muted" style={{ alignSelf: "center", flexBasis: "100%" }}>{fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 })} · {t("punch.checklistFirst")}</span> : null}
       </div>
 
       <KeyValue items={[
+        ...(list?.places?.length || p.placeCode ? [[t("punch.place"), placePath(p.placeCode, placesOf(list?.places)) || p.placeCode || <span className="m-muted">—</span>] as [ReactNode, ReactNode]] : []),
         [t("punch.location"), p.location || <span className="m-muted">—</span>],
         [t("punch.company"), p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : "—"],
         [t("punch.person"), p.assigneeName || <span className="m-muted">{t("punch.anyoneThere")}</span>],
         [t("rfi.ballInCourt"), isActive(p.status) && p.ballInCourtName ? <>{p.ballInCourtName} <span className="m-muted m-small">· {t(p.ballInCourtRole === "verifier" ? "punch.ball.verifier" : "punch.ball.assignee")}</span></> : <span className="m-muted">—</span>],
-        [t("punch.trade"), p.trade || <span className="m-muted">—</span>],
+        [t("punch.trade"), p.trade ? <TradeChip key="tr" trades={list?.trades ?? []} value={p.trade} withName /> : <span className="m-muted">—</span>],
         [t("punch.created"), `${fmtDate(p.createdAt)} · ${p.createdByName ?? ""}`],
         [t("punch.due"), <DueLabel key="d" due={p.dueDate} done={!isActive(p.status)} today={today} t={t} />],
         [t("punch.sheet"), p.sheetId ? <button key="s" type="button" className="m-link" onClick={() => onNavigate(sheetLink(p))}><MapPin size={13} /> {p.sheetNumber || t("punch.openSheet")}</button> : <span className="m-muted">{t("punch.noPin")}</span>]
@@ -1102,17 +1374,17 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           {d.comments.map((c) => (
             <div key={c.ItemId} className="m-msg">
               <div className="m-row" style={{ justifyContent: "space-between" }}><b>{c.authorName}</b><span className="m-small m-muted">{fmtDateTime(c.postedAt)}</span></div>
-              <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}>{c.body}</p>
+              <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}><MentionText body={c.body} mentions={c.mentions ?? []} /></p>
             </div>
           ))}
           {!d.comments.length ? <span className="m-muted m-small">{t("punch.noComments")}</span> : null}
         </div>
         {can.comment ? (
           <div className="m-row" style={{ marginTop: 10, alignItems: "flex-end" }}>
-            <textarea className="m-input" style={{ minHeight: 44 }} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t("punch.commentPh")} maxLength={2000} />
+            <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} disabled={busy} />
             <Button
               disabled={!comment.trim() || busy}
-              onClick={() => void run({ action: "comment", itemId: p.ItemId, body: comment.trim() }, t("punch.commentPosted")).then((ok) => ok && setComment(""))}
+              onClick={() => void run({ action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: mentionIds(comment, mentioned) }, t("punch.commentPosted")).then((ok) => { if (ok) { setComment(""); setMentioned([]); } })}
             >
               {t("punch.post")}
             </Button>
@@ -1151,6 +1423,8 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           today={today}
           busy={busy}
           locations={list?.suggestions.locations ?? []}
+          places={placesOf(list?.places)}
+          trades={list?.trades ?? []}
           onClose={() => setEditing(false)}
           onSave={(changes) => void run({ action: "edit", itemId: p.ItemId, version: p.version, changes }, fmt(t("punch.savedChanges"), { number: p.number })).then((ok) => ok && setEditing(false))}
         />
@@ -1169,21 +1443,35 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   );
 }
 
-function EditDialog({ t, item, today, busy, locations, onClose, onSave }: {
-  t: T; item: PunchRow; today: string; busy: boolean; locations: string[]; onClose: () => void;
-  onSave: (changes: { title?: string; description?: string; priority?: PunchPriority; location?: string; dueDate?: string }) => void;
+/** The trade picker: the project's switched-on trades, plus the item's current one when it is off or unknown. */
+function TradeSelect({ trades, value, placeholder, onChange }: { trades: readonly TradeCategory[]; value: string; placeholder: string; onChange: (v: string) => void }) {
+  const current = tradeOf(trades, value);
+  const options = activeTrades([...trades]).map((tr) => ({ value: tr.code, label: `${tr.code} · ${tr.name}` }));
+  if (current && !current.isActive) options.push({ value: current.code, label: `${current.code} · ${current.name}` });
+  else if (value && !current) options.push({ value, label: value });
+  return <Select value={current?.code ?? value} onChange={onChange} placeholder={placeholder} options={options} />;
+}
+
+function EditDialog({ t, item, today, busy, locations, places, trades, onClose, onSave }: {
+  t: T; item: PunchRow; today: string; busy: boolean; locations: string[]; places: Place[]; trades: TradeCategory[]; onClose: () => void;
+  onSave: (changes: { title?: string; description?: string; priority?: PunchPriority; location?: string; placeCode?: string; dueDate?: string; trade?: string }) => void;
 }) {
+  const [placeCode, setPlaceCode] = useState(item.placeCode ?? "");
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description ?? "");
   const [priority, setPriority] = useState<PunchPriority>(item.priority);
   const [location, setLocation] = useState(item.location ?? "");
   const [due, setDue] = useState(item.dueDate ?? "");
+  const tradeNow = tradeOf(trades, item.trade)?.code ?? item.trade ?? "";
+  const [trade, setTrade] = useState(tradeNow);
   const changes = {
     ...(title.trim() !== item.title ? { title: title.trim() } : {}),
     ...(description.trim() !== (item.description ?? "") ? { description: description.trim() } : {}),
     ...(priority !== item.priority ? { priority } : {}),
     ...(location.trim() !== (item.location ?? "") ? { location: location.trim() } : {}),
-    ...(due && due !== item.dueDate ? { dueDate: due } : {})
+    ...(placeCode !== (item.placeCode ?? "") ? { placeCode } : {}),
+    ...(due && due !== item.dueDate ? { dueDate: due } : {}),
+    ...(trade !== tradeNow ? { trade } : {})
   };
   const changed = Object.keys(changes).length > 0;
   return (
@@ -1195,11 +1483,12 @@ function EditDialog({ t, item, today, busy, locations, onClose, onSave }: {
     >
       <div className="m-form">
         <Field label={t("punch.whatsWrong")} wide><input className="m-input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={140} /></Field>
+        {places.length ? <Field label={t("punch.place")}><PlacePicker places={places} value={placeCode} onChange={setPlaceCode} placeholder={t("common.placePh")} /></Field> : null}
         <Field label={t("punch.location")}>
-          <input className="m-input" value={location} onChange={(e) => setLocation(e.target.value)} list="punch-edit-locations" maxLength={120} />
-          <datalist id="punch-edit-locations">{locations.map((x) => <option key={x} value={x} />)}</datalist>
+          <SuggestInput value={location} onChange={setLocation} suggestions={locations} exclude={placeTexts(places)} maxLength={120} />
         </Field>
-        <Field label={t("punch.due")}><input className="m-input" type="date" value={due} min={today} onChange={(e) => setDue(e.target.value)} /></Field>
+        <Field label={t("punch.due")}><DatePicker value={due} min={today} onChange={(iso) => setDue(iso)} /></Field>
+        <Field label={t("punch.trade")}><TradeSelect trades={trades} value={trade} placeholder={t("punch.noTrade")} onChange={setTrade} /></Field>
         <Field label={t("punch.priority")} wide>
           <Segmented<PunchPriority> value={priority} onChange={setPriority} options={(["low", "normal", "high"] as PunchPriority[]).map((p) => ({ key: p, label: t(`punch.priority.${p}` as TranslationKey) }))} />
         </Field>

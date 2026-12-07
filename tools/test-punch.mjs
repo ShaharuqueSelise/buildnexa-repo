@@ -173,7 +173,7 @@ await test("the superintendent creates PI-001 with a photo coming: open, ball wi
   expect(r.item.number === "PI-001", `number ${r.item.number}`);
   expect(r.item.status === "open", r.item.status);
   expect(r.item.ballInCourtUserId === "sub" && r.item.ballInCourtRole === "assignee", `ball ${r.item.ballInCourtUserId}`);
-  expect(r.item.assigneeCompanyName === "Dry Walls Ltd" && r.item.trade === "Drywall", "company and trade");
+  expect(r.item.assigneeCompanyName === "Dry Walls Ltd" && r.item.trade === "DR", "company and trade (the company's Drywall text as the project code DR)");
   expect(r.item.dueDate === workingDaysAhead(7), `due ${r.item.dueDate}, wanted ${workingDaysAhead(7)}`);
   expect(r.item.photoMissing === true, "photo missing until the upload lands");
   expect(row(first).notifyPending === false && r.notified && r.notified.bell > 0, "told on save, nothing left for the batch");
@@ -199,12 +199,26 @@ await test("create checks title, company, person, photo-or-pin and due date", as
   refused(await create("supt", { assigneeCompanyId: "gc" }), "COMPANY_NOT_ON_PROJECT", "the GC itself");
   refused(await create("supt", { assigneeUserId: "other" }), "ASSIGNEE_NOT_IN_COMPANY", "person of another company");
   refused(await create("supt", { withPhoto: false }), "PHOTO_OR_PIN", "no photo, no pin");
-  refused(await create("supt", { dueDate: dayPlus(-1) }), "DUE_DATE_IN_PAST", "past due date");
+  refused(await create("supt", { dueDate: dayPlus(-7) }), "DUE_DATE_IN_PAST", "past due date"); // -1 on a Monday is Sunday, moved to today
   refused(await create("supt", { priority: "urgent" }), "BAD_PRIORITY", "priority");
   const w = await create("supt", { dueDate: weekendDay(), assigneeUserId: "sub2" });
   ok(w, "weekend due date");
   expect(![0, 6].includes(new Date(`${w.item.dueDate}T12:00:00Z`).getUTCDay()), `moved to a working day: ${w.item.dueDate}`);
   expect(w.item.ballInCourtUserId === "sub2", "the named person holds the ball");
+});
+
+await test("create keeps the place (Block E): a code from the project's tree is stored, an unknown one refused", async () => {
+  const project = rows("Project").find((r) => r.ItemId === P);
+  project.settings = { ...(project.settings ?? {}), places: [{ code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 }, { code: "A.1", name: "Level 1", level: 2, parentCode: "A", sortOrder: 1 }] };
+  try {
+    const r = await create("supt", { placeCode: "a.1", location: "Grid C/5" });
+    ok(r, "created with a place");
+    expect(r.item.placeCode === "A.1", `placeCode stored and upper-cased: ${r.item.placeCode}`);
+    expect(rows("PunchItem").find((x) => x.ItemId === r.item.ItemId)?.placeCode === "A.1", "the row carries the code");
+    refused(await create("supt", { placeCode: "B.9" }), "BAD_PLACE", "a code outside the tree");
+  } finally {
+    delete project.settings.places;
+  }
 });
 
 await test("create from a sheet pin: the pin links to the item, on the current revision only", async () => {
@@ -364,7 +378,7 @@ await test("batch mode: reassign moves the item to another company and queues th
   refused(await call("supt", { action: "reassign", itemId: id, assignment: { assigneeCompanyId: "evil", assigneeCompanyName: "Evil" } }), "COMPANY_NOT_ON_PROJECT", "forged assignment");
   const m = await call("supt", { action: "reassign", itemId: id, assigneeCompanyId: "paint-co" });
   ok(m, "reassign");
-  expect(m.item.assigneeCompanyId === "paint-co" && m.item.ballInCourtUserId === "other" && m.item.trade === "Painting", "new company, ball and trade");
+  expect(m.item.assigneeCompanyId === "paint-co" && m.item.ballInCourtUserId === "other" && m.item.trade === "PA", "new company, ball and trade");
   expect(row(id).notifyPending === true, "notice queued");
   refused(await call("sub", { action: "get", itemId: id }), "NOT_FOUND", "old company loses it");
   ok(await call("other", { action: "get", itemId: id }), "new company sees it");
@@ -630,6 +644,88 @@ await test("the repair never gives out a number whose item exists, voided ones i
   const r = await create("supt");
   last.isVoided = false;
   expect(r.item.number === pi(top + 1), `expected ${pi(top + 1)}, got ${r.item.number}`);
+});
+
+// ---------- the CSV import (Block B, part 2) ----------
+const importRows = [
+  { line: 2, title: "Cracked tile by the lift", location: "Level 1 · Lobby", company: "Dry Walls Ltd", priority: "high" },
+  { line: 3, title: "Scuffed paint behind the door", location: "Level 2 · Room 204", company: "paint & co", trade: "Paint", dueDate: dayPlus(12) },
+  { line: 4, title: "Skirting loose", location: "Level 2 · Room 205", company: "Dry Walls Ltd", description: "Owner walk 3 Dec" }
+];
+
+await test("import: only the PM and the superintendent; a batch id and rows are needed; at most 25 rows per call", async () => {
+  for (const u of ["dc", "sub", "design", "owner"]) refused(await call(u, { action: "importItems", batchId: "b1", rows: importRows }), "NOT_ALLOWED", u);
+  refused(await call("pm", { action: "importItems", rows: importRows }), "BAD_REQUEST", "no batch id");
+  refused(await call("pm", { action: "importItems", batchId: "b1", rows: [] }), "NO_ROWS", "no rows");
+  refused(await call("pm", { action: "importItems", batchId: "b1", rows: Array.from({ length: 26 }, () => importRows[0]) }), "TOO_MANY_ROWS", "26 rows");
+  refused(await call("pm", { action: "importItems", batchId: "arch", rows: importRows }, "p2"), "ARCHIVED", "archived project");
+});
+
+await test("import: one bad row refuses the whole call by its line, and nothing is written", async () => {
+  const before = mine("PunchItem").length;
+  const bad = [
+    [{ ...importRows[0], title: "" }, "BAD_TITLE", "Row 2"],
+    [{ ...importRows[0], location: "" }, "BAD_LOCATION", "Row 2"],
+    [{ ...importRows[0], company: "Elektro Süd" }, "COMPANY_NOT_ON_PROJECT", "Elektro Süd"],
+    [{ ...importRows[0], company: "" }, "COMPANY_NOT_ON_PROJECT", "Name the company"],
+    [{ ...importRows[0], company: "Owner AG" }, "COMPANY_NOT_ON_PROJECT", "Owner AG"],
+    [{ ...importRows[0], trade: "Welding" }, "BAD_TRADE", "Welding"],
+    [{ ...importRows[0], priority: "urgent" }, "BAD_PRIORITY", "Row 2"],
+    [{ ...importRows[0], dueDate: "2020-01-01" }, "DUE_DATE_IN_PAST", "Row 2"],
+    [{ ...importRows[0], dueDate: "12.01.2027" }, "BAD_DUE_DATE", "Row 2"]
+  ];
+  for (const [row, code, words] of bad) {
+    const r = await call("pm", { action: "importItems", batchId: "b-bad", rows: [importRows[1], row] });
+    refused(r, code, `${code}`);
+    expect(r.error.includes(words), `${code}: message "${r.error}" should name ${words}`);
+  }
+  refused(await call("pm", { action: "importItems", batchId: "b-bad", rows: [importRows[0], { ...importRows[1], line: 2 }] }), "BAD_REQUEST", "same line twice");
+  expect(mine("PunchItem").length === before, "nothing written by a refused call");
+});
+
+let imported;
+await test("import: clean rows become numbered open items with the company's trade, the default due date and a history line; the companies hear by the digest", async () => {
+  const top = mine("PunchItem").filter((x) => !x.isVoided).map((x) => Number(x.seq)).reduce((a, b) => Math.max(a, b), 0);
+  const r = await call("supt", { action: "importItems", batchId: "b-ok", source: "owner-walk.csv", rows: importRows });
+  ok(r, "import");
+  imported = r.items;
+  expect(r.created === 3 && r.skipped === 0 && r.items.length === 3, `created ${r.created}, skipped ${r.skipped}`);
+  expect(r.items.map((i) => i.line).join() === "2,3,4", "lines kept");
+  expect(r.items[0].number === pi(top + 1) && r.items[2].number === pi(top + 3), `numbers ${r.items.map((i) => i.number)}`);
+  const a = row(r.items[0].itemId);
+  const b = row(r.items[1].itemId);
+  const d = row(r.items[2].itemId);
+  expect(a.status === "open" && a.priority === "high" && ["DR", "Drywall"].includes(a.trade) && a.assigneeCompanyName === "Dry Walls Ltd" && a.ballInCourtUserId === "sub", "row 2 fields");
+  expect(a.dueDate === workingDaysAhead(7), `row 2 default due ${a.dueDate}`);
+  expect(["PA", "Paint"].includes(b.trade) && b.assigneeCompanyId === "paint-co" && b.dueDate >= dayPlus(12), `row 3 trade ${b.trade}, due ${b.dueDate}`);
+  expect(d.description === "Owner walk 3 Dec" && d.photoExpected === false && d.pinId === "" && d.sheetId === "", "row 4 description, no photo or pin");
+  expect(a.notifyPending === true && b.notifyPending === true && d.notifyPending === true, "flagged for the 15-minute digest");
+  expect(a.clientRequestId === "b-ok:2" && d.clientRequestId === "b-ok:4", "request id = batch + line");
+  const line = mine("ActivityEvent").find((e) => e.recordId === a.ItemId);
+  expect(line && line.action === "created" && line.summary.includes("imported") && line.summary.includes("owner-walk.csv") && line.summary.includes("row 2"), `history ${line?.summary}`);
+});
+
+await test("import: the same part sent again makes nothing new and answers the items of the first try; a mixed retry fills only the gaps", async () => {
+  const count = mine("PunchItem").length;
+  const again = await call("supt", { action: "importItems", batchId: "b-ok", rows: importRows });
+  ok(again, "retry");
+  expect(again.created === 0 && again.skipped === 3, `created ${again.created}, skipped ${again.skipped}`);
+  expect(again.items.every((i, k) => i.itemId === imported[k].itemId && i.created === false), "same items");
+  const more = await call("supt", { action: "importItems", batchId: "b-ok", rows: [...importRows, { line: 5, title: "Door closer missing", location: "Level 1 · Entrance", company: "Dry Walls Ltd" }] });
+  ok(more, "retry with one new row");
+  expect(more.created === 1 && more.skipped === 3 && more.items[3].line === 5, `created ${more.created}, skipped ${more.skipped}`);
+  expect(mine("PunchItem").length === count + 1, "one new item");
+});
+
+await test("import: the digest tells each company once about its imported items", async () => {
+  sent.length = 0;
+  const r = await runNotices("test", { action: "notices", dryRun: false, anyTime: true });
+  expect(r.ok === true, `notices run ${JSON.stringify(r).slice(0, 200)}`);
+  const bells = sent.filter((x) => x.type === "bell");
+  const dry = bells.find((x) => String(x.payload.title).includes("new punch items for Dry Walls Ltd"));
+  const paint = bells.find((x) => String(x.payload.title).includes("New punch item") && String(x.payload.title).includes("Paint & Co"));
+  expect(dry && paint, `one digest per company; got ${bells.map((x) => x.payload.title).join(" | ")}`);
+  expect(imported.every((i) => row(i.itemId).notifyPending === false), "flags cleared");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

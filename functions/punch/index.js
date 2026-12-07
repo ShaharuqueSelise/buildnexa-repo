@@ -4,21 +4,35 @@
 // person's role or company on ONE project.
 // Called from the app with the signed-in user's token (blocksClient.logic.functions.call).
 //
-//   { action: "list", projectId }                       -> { items, role, can, companies, suggestions, today }
+//   { action: "list", projectId }                       -> { items, role, can, companies, trades, places, suggestions, today }
 //   { action: "get", projectId, itemId }                -> detail
 //   { action: "create", projectId, clientRequestId, title, description?, assigneeCompanyId,
-//     assigneeUserId?, priority?, dueDate?, location?, trade?, withPhoto?,
+//     assigneeUserId?, priority?, dueDate?, location?, placeCode?, trade?, withPhoto?,
 //     pin?: { sheetId, revisionIndex, x, y } }          -> detail (+ created: true | false)
-//   { action: "edit", projectId, itemId, version?, changes: { title?, description?, location?,
+//   { action: "edit", projectId, itemId, version?, changes: { title?, description?, location?, placeCode?,
 //     priority?, dueDate?, trade? } }                   -> detail
 //   { action: "reassign", projectId, itemId, assigneeCompanyId, assigneeUserId? } -> detail
 //   { action: "start" | "markReady" | "close", projectId, itemId }                -> detail
 //   { action: "sendBack" | "reopen" | "void", projectId, itemId, reason }         -> detail
 //   { action: "comment", projectId, itemId, body }                                -> detail
+//   { action: "setChecklist", projectId, itemId, lines: [{ id?, text }] }          -> detail  (GC: the whole list)
+//   { action: "applyTemplate", projectId, itemId, templateId }                     -> detail  (GC: appends a template's lines)
+//   { action: "tickChecklist", projectId, itemId, entryId, done }                  -> detail  (GC or the assigned company)
 //   { action: "bulk", projectId, itemIds (1..50), op: "reassign" | "setDue" | "start" | "markReady" |
 //     "close" | "void", assigneeCompanyId?, assigneeUserId?, dueDate?, reason? }
 //                                                       -> { updated: [itemId], rejected: [{ itemId, number, code, error }] }
 // detail = { item, can, photos, pin, comments, history }. Every change answers with the fresh detail.
+// Trades (Block A, Part 1): `trade` holds a trade CODE from the project's list (Project.settings.
+// trades, else trades.js DEFAULT_TRADES), e.g. "EL". Create and edit accept a code or a name and
+// refuse anything else; a company's trade text (ProjectMember.trade) is mapped to a code when an
+// item goes to that company without a trade. Items from before the list hold free text; the screens
+// show it as is when it matches no category.
+// Checklists (Block A, Part 2): `checklist` is the handover list on the item ({ id, text, done,
+// doneByUserId, doneByName, doneAt }; doneAt is null until ticked, the gateway refuses "" as a
+// DateTime). The general contractor writes it (setChecklist, or
+// applyTemplate from Project.settings.punchChecklists); the GC and the assigned company tick lines.
+// markReady and close refuse with CHECKLIST_OPEN while a line is open ("2 of 5 still open"), the
+// bulk versions report the same per item. One history line per tick.
 // Pins (part 3): an item's place on a drawing is its live Pin row (not voided, on the sheet's
 // current revision). Pins are placed, moved and removed in the sheet viewer (drawings Function), so
 // `item.sheetId`, `item.pinId` and `item.sheetNumber` are read from the Pin and Sheet rows, and the
@@ -213,16 +227,38 @@ function client(ctx, token) {
       responseValue: "notification"
     });
   }
+  // The company's branding for the email header, button and footer (Block B part 3): read once
+  // per company per run from its own Company row (relation "self"). `tenantRole` is the caller's
+  // company unless given (a scheduled run has no caller; it passes the project's).
+  const brandCache = new Map();
+  function brandingFor(tenantRole) {
+    const key = tenantRole ?? "";
+    if (!brandCache.has(key)) {
+      brandCache.set(key, (async () => {
+        try {
+          const role = tenantRole ?? caller(ctx).tenantRole;
+          const rows = await list("Company", "name legalName vatId address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", role, { relation: "self" });
+          return brandOf(rows.find((r) => !r.isVoided));
+        } catch {
+          return brandOf(undefined);
+        }
+      })());
+    }
+    return brandCache.get(key);
+  }
   // One email to one person (never a shared "to" list, so addresses stay private), through the
-  // Buildnexa template. `data` fills its {{Placeholders}}.
-  async function mail(to, subject, data) {
+  // Buildnexa template. `data` fills its {{Placeholders}}; the brand placeholders (LogoUrl,
+  // LogoHeight, LogoGap, BrandName, BrandColor, FooterLine) are filled here from the company's
+  // branding. Mail escapes every value as text, so none of them may carry HTML.
+  async function mail(to, subject, data, tenantRole) {
+    const brand = await brandingFor(tenantRole);
     await logic("/logic/v4/Mail/Send", {
       to: [to],
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
       subjectDataContext: { Subject: subject },
-      bodyDataContext: data
+      bodyDataContext: { ...brand, ...data }
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -242,9 +278,10 @@ function client(ctx, token) {
     }
     return json;
   }
-  // A new private file and the link the browser PUTs its bytes to (valid for 10 minutes).
-  async function presignUpload(name, props) {
-    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: "Private", AdditionalProperties: props });
+  // A new file and the link the browser PUTs its bytes to (valid for 10 minutes). Private unless
+  // said otherwise: a Public file gets a permanent link anyone can open (company logos only).
+  async function presignUpload(name, props, access = "Private") {
+    const json = await storage("get-pre-signed-url-for-upload", { Name: name, AccessModifier: access, AdditionalProperties: props });
     const d = json?.data && typeof json.data === "object" ? json.data : json;
     const fileId = d.fileId ?? d.FileId;
     const uploadUrl = d.uploadUrl ?? d.UploadUrl;
@@ -373,6 +410,36 @@ const MAIL_TEMPLATE = "BuildnexaNotice";
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
+
+// ---------- branding (Block B part 3) ----------
+// The company's name, colour, logo and footer line as the email template and the reports use
+// them. Without a company (or a colour) the Buildnexa look stays.
+const DEFAULT_BRAND_COLOR = "#0f1729";
+const BRAND_COLOR = /^#[0-9a-f]{6}$/i;
+// The footer line when the company wrote none: legal name (else the name), street, postcode and
+// city, VAT id.
+function defaultFooter(co) {
+  const a = co?.address ?? {};
+  const city = [a.postalCode, a.city].filter(Boolean).join(" ");
+  return [co?.legalName || co?.name, a.street, city, co?.vatId ? `VAT ${co.vatId}` : ""].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ");
+}
+function brandOf(co) {
+  const name = String(co?.name ?? "").trim();
+  const color = BRAND_COLOR.test(String(co?.brandColor ?? "").trim()) ? String(co.brandColor).trim().toLowerCase() : DEFAULT_BRAND_COLOR;
+  const logo = /^https:\/\/[^\s"'<>]+$/.test(String(co?.logoUrl ?? "")) ? String(co.logoUrl) : "";
+  const footer = String(co?.letterheadFooter ?? "").trim() || (co ? defaultFooter(co) : "");
+  // Blocks Mail escapes every placeholder value as text, so the header cannot take HTML: the
+  // template holds an <img> whose address, height and gap are filled here. Without a logo the
+  // picture collapses to nothing and the name stands alone. Values go in plain (no entities).
+  return {
+    LogoUrl: logo,
+    LogoHeight: logo ? "32" : "0",
+    LogoGap: logo ? "10" : "0",
+    BrandName: name || "Buildnexa",
+    BrandColor: color,
+    FooterLine: footer
+  };
+}
 
 // A company's tag (its tenant role): "company-<short name>", or "co-<short name>" for companies
 // set up before 21 Nov 2026. "company-admin" is a job role, not a tag.
@@ -627,7 +694,8 @@ const PROJECT_PERMISSIONS = {
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
-  "report.export": [PM]
+  "report.export": [PM],
+  "report.send": [PM, SUPT] // email a built PDF report to people on the team (Block B, part 1)
 };
 
 // Company and platform permissions, from the IAM account roles.
@@ -671,26 +739,104 @@ function mayHoldProjectRole(companyRelation, projectRole) {
 }
 // <<< shared
 
+// >>> shared trades: functions/_shared/trades.js (copied by tools/sync-functions.mjs, do not edit here)
+// Trade categories (Block A, Part 1): the per-project list a punch item's `trade` code comes from,
+// kept in Project.settings.trades (TradeCategory Dto: code, name, colour, isActive). A project
+// without a list uses DEFAULT_TRADES (every project made before the list existed). The Project
+// Manager edits the list on the Project settings page (projects Function, updateSettings).
+// Shared by the projects, punch and drawings Functions (copied in by tools/sync-functions.mjs
+// between the "shared trades" markers) and by the screens (src/lib/trades.ts imports this file),
+// so the server and the app agree on codes, names and colours.
+
+const DEFAULT_TRADES = [
+  { code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true },
+  { code: "PL", name: "Plumbing", colour: "#2563eb", isActive: true },
+  { code: "HV", name: "HVAC", colour: "#0891b2", isActive: true },
+  { code: "DR", name: "Drywall", colour: "#a16207", isActive: true },
+  { code: "PA", name: "Paint", colour: "#db2777", isActive: true },
+  { code: "FL", name: "Flooring", colour: "#7c3aed", isActive: true },
+  { code: "CO", name: "Concrete", colour: "#6b7280", isActive: true },
+  { code: "MA", name: "Masonry", colour: "#b91c1c", isActive: true },
+  { code: "RO", name: "Roofing", colour: "#475569", isActive: true },
+  { code: "CA", name: "Carpentry", colour: "#ca8a04", isActive: true },
+  { code: "DW", name: "Doors and windows", colour: "#0d9488", isActive: true },
+  { code: "LA", name: "Landscaping", colour: "#16a34a", isActive: true },
+  { code: "SA", name: "Safety", colour: "#ea580c", isActive: true },
+  { code: "CU", name: "Clean-up", colour: "#64748b", isActive: true },
+  { code: "GE", name: "General", colour: "#1d4ed8", isActive: true }
+];
+
+/** A code is 2 or 3 capital letters (EL, HV, DRY). */
+const TRADE_CODE = /^[A-Z]{2,3}$/;
+const TRADE_COLOUR = /^#[0-9a-fA-F]{6}$/;
+const TRADE_NAME_MAX = 40;
+const MAX_TRADES = 40;
+const FALLBACK_COLOUR = "#6b7280";
+
+/** The project's trade list, cleaned: what its settings hold, else the defaults. */
+function tradesOf(settings) {
+  const raw = Array.isArray(settings?.trades) ? settings.trades : [];
+  const list = raw
+    .filter((t) => t && TRADE_CODE.test(String(t.code ?? "")))
+    .map((t) => ({
+      code: String(t.code),
+      name: String(t.name ?? "").trim() || String(t.code),
+      colour: TRADE_COLOUR.test(String(t.colour ?? "")) ? String(t.colour).toLowerCase() : FALLBACK_COLOUR,
+      isActive: t.isActive !== false
+    }));
+  return list.length ? list : DEFAULT_TRADES;
+}
+
+/** The trades a new item may be given (the inactive ones stay on old items only). */
+function activeTrades(trades) {
+  return trades.filter((t) => t.isActive);
+}
+
+/**
+ * The category behind a stored `trade` value: by code (EL), else by name (older items and a
+ * company's trade text hold names such as "Electrical"), else the first category whose name the
+ * text contains ("Electrical contractor"). Undefined when nothing matches.
+ */
+function tradeOf(trades, value) {
+  const v = String(value ?? "").trim();
+  if (!v) return undefined;
+  const lower = v.toLowerCase();
+  return (
+    trades.find((t) => t.code.toLowerCase() === lower) ??
+    trades.find((t) => t.name.toLowerCase() === lower) ??
+    trades.find((t) => t.name.length >= 4 && lower.includes(t.name.toLowerCase()))
+  );
+}
+
+/** The code to store for a value people typed or a company's trade text; "" when it matches nothing. */
+function tradeCodeOf(trades, value) {
+  return tradeOf(trades, value)?.code ?? "";
+}
+// <<< shared trades
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const STATUSES = ["open", "inProgress", "readyForReview", "closed", "void"];
 const ACTIVE = ["open", "inProgress", "readyForReview"];
 const PRIORITIES = ["low", "normal", "high"];
 const STATUS_LABEL = { open: "open", inProgress: "in progress", readyForReview: "ready for review", closed: "closed", void: "void" };
 const DEFAULT_DUE_WORKING_DAYS = 7;
+// Checklist limits (the same numbers as src/lib/checklists.ts).
+const CHECKLIST_MAX_LINES = 30;
+const CHECKLIST_LINE_MAX = 120;
 const BULK_MAX = 50;
 const BULK_OPS = ["reassign", "setDue", "start", "markReady", "close", "void"];
 const LINKED_IN_LIST = 300; // items whose thumbnails come with the list
 const LINK_MINUTES = 50;
 
 const ITEM_FIELDS =
-  "ItemId projectId number seq version clientRequestId title description status priority trade location dueDate " +
+  "ItemId projectId number seq version clientRequestId title description status priority trade location placeCode dueDate " +
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt readyByUserId closedByUserId " +
   "reopenCount lastRejectReason afterPhotoSince photoExpected sheetId pinId notifyPending notifyPendingSince " +
-  "isVoided voidedAt voidedByUserId voidReason";
+  "checklist { id text done doneByUserId doneByName doneAt } isVoided voidedAt voidedByUserId voidReason";
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation trade role status joinedAt";
 const PHOTO_FIELDS = "ItemId linkedRecordType linkedRecordId linkRole fileId previewFileId thumbFileId caption takenAt uploadedAt uploadedByUserId uploadedByName isVoided";
-const COMMENT_FIELDS = "ItemId recordId body authorUserId authorCompanyId authorName postedAt isVoided";
+const COMMENT_FIELDS = "ItemId recordId body authorUserId authorCompanyId authorName postedAt mentionUserIds isVoided";
 const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary reason fromStatus toStatus";
 const PIN_FIELDS = "ItemId sheetId x y linkedRecordId toRevisionIndex isVoided createdAt";
 const SHEET_FIELDS = "ItemId sheetNumber title isVoided currentThumbFileId currentRevisionLabel";
@@ -702,43 +848,127 @@ const expiry = () => new Date(Date.now() + LINK_MINUTES * 60 * 1000).toISOString
 const actor = (c) => c.mine.displayName || "Someone";
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-// ---------- dates (project timezone, weekends only; public holidays come with the calendar) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
-const weekday = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay();
-const isWeekend = (iso) => weekday(iso) === 0 || weekday(iso) === 6;
+// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
+//
+// Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
+// Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
+
+const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
 function addDays(iso, n) {
-  const d = new Date(`${iso}T12:00:00Z`);
+  const d = dayOf(iso);
   d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  return isoOf(d);
 }
+
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
+}
+
+/** The same day if it is a working day, else the next one that is. */
 function nextWorkingDay(iso) {
-  let d = iso;
-  while (isWeekend(d)) d = addDays(d, 1);
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
   return d;
 }
+
+/** The same day if it is a working day, else the previous one that is. */
+function previousWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
+  return d;
+}
+
+/** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
 function addWorkingDays(iso, n) {
-  let d = iso;
-  let left = n;
-  while (left > 0) {
-    d = addDays(d, 1);
-    if (!isWeekend(d)) left -= 1;
+  let d = String(iso).slice(0, 10);
+  let left = Math.abs(Number(n) || 0);
+  const step = n < 0 ? -1 : 1;
+  let guard = 0;
+  while (left > 0 && guard++ < 5000) {
+    d = addDays(d, step);
+    if (isWorkingDay(d)) left -= 1;
   }
   return d;
 }
+
+/** Working days after `from` up to and including `to` (0 when `to` is not later). */
+function workingDaysBetween(from, to) {
+  let count = 0;
+  let d = String(from).slice(0, 10);
+  const end = String(to).slice(0, 10);
+  let guard = 0;
+  while (d < end && guard++ < 20000) {
+    d = addDays(d, 1);
+    if (isWorkingDay(d)) count += 1;
+  }
+  return count;
+}
+
+// ---------- places (Project settings › Places): the Building › Level › Room tree ----------
+// Punch items, RFIs and crew rows carry a place's code; the name and the path are looked up when shown.
+const PLACES_FIELDS = "places { code name level parentCode sortOrder }";
+const PLACE_CODE = /^[A-Z0-9][A-Z0-9.\-]{0,23}$/;
+const MAX_PLACES = 500;
+
+/** The places a project's settings carry, cleaned and in order. */
+function sitePlacesOf(settings) {
+  const rows = Array.isArray(settings?.places) ? settings.places : [];
+  return rows
+    .filter((p) => p && typeof p.code === "string" && p.code)
+    .map((p) => ({ code: String(p.code), name: String(p.name ?? ""), level: Number(p.level) || 1, parentCode: String(p.parentCode ?? ""), sortOrder: Number(p.sortOrder) || 0 }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+/** A place code someone chose: "" clears it; anything else must be in the project's tree. */
+function placeCodeInput(value, places) {
+  const code = String(value ?? "").trim().toUpperCase().slice(0, 24);
+  if (!code) return "";
+  if (!places.some((p) => p.code === code)) throw new Refused("BAD_PLACE", `"${code}" is not one of this project's places. The project manager keeps the tree in Project settings.`);
+  return code;
+}
+
+/** "Building A › Level 2 › Room 2.04" for a code ("" when unknown). */
+function placePathOf(code, places) {
+  const byCode = new Map(places.map((p) => [p.code, p]));
+  const parts = [];
+  let cur = byCode.get(code);
+  let guard = 0;
+  while (cur && guard++ < 5) {
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parentCode ? byCode.get(cur.parentCode) : undefined;
+  }
+  return parts.join(" › ");
+}
+// <<< shared calendar
 
 // ---------- who is asking, on which project ----------
 async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
-  const [projects, team] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone settings { punchDefaultDueDays }", me.tenantRole, { ItemId: id }),
-    db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
+  const [projects, team, companies] = await Promise.all([
+    db.list("Project", `ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
+    db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id }),
+    // The company records, for their trade tags (company admin > Companies); partner roles may not read them.
+    db.list("Company", "ItemId tradeCodes", me.tenantRole).catch(() => [])
   ]);
   const project = projects[0];
   if (!project) throw new Refused("NOT_FOUND", "This project is not in your company.");
@@ -760,6 +990,10 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     role,
     archived,
     today: todayIn(project.timezone),
+    sitePlaces: sitePlacesOf(project.settings),
+    trades: tradesOf(project.settings),
+    templates: templatesOf(project.settings),
+    companyTrades: new Map(companies.map((co) => [co.ItemId, Array.isArray(co.tradeCodes) ? co.tradeCodes : []])),
     seesAll,
     seesAssigned,
     creator: projectCan(role, "punch_item.create"),
@@ -779,6 +1013,29 @@ function canSee(item, c) {
   if (c.seesAll) return true;
   if (c.seesAssigned) return ownCompany(item, c) || item.createdByUserId === c.me.userId;
   return false;
+}
+
+// The people a comment may mention: everyone on the team who can open this item (the GC roles, the
+// owner and designer who read every item, the assigned company's people and the item's creator).
+function mentionable(c, item) {
+  return c.active
+    .filter((m) => projectCan(m.role, "punch_item.view") || (projectCan(m.role, "punch_item.view_assigned") && (m.companyId === item.assigneeCompanyId || m.userId === item.createdByUserId)))
+    .map((m) => ({ userId: m.userId, displayName: m.displayName ?? "", role: m.role, companyName: m.companyName ?? "" }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+const MAX_MENTIONS = 10;
+// Cleans what the browser sent: ids as strings, no doubles, at most ten, each a person who can open
+// the item; anyone else is refused by name.
+function mentionsInput(raw, c, item) {
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map((v) => String(v ?? "").trim()).filter(Boolean))];
+  if (ids.length > MAX_MENTIONS) throw new Refused("TOO_MANY_MENTIONS", `At most ${MAX_MENTIONS} people can be mentioned in one comment.`);
+  const allowed = new Set(mentionable(c, item).map((p) => p.userId));
+  for (const id of ids) {
+    if (allowed.has(id)) continue;
+    const who = memberOf(c, id)?.displayName || "That person";
+    throw new Refused("CANT_MENTION", `${who} can't open ${item.number}, so can't be mentioned on it.`);
+  }
+  return ids;
 }
 
 // Photos linked to items: { before: [], after: [] } per item id, newest first. After photos count
@@ -809,6 +1066,9 @@ function abilities(item, c, photos) {
   return {
     edit: live && c.assigner,
     reassign: live && c.assigner,
+    setChecklist: live && c.assigner,
+    tickChecklist: live && work,
+    checklistOpen: openLines(item).length,
     start: open && s === "open" && work,
     markReady: open && (s === "open" || s === "inProgress") && work,
     close: live && c.gc,
@@ -822,6 +1082,49 @@ function abilities(item, c, photos) {
   };
 }
 
+// ---------- the checklist ----------
+// The stored list, cleaned: Blocks returns null for an unset array and may add nulls.
+function checklistOf(item) {
+  return (Array.isArray(item.checklist) ? item.checklist : []).filter((e) => e && typeof e.text === "string" && e.text.trim()).map((e) => ({
+    id: String(e.id || ""),
+    text: String(e.text),
+    done: e.done === true,
+    doneByUserId: e.doneByUserId ?? "",
+    doneByName: e.doneByName ?? "",
+    doneAt: e.doneAt ?? ""
+  }));
+}
+// The shape the gateway stores: doneAt is a DateTime or null, never "" (the read shape above uses "").
+const storable = (e) => ({ id: e.id, text: e.text, done: !!e.done, doneByUserId: e.doneByUserId || "", doneByName: e.doneByName || "", doneAt: e.doneAt || null });
+
+const openLines = (item) => checklistOf(item).filter((e) => !e.done);
+
+// The templates the PM keeps in Project settings (projects Function templatesInput), cleaned.
+function templatesOf(settings) {
+  const raw = Array.isArray(settings?.punchChecklists) ? settings.punchChecklists : [];
+  return raw
+    .filter((tp) => tp && tp.id && tp.name)
+    .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) }))
+    .filter((tp) => tp.items.length);
+}
+
+// One line of text: 1-120 characters, spaces collapsed.
+function lineText(raw) {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!text) throw new Refused("BAD_CHECKLIST", "A checklist line needs some text.");
+  if (text.length > CHECKLIST_LINE_MAX) throw new Refused("BAD_CHECKLIST", `A checklist line is up to ${CHECKLIST_LINE_MAX} characters.`);
+  return text;
+}
+
+// Marked ready and close wait for the whole list: "2 of 5 still open: Area cleaned, Label fitted".
+function checklistRule(item, what) {
+  const all = checklistOf(item);
+  const open = all.filter((e) => !e.done);
+  if (!open.length) return;
+  const names = open.slice(0, 3).map((e) => e.text).join(", ") + (open.length > 3 ? ", …" : "");
+  throw new Refused("CHECKLIST_OPEN", `${item.number} can't be ${what} yet: ${open.length} of ${all.length} checklist lines still open (${names}).`);
+}
+
 // ---------- the assigned company and the ball ----------
 // The field users of a company on this project, the longest on the team first.
 function fieldUsersOf(c, companyId) {
@@ -830,14 +1133,23 @@ function fieldUsersOf(c, companyId) {
     .sort((a, b) => String(a.joinedAt ?? "").localeCompare(String(b.joinedAt ?? "")) || String(a.displayName ?? "").localeCompare(String(b.displayName ?? "")));
 }
 
+// A company's trade as a code from the project's list: the first of its trade tags (Companies screen)
+// or of its people's trade texts that matches a project trade; "" when none does.
+function companyTradeCode(c, companyId, people) {
+  const texts = [...(c.companyTrades.get(companyId) ?? []), ...people.map((m) => m.trade)];
+  return texts.map((t) => tradeCodeOf(c.trades, t)).find(Boolean) ?? "";
+}
+
 // The companies an item can go to: every company with a field user on the team.
 function companiesOf(c) {
   const out = new Map();
   for (const m of c.active) {
     if (m.role !== "field-user" || !m.companyId) continue;
-    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", people: [] });
-    out.get(m.companyId).people.push({ userId: m.userId, displayName: m.displayName ?? "" });
+    if (!out.has(m.companyId)) out.set(m.companyId, { companyId: m.companyId, companyName: m.companyName ?? "", trade: m.trade ?? "", tradeCode: "", people: [] });
+    const company = out.get(m.companyId);
+    company.people.push({ userId: m.userId, displayName: m.displayName ?? "" });
   }
+  for (const company of out.values()) company.tradeCode = companyTradeCode(c, company.companyId, fieldUsersOf(c, company.companyId));
   return [...out.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
 }
 
@@ -855,7 +1167,8 @@ function assignment(c, companyId, userId) {
     assigneeCompanyName: people[0].companyName ?? "",
     assigneeUserId: person?.userId ?? "",
     assigneeName: person?.displayName ?? "",
-    tradeOfCompany: people.find((m) => m.trade)?.trade ?? ""
+    // The company's trade as a code from the project's list ("" when nothing matches).
+    tradeOfCompany: companyTradeCode(c, company, people)
   };
 }
 
@@ -888,9 +1201,23 @@ function dueDateOf(c, v, { required }) {
   return due;
 }
 
-function defaultDue(c) {
+function defaultDueDays(c) {
   const n = Number(c.project.settings?.punchDefaultDueDays);
-  return addWorkingDays(c.today, Number.isInteger(n) && n > 0 && n <= 60 ? n : DEFAULT_DUE_WORKING_DAYS);
+  return Number.isInteger(n) && n > 0 && n <= 60 ? n : DEFAULT_DUE_WORKING_DAYS;
+}
+function defaultDue(c) {
+  return addWorkingDays(c.today, defaultDueDays(c));
+}
+
+// A trade people chose: "" (none), or a code or name from the project's list, stored as the code.
+// A switched-off trade stays on the items that have it, but can't be chosen anew.
+function tradeInput(value, base, c) {
+  const v = text(value, 60);
+  if (!v) return "";
+  const t = tradeOf(c.trades, v);
+  if (!t) throw new Refused("BAD_TRADE", `"${v}" is not one of this project's trades. The project manager keeps the list in Project settings.`);
+  if (!t.isActive && tradeOf(c.trades, base.trade)?.code !== t.code) throw new Refused("TRADE_OFF", `${t.name} is switched off for this project.`);
+  return t.code;
 }
 
 // The fields people type. `base` is the item being edited ({} for a new one).
@@ -901,7 +1228,8 @@ function itemInput(args, base, c) {
     description: has("description") ? longText(args.description, 2000) : base.description ?? "",
     priority: has("priority") ? String(args.priority) : base.priority ?? "normal",
     location: has("location") ? text(args.location, 120) : base.location ?? "",
-    trade: has("trade") ? text(args.trade, 60) : base.trade ?? ""
+    placeCode: has("placeCode") ? placeCodeInput(args.placeCode, c.sitePlaces) : base.placeCode ?? "",
+    trade: has("trade") ? tradeInput(args.trade, base, c) : base.trade ?? ""
   };
   if (v.title.length < 3) throw new Refused("BAD_TITLE", "Say what's wrong (at least 3 characters).");
   if (!PRIORITIES.includes(v.priority)) throw new Refused("BAD_PRIORITY", "Choose a priority: low, normal or high.");
@@ -1023,7 +1351,15 @@ async function detail(db, c, itemOrId) {
     comments: comments
       .filter((x) => !x.isVoided)
       .sort((a, b) => String(a.postedAt).localeCompare(String(b.postedAt)))
-      .map((x) => ({ ItemId: x.ItemId, body: x.body, authorUserId: x.authorUserId, authorName: x.authorName ?? "", postedAt: x.postedAt })),
+      .map((x) => ({
+        ItemId: x.ItemId,
+        body: x.body,
+        authorUserId: x.authorUserId,
+        authorName: x.authorName ?? "",
+        postedAt: x.postedAt,
+        mentions: (Array.isArray(x.mentionUserIds) ? x.mentionUserIds : []).filter(Boolean).map((id) => memberOf(c, id)).filter(Boolean).map((m) => ({ userId: m.userId, displayName: m.displayName ?? "" }))
+      })),
+    people: mentionable(c, item),
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus }))
@@ -1065,7 +1401,11 @@ async function list(db, me, args) {
       seesAllCompanies: c.seesAll
     },
     defaultDueDate: defaultDue(c),
+    defaultDueDays: defaultDueDays(c),
+    checklistTemplates: c.templates,
     companies: c.creator || c.assigner ? companiesOf(c) : [],
+    trades: c.trades,
+    places: c.sitePlaces,
     suggestions: suggestionsOf(visible, c),
     items: visible.map((i) => present(i, c, summaries.get(i.ItemId), links, places.get(i.ItemId)))
   };
@@ -1180,7 +1520,7 @@ async function deliver(db, project, messages, result, { reminder = false } = {})
       ButtonLabel: x.link.startsWith("/punch/") ? "Open the punch item" : "Open the punch list",
       ButtonUrl: `${db.appUrl}${x.link}`,
       SettingsUrl: `${db.appUrl}/inbox?tab=settings`
-    }).then(() => { result.email += 1; }));
+    }, project.tenantRole).then(() => { result.email += 1; }));
   }
   for (const r of await Promise.allSettled(tasks)) if (r.status === "rejected") result.failed.push(String(r.reason?.message ?? r.reason).slice(0, 200));
 }
@@ -1306,6 +1646,22 @@ async function create(db, me, args, mode = {}) {
   const pinAt = args.pin ? await checkPin(db, c, args.pin) : undefined;
   const withPhoto = args.withPhoto === true;
   if (!withPhoto && !pinAt) throw new Refused("PHOTO_OR_PIN", "Add a photo or pin it on a sheet, so the trade can find it.");
+  let saved = await insertItem(db, c, { v, who, clientRequestId, withPhoto, pinAt });
+  if (pinAt) {
+    const pinId = await placePin(db, c, pinAt, saved);
+    saved = await save(db, c, saved, { pinId }, "pinned");
+  }
+  const where = pinAt ? ` on ${pinAt.sheet.sheetNumber}` : saved.location ? ` at ${saved.location}` : "";
+  await history(db, c, saved, "created", `${actor(c)} created ${saved.number}${where} for ${saved.assigneeCompanyName}, due ${saved.dueDate}`, { toStatus: "open" });
+  if (!c.assignedOnSave) return { ...(await detail(db, c, saved)), created: true };
+  const [d, notified] = await Promise.all([detail(db, c, saved), tellPunch(db, c, [{ item: saved, event: "assigned" }])]);
+  return { ...d, created: true, notified };
+}
+
+// Numbers and writes one new open item (create and the import share it). `v` is itemInput's
+// answer, `who` assignment's. Told on save by the caller, or flagged for the 15-minute digest.
+async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, pinAt, told = c.assignedOnSave }) {
+  const me = c.me;
   const now = new Date().toISOString();
   const n = await allocateNumber(db, me, c.projectId, "punchItem", clientRequestId);
   const { tradeOfCompany, ...assigned } = who;
@@ -1320,6 +1676,7 @@ async function create(db, me, args, mode = {}) {
     description: v.description,
     priority: v.priority,
     location: v.location,
+    placeCode: v.placeCode,
     trade: v.trade || tradeOfCompany,
     dueDate: v.dueDate || defaultDue(c),
     status: "open",
@@ -1333,8 +1690,8 @@ async function create(db, me, args, mode = {}) {
     photoExpected: withPhoto,
     sheetId: pinAt?.sheet.ItemId ?? "",
     pinId: "",
-    notifyPending: !c.assignedOnSave,
-    ...(c.assignedOnSave ? {} : { notifyPendingSince: now }), // a DateTime: never ""
+    notifyPending: !told,
+    ...(told ? {} : { notifyPendingSince: now }), // a DateTime: never ""
     isVoided: false
   };
   Object.assign(row, assigneeBall(c, row));
@@ -1342,16 +1699,69 @@ async function create(db, me, args, mode = {}) {
   row.lastChange = { kind: "created", nonce: crypto.randomUUID(), fromStatus: "", toStatus: "open", previousBallUserId: "", actorUserId: me.userId, reason: "" };
   // A failed save hands its number back, so the next try gets the same one (no gap).
   const itemId = await db.insert("PunchItem", row).catch((error) => giveBackNumber(db, me, c.projectId, "punchItem", n, error));
-  let saved = { ...row, ItemId: itemId };
-  if (pinAt) {
-    const pinId = await placePin(db, c, pinAt, saved);
-    saved = await save(db, c, saved, { pinId }, "pinned");
+  return { ...row, ItemId: itemId };
+}
+
+// ---------- the CSV import (Block B, part 2) ----------
+// The owner's defect list, pasted or picked as a CSV on the punch list page. The browser parses
+// and previews it and sends the rows in parts of IMPORT_MAX under one batch id; each row's request
+// id is the batch id plus its line, so a retried part returns the items the first try made and
+// never makes one twice. Every row is checked before anything is written: one bad row refuses the
+// whole part by its line number. Imported items have no photo or pin, so each needs a location;
+// the assigned companies hear through the 15-minute digest ("12 new punch items for …"), not one
+// bell per item.
+const IMPORT_MAX = 25;
+
+async function importItems(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.creator) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager import punch items.");
+  const batchId = text(args.batchId, 64);
+  if (!batchId || !/^[\w-]+$/.test(batchId)) throw new Refused("BAD_REQUEST", "Missing batch id. Reload the page and try again.");
+  const rows = Array.isArray(args.rows) ? args.rows : [];
+  if (!rows.length) throw new Refused("NO_ROWS", "There is nothing to import.");
+  if (rows.length > IMPORT_MAX) throw new Refused("TOO_MANY_ROWS", `Import at most ${IMPORT_MAX} rows per call; the page sends a long list in parts.`);
+  const source = text(args.source, 80);
+  // 1. every row checked, nothing written yet
+  const byName = new Map([...companiesOf(c).values()].map((co) => [co.companyName.trim().toLowerCase(), co.companyId]));
+  const seen = new Set();
+  const checked = rows.map((raw, i) => {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const line = Number.isInteger(Number(r.line)) && Number(r.line) > 0 ? Number(r.line) : i + 1;
+    try {
+      if (seen.has(line)) throw new Refused("BAD_REQUEST", "This line is in the list twice.");
+      seen.add(line);
+      const v = itemInput(
+        { title: r.title, description: r.description, priority: text(r.priority, 10) || "normal", location: r.location, trade: r.trade, ...(text(r.dueDate, 10) ? { dueDate: text(r.dueDate, 10) } : {}) },
+        {},
+        c
+      );
+      if (!v.location) throw new Refused("BAD_LOCATION", "Say where it is: an imported item has no photo or pin, so the location is how the trade finds it.");
+      const companyText = text(r.company, 120);
+      const companyId = text(r.companyId, 64) || byName.get(companyText.toLowerCase()) || "";
+      if (!companyId) throw new Refused("COMPANY_NOT_ON_PROJECT", companyText ? `"${companyText}" is not a subcontractor with people on this project's team.` : "Name the company that does the work.");
+      const who = assignment(c, companyId, text(r.assigneeUserId, 64) || undefined);
+      return { line, v, who, clientRequestId: `${batchId}:${line}` };
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      throw new Refused(error.code, `Row ${line}: ${error.message}`);
+    }
+  });
+  // 2. written in list order; a row an earlier try already made is answered as it is
+  const items = [];
+  let created = 0;
+  for (const r of checked) {
+    const earlier = await db.list("PunchItem", "ItemId number", me.tenantRole, { projectId: c.projectId, clientRequestId: r.clientRequestId });
+    if (earlier[0]) {
+      items.push({ line: r.line, itemId: earlier[0].ItemId, number: earlier[0].number, created: false });
+      continue;
+    }
+    const saved = await insertItem(db, c, { v: r.v, who: r.who, clientRequestId: r.clientRequestId, told: false });
+    const from = source ? ` from ${source}` : "";
+    await history(db, c, saved, "created", `${actor(c)} imported ${saved.number}${from} (row ${r.line}) at ${saved.location} for ${saved.assigneeCompanyName}, due ${saved.dueDate}`, { toStatus: "open" });
+    items.push({ line: r.line, itemId: saved.ItemId, number: saved.number, created: true });
+    created += 1;
   }
-  const where = pinAt ? ` on ${pinAt.sheet.sheetNumber}` : row.location ? ` at ${row.location}` : "";
-  await history(db, c, saved, "created", `${actor(c)} created ${row.number}${where} for ${row.assigneeCompanyName}, due ${row.dueDate}`, { toStatus: "open" });
-  if (!c.assignedOnSave) return { ...(await detail(db, c, saved)), created: true };
-  const [d, notified] = await Promise.all([detail(db, c, saved), tellPunch(db, c, [{ item: saved, event: "assigned" }])]);
-  return { ...d, created: true, notified };
+  return { ok: true, items, created, skipped: items.length - created };
 }
 
 async function edit(db, me, args) {
@@ -1364,7 +1774,7 @@ async function edit(db, me, args) {
   }
   const changes = args.changes && typeof args.changes === "object" ? args.changes : {};
   const v = itemInput(changes, item, c);
-  const names = { title: "title", description: "description", priority: "priority", location: "location", trade: "trade", dueDate: "due date" };
+  const names = { title: "title", description: "description", priority: "priority", location: "location", placeCode: "place", trade: "trade", dueDate: "due date" };
   const changed = Object.keys(names).filter((k) => v[k] !== undefined && v[k] !== (item[k] ?? ""));
   if (!changed.length) return detail(db, c, item);
   const patch = Object.fromEntries(changed.map((k) => [k, v[k]]));
@@ -1403,6 +1813,7 @@ async function applyChange(db, c, item, op, args, photos) {
       if (s !== "open" && s !== "inProgress") throw wrongState(item, "marked ready");
       if (!can.markReady) throw new Refused("NOT_ALLOWED", "Only the assigned company or the general contractor marks this item ready.");
       if (!photos.after.length) throw new Refused("AFTER_PHOTO_REQUIRED", `Add an after photo of the fix to ${item.number} first.`);
+      checklistRule(item, "marked ready");
       const next = { ...item, status: "readyForReview" };
       const saved = await save(db, c, item, { status: "readyForReview", readyAt: now, readyByUserId: c.me.userId, ...verifierBall(c, next) }, "markedReady");
       await history(db, c, saved, "markedReady", `${actor(c)} marked ${item.number} ready for review${saved.ballInCourtName ? ` by ${saved.ballInCourtName}` : ""}`, { fromStatus: s, toStatus: "readyForReview" });
@@ -1412,6 +1823,7 @@ async function applyChange(db, c, item, op, args, photos) {
       if (!ACTIVE.includes(s)) throw wrongState(item, "closed");
       if (!can.close) throw new Refused("NOT_ALLOWED", "Only the superintendent or the project manager closes punch items.");
       if (!photos.after.length) throw new Refused("AFTER_PHOTO_REQUIRED", `Add an after photo before closing ${item.number} (you can take it yourself).`);
+      checklistRule(item, "closed");
       const saved = await save(db, c, item, { status: "closed", closedAt: now, closedByUserId: c.me.userId, ...NO_BALL }, "closed");
       await history(db, c, saved, "closed", `${actor(c)} closed ${item.number}`, { fromStatus: s, toStatus: "closed" });
       return saved;
@@ -1503,6 +1915,7 @@ async function comment(db, me, args) {
   }
   const body = longText(args.body, 2000);
   if (!body) throw new Refused("EMPTY_COMMENT", "Write a comment first.");
+  const mentionUserIds = mentionsInput(args.mentionUserIds, c, item);
   await db.insert("Comment", {
     tenantRole: me.tenantRole,
     projectId: c.projectId,
@@ -1516,10 +1929,105 @@ async function comment(db, me, args) {
     authorName: actor(c),
     postedAt: new Date().toISOString(),
     visibility: "all",
-    mentionUserIds: [],
+    mentionUserIds,
     isVoided: false
   });
-  return detail(db, c, item);
+  const [d, notified] = await Promise.all([detail(db, c, item), tellComment(db, c, item, body, mentionUserIds)]);
+  return { ...d, notified };
+}
+
+// Who hears about a comment: each mentioned person gets a bell and an email ("Tom mentioned you on
+// PI-004", with the words and a link); the person holding the ball gets a bell for every comment on
+// their item, no email, unless they were mentioned. The author hears nothing. Never fails the comment.
+async function tellComment(db, c, item, body, mentionUserIds) {
+  const result = { bell: 0, email: 0, failed: [] };
+  try {
+    const quote = `“${body.length > 200 ? `${body.slice(0, 200)}…` : body}”`;
+    const link = itemLink(c.projectId, item);
+    const messages = [];
+    for (const id of mentionUserIds) {
+      const m = memberOf(c, id);
+      if (!m || m.userId === c.me.userId) continue;
+      messages.push({ m, kind: "mention", title: `${actor(c)} mentioned you on ${item.number}`, body: `${headOf(item)} · ${quote}`, link, email: true });
+    }
+    const holder = memberOf(c, item.ballInCourtUserId);
+    if (holder && holder.userId !== c.me.userId && !mentionUserIds.includes(holder.userId)) {
+      messages.push({ m: holder, kind: "comment", title: `New comment on ${item.number}`, body: `${actor(c)}: ${quote}`, link, email: false });
+    }
+    await deliver(db, c.project, messages, result);
+  } catch (error) {
+    result.failed.push(String(error?.message ?? error).slice(0, 200));
+  }
+  return result;
+}
+
+// ---------- the checklist: set, apply a template, tick ----------
+async function checklistContext(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const item = await loadItem(db, c, args.itemId);
+  if (!ACTIVE.includes(item.status)) throw wrongState(item, "given a checklist");
+  return { c, item };
+}
+
+// The GC writes the whole list: lines keep their id (and their tick) when they come back, new ones get one.
+async function setChecklist(db, me, args) {
+  const { c, item } = await checklistContext(db, me, args);
+  if (!c.assigner) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager write the checklist.");
+  if (!Array.isArray(args.lines)) throw new Refused("BAD_CHECKLIST", "Send the checklist as a list of lines.");
+  if (args.lines.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Up to ${CHECKLIST_MAX_LINES} lines per checklist.`);
+  const current = new Map(checklistOf(item).map((e) => [e.id, e]));
+  const seen = new Set();
+  const next = [];
+  for (const raw of args.lines) {
+    const text = lineText(typeof raw === "string" ? raw : raw?.text);
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const kept = raw && typeof raw === "object" && raw.id ? current.get(String(raw.id)) : undefined;
+    next.push(kept ? { ...kept, text } : { id: crypto.randomUUID(), text, done: false, doneByUserId: "", doneByName: "", doneAt: null });
+  }
+  const before = checklistOf(item);
+  if (JSON.stringify(next) === JSON.stringify(before)) return detail(db, c, item);
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: String(before.length), after: String(next.length) });
+  const summary = next.length
+    ? `${actor(c)} set the checklist on ${item.number}: ${next.length} line${next.length === 1 ? "" : "s"}`
+    : `${actor(c)} removed the checklist from ${item.number}`;
+  await history(db, c, saved, "checklistSet", summary, { before: String(before.length), after: String(next.length) });
+  return detail(db, c, saved);
+}
+
+// Appends a template's lines (those not on the list yet).
+async function applyTemplate(db, me, args) {
+  const { c, item } = await checklistContext(db, me, args);
+  if (!c.assigner) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager write the checklist.");
+  const template = c.templates.find((tp) => tp.id === String(args.templateId ?? ""));
+  if (!template) throw new Refused("NOT_FOUND", "That checklist template is not in this project's settings.");
+  const before = checklistOf(item);
+  const have = new Set(before.map((e) => e.text.toLowerCase()));
+  const added = template.items.filter((text) => !have.has(text.toLowerCase())).map((text) => ({ id: crypto.randomUUID(), text, done: false, doneByUserId: "", doneByName: "", doneAt: null }));
+  if (!added.length) throw new Refused("NOTHING_TO_ADD", `Every line of "${template.name}" is on ${item.number} already.`);
+  const next = [...before, ...added];
+  if (next.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Up to ${CHECKLIST_MAX_LINES} lines per checklist; "${template.name}" would make ${next.length}.`);
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: String(before.length), after: String(next.length) });
+  await history(db, c, saved, "checklistSet", `${actor(c)} added the "${template.name}" checklist (${added.length} line${added.length === 1 ? "" : "s"}) to ${item.number}`, { before: String(before.length), after: String(next.length) });
+  return detail(db, c, saved);
+}
+
+// A tick (or untick) by the GC or the assigned company; one history line each.
+async function tickChecklist(db, me, args) {
+  const { c, item } = await checklistContext(db, me, args);
+  if (!(c.gc || (c.worker && ownCompany(item, c)))) throw new Refused("NOT_ALLOWED", "Only the assigned company and the general contractor tick the checklist.");
+  const list = checklistOf(item);
+  const at = list.findIndex((e) => e.id === String(args.entryId ?? ""));
+  if (at < 0) throw new Refused("NOT_FOUND", "That checklist line is gone; the list has been reloaded.");
+  const done = args.done !== false;
+  if (list[at].done === done) return detail(db, c, item);
+  const now = new Date().toISOString();
+  const next = list.map((e, i) => (i === at ? { ...e, done, doneByUserId: done ? c.me.userId : "", doneByName: done ? actor(c) : "", doneAt: done ? now : null } : e));
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: done ? "open" : "done", after: done ? "done" : "open" });
+  const left = next.filter((e) => !e.done).length;
+  await history(db, c, saved, done ? "checklistTicked" : "checklistUnticked", `${actor(c)} ${done ? "ticked" : "unticked"} "${list[at].text}" on ${item.number}${done && !left ? " (checklist complete)" : ""}`, { before: done ? "open" : "done", after: done ? "done" : "open" });
+  return detail(db, c, saved);
 }
 
 // ---------- bulk (up to 50 items per call; the page sends 200 in four calls) ----------
@@ -1591,22 +2099,12 @@ const RUN_FIELDS =
 
 function hourIn(timeZone) {
   try {
-    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "UTC", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
   } catch {
     return new Date().getUTCHours();
   }
 }
 
-function workingDaysBetween(from, to) {
-  let count = 0;
-  let d = String(from).slice(0, 10);
-  const end = String(to).slice(0, 10);
-  while (d < end) {
-    d = addDays(d, 1);
-    if (!isWeekend(d)) count += 1;
-  }
-  return count;
-}
 
 // Every company's rows matching `filter` (the service reads all tenants; split per project below).
 async function readAll(db, filter) {
@@ -1718,12 +2216,12 @@ async function runNotices(ctx, options = {}) {
     ]);
     const working = [...open, ...inProgress].filter((i) => !i.isVoided && DATE.test(String(i.dueDate ?? "")));
     if (pending.length || working.length) {
-      const projects = await db.listAll("Project", "ItemId number name status timezone");
+      const projects = await db.listAll("Project", `ItemId number name status timezone`);
       for (const project of projects) {
         if (project.status === "archived") continue;
         const ours = (i) => i.tenantRole === project.tenantRole && i.projectId === project.ItemId;
         const today = todayIn(project.timezone);
-        const digestTime = options.anyTime || (!isWeekend(today) && hourIn(project.timezone) >= NOTICE_HOUR);
+        const digestTime = options.anyTime || (isWorkingDay(today) && hourIn(project.timezone) >= NOTICE_HOUR);
         const p = pending.filter(ours);
         const late = digestTime ? working.filter((i) => ours(i) && i.dueDate < today && i.overdueNoticeLastDate !== today) : [];
         if (!p.length && !late.length) continue;
@@ -1758,6 +2256,7 @@ export default async function handler(input, ctx) {
     list: (args, { db, me }) => list(db, me, args),
     get: (args, { db, me }) => get(db, me, args),
     create: (args, { db, me }) => create(db, me, args, mode),
+    importItems: (args, { db, me }) => importItems(db, me, args),
     edit: (args, { db, me }) => edit(db, me, args),
     reassign: (args, { db, me }) => change("reassign")(db, me, args, mode),
     start: (args, { db, me }) => change("start")(db, me, args, mode),
@@ -1767,6 +2266,9 @@ export default async function handler(input, ctx) {
     reopen: (args, { db, me }) => change("reopen")(db, me, args, mode),
     void: (args, { db, me }) => change("void")(db, me, args, mode),
     comment: (args, { db, me }) => comment(db, me, args),
+    setChecklist: (args, { db, me }) => setChecklist(db, me, args),
+    applyTemplate: (args, { db, me }) => applyTemplate(db, me, args),
+    tickChecklist: (args, { db, me }) => tickChecklist(db, me, args),
     bulk: (args, { db, me }) => bulk(db, me, args, mode)
   });
 }
