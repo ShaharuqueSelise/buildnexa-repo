@@ -404,6 +404,12 @@ await test("corrections: the PM only, submitted logs only, with a reason; histor
   const ch = c.history.find((x) => x.summary.includes("Paint & Co"));
   expect(ch && ch.before.manpower[0].headcount === 2 && ch.after.manpower[0].headcount === 3, JSON.stringify(ch));
   expect(mine("DailyLogCrew").filter((x) => x.dailyLogId === logId).every((x) => x.status === "locked"), "still locked");
+  // Correction mode tells the submitter once: later saves send notify: false.
+  const before = bellsTo("supt").length;
+  const q = await call("pm", { action: "correct", date: today, section: "safety", value: [{ type: "toolboxTalk", description: "Ladder use" }], reason: "One painter was missed", notify: false });
+  ok(q, "a quiet correction of another section");
+  expect(bellsTo("supt").length === before && q.notified === undefined && q.log.correctionCount === 3, "no bell for a quiet correction, still counted");
+  expect(q.history.some((x) => x.action === "corrected" && x.reason === "One painter was missed" && /safety/.test(x.summary)), "still in the history");
 });
 
 await test("remind: the GC asks a subcontractor with no crew yet; bell + email, once an hour", async () => {
@@ -441,7 +447,7 @@ await test("the month: one row per day, newest data, owners and subs see less", 
   const m = await call("pm", { action: "month", month: today.slice(0, 7) });
   ok(m, "month");
   const t = m.days.find((x) => x.date === today);
-  expect(t.status === "submitted" && t.headcount === 9 && t.corrections === 2 && t.condition === "rain", JSON.stringify(t));
+  expect(t.status === "submitted" && t.headcount === 9 && t.corrections === 3 && t.condition === "rain", JSON.stringify(t));
   expect(m.can.open === true && m.place === "Hamburg", "can open");
   refused(await call("pm", { action: "month", month: "2026-13" }), "BAD_DATE", "bad month");
 });

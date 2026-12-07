@@ -137,9 +137,15 @@ export type SheetPin = {
   trade?: string;
   tradeName?: string;
   tradeColour?: string;
-  /** Photo pins (a daily log photo): the log, when and by whom it was taken, image links. */
+  /** Photo pins (a daily log, RFI or punch item photo): the log or record it is on, when and by whom
+   *  it was taken, image links. `logDate` is set for log photos only. */
   logId?: string;
   logDate?: string;
+  linkType?: "dailyLog" | "rfi" | "punchItem";
+  linkId?: string;
+  /** The log's date, or the RFI / punch item number. */
+  linkNumber?: string;
+  linkTitle?: string;
   takenAt?: string;
   takenByName?: string;
   thumbUrl?: string;

@@ -48,6 +48,8 @@ const statusOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.badge") : t((
 const labelOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.label") : p.number || t(isPunch(p) ? "drw.v.newPunch" : "drw.v.draftRfi"));
 /** "a site photo" for photo pins in toasts, the record number for the rest. */
 const nameOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.aPhoto") : p.number);
+/** Where a photo pin's photo belongs: "Log Mon 24 Nov", or "On RFI-002" for an RFI or punch item photo. */
+const photoWhere = (t: T, p: SheetPin) => (p.logDate ? fmt(t("drw.photo.logOf"), { date: dayOf(p.logDate) }) : p.linkNumber ? fmt(t("drw.photo.onRecord"), { number: p.linkNumber }) : "");
 const dayOf = (iso?: string) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
 const whenOf = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
@@ -159,7 +161,7 @@ function PinMarker({ pin, selected, scale, paperW, paperH, warn, onSelect }: {
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => { e.stopPropagation(); onSelect(); }}
-      title={isPhoto(pin) ? `${pin.title || "Photo"} · ${dayOf(pin.logDate)}` : `${pin.number}${pin.trade ? ` · ${pin.trade} ${pin.tradeName ?? ""}`.trimEnd() : ""} · ${pin.title}`}
+      title={isPhoto(pin) ? `${pin.title || "Photo"} · ${pin.logDate ? dayOf(pin.logDate) : pin.linkNumber ?? ""}` : `${pin.number}${pin.trade ? ` · ${pin.trade} ${pin.tradeName ?? ""}`.trimEnd() : ""} · ${pin.title}`}
       aria-label={isPhoto(pin) ? `Photo ${pin.title}` : `${pin.number} ${pin.title}`}
     >
       <svg width={28} height={34} viewBox="0 0 28 34"><path d="M14 33 C14 33 2 20 2 12 A12 12 0 0 1 26 12 C26 20 14 33 14 33 Z" fill="currentColor" stroke="#fff" strokeWidth={2} /></svg>
@@ -616,7 +618,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                   <>
                     <div className="m-drw-pop-head">
                       <span className="m-row"><Camera size={16} color={PIN_COLOR.photo} /><b>{labelOf(t, selected)}</b></span>
-                      <Badge tone="teal">{dayOf(selected.logDate)}</Badge>
+                      <Badge tone="teal">{selected.logDate ? dayOf(selected.logDate) : selected.linkNumber}</Badge>
                     </div>
                     {selected.thumbUrl || selected.previewUrl ? (
                       <button type="button" className="m-drw-pop-photo" onClick={() => onNavigate(`/photos/${encodeURIComponent(selected.recordId)}`)} aria-label={t("drw.photo.open")}>
@@ -644,7 +646,10 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                         {selected.canMove && isCurrent && !selected.saving && onRevision(selected, R) ? (
                           <Button variant="secondary" small icon={<Move size={13} />} onClick={() => { setMoving(selected.ItemId); setSelPin(null); }}>{t("drw.v.move")}</Button>
                         ) : null}
-                        {selected.logDate && !selected.saving ? <Button variant="secondary" small onClick={() => onNavigate(`/daily-logs/${encodeURIComponent(selected.logDate!)}`)}>{t("drw.photo.openLog")}</Button> : null}
+                        {selected.logDate && !selected.saving ? <Button variant="secondary" small onClick={() => onNavigate(`/daily-logs/${encodeURIComponent(selected.logDate!)}`)}>{t("drw.photo.openLog")}</Button>
+                          : (selected.linkType === "rfi" || selected.linkType === "punchItem") && selected.linkId && !selected.saving
+                            ? <Button variant="secondary" small onClick={() => onNavigate(`/${selected.linkType === "rfi" ? "rfis" : "punch"}/${encodeURIComponent(selected.linkId!)}`)}>{fmt(t("drw.photo.openRecord"), { number: selected.linkNumber ?? "" })}</Button>
+                          : null}
                         {!selected.saving ? <Button small onClick={() => onNavigate(`/photos/${encodeURIComponent(selected.recordId)}`)}>{t("drw.photo.open")}</Button> : null}
                       </div>
                     )}
@@ -787,7 +792,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                         <span className="m-drw-item-title">{labelOf(t, p)}{p.title ? ` · ${p.title}` : ""}</span>
                         <span className="m-small m-muted">
                           {p.saving ? t("drw.v.saving")
-                            : isPhoto(p) ? [fmt(t("drw.photo.logOf"), { date: dayOf(p.logDate) }), p.takenByName ?? ""].filter(Boolean).join(" · ")
+                            : isPhoto(p) ? [photoWhere(t, p), p.takenByName ?? ""].filter(Boolean).join(" · ")
                             : [isPunch(p) && p.trade ? `${p.trade} ${p.tradeName ?? ""}`.trim() : "", p.dueDate ? fmt(t("drw.v.dueOn"), { date: fmtShortDate(p.dueDate) }) : "", isPunch(p) ? p.companyName ?? "" : p.dueDate ? "" : p.ballInCourtName].filter(Boolean).join(" · ")}
                           {outOfPlace(p) ? ` · ${t("drw.v.checkSpot")}` : ""}
                         </span>

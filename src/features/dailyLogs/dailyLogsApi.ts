@@ -459,7 +459,7 @@ export type LogAction =
   | { action: "saveCrew"; companyId?: string; manpower: ManpowerRow[]; notes: string; version?: number }
   | { action: "submit" }
   | { action: "refreshWeather" }
-  | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string }
+  | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string; notify?: boolean }
   | { action: "remind"; companyId: string };
 
 /** Runs one action on the day; the answer (the day's full detail) replaces the cached copy. */

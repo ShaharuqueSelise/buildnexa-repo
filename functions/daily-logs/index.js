@@ -15,7 +15,9 @@
 //   { action: "saveCrew", projectId, date, companyId?, manpower, notes, version? }  -> detail
 //   { action: "submit", projectId, date }              -> detail (the day's weather is read again)
 //   { action: "refreshWeather", projectId, date }      -> detail (GC, draft only)
-//   { action: "correct", projectId, date, reason, section + value | crewCompanyId + manpower + notes } -> detail
+//   { action: "correct", projectId, date, reason, section + value | crewCompanyId + manpower + notes, notify? } -> detail
+//       notify: false skips the "log corrected" bell + email (the app's correction mode tells the
+//       submitter once, on its first saved change, not on every card).
 //   { action: "remind", projectId, date, companyId }   -> detail + reminded (GC, draft, a sub with no crew yet)
 // detail = { date, today, role, archived, log, crews, companies, missingCrews, remindedAt, can, history, photos }.
 // submit and correct also answer `notified` ({ bell, email, failed }): who was told (part 5).
@@ -1561,7 +1563,7 @@ async function correct(db, me, args) {
     // A crew added by correction stays locked like the others.
     const added = (await loadCrews(db, c, log)).find((x) => x.companyId === co.companyId && x.status !== "locked");
     if (added) await db.updateWhere("DailyLogCrew", { ItemId: { eq: added.ItemId } }, me.tenantRole, { status: "locked" }).catch(() => 0);
-    const notified = await tellCorrected(db, c, saved, `${co.companyName || "A company"}'s crew corrected`, reason);
+    const notified = args.notify === false ? undefined : await tellCorrected(db, c, saved, `${co.companyName || "A company"}'s crew corrected`, reason);
     return { ...(await detail(db, c, date)), notified };
   }
   const section = String(args.section ?? "");
@@ -1573,7 +1575,7 @@ async function correct(db, me, args) {
     reason, before: clip(log[section]), after: clip(value)
   });
   const label = SECTION_LABEL[section];
-  const notified = await tellCorrected(db, c, saved, `${label.charAt(0).toUpperCase()}${label.slice(1)} corrected`, reason);
+  const notified = args.notify === false ? undefined : await tellCorrected(db, c, saved, `${label.charAt(0).toUpperCase()}${label.slice(1)} corrected`, reason);
   return { ...(await detail(db, c, date, saved)), notified };
 }
 

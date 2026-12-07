@@ -35,7 +35,8 @@
 //   added to a DRAFT log by the PM, the superintendent or a subcontractor; seen by whoever sees that
 //   part of the log: PM, superintendent and document controller all of them, a subcontractor their
 //   own company's, the owner once the log is submitted, designers none. A photo on a submitted log
-//   is removed only by the PM or the document controller (the log is a record).
+//   is removed only by the PM or the document controller (the log is a record), and added only by
+//   the PM, as a correction (2026-12-07; the log's history shows it under corrections).
 // - The uploader edits caption, location and tags of their own photos; photo.manage (PM, document
 //   controller) edits every photo, and alone sees and restores removed photos.
 // - Remove: photo.manage any photo; the uploader their own, a subcontractor only within 24 h.
@@ -1136,6 +1137,7 @@ async function add(db, me, args) {
   }
 
   let link;
+  let logAfterSubmit = false;
   if (args.link && args.link.type === "punchItem") {
     const role = String(args.link.role ?? "");
     if (role !== "before" && role !== "after") throw new Refused("BAD_LINK", "Say whether this is a before or an after photo.");
@@ -1150,7 +1152,12 @@ async function add(db, me, args) {
   } else if (args.link && args.link.type === "dailyLog") {
     const [log] = await loadLogs(db, c, { ItemId: String(args.link.id ?? "") });
     if (!log || log.duplicateOf || !logPhotoAllowed(c)) throw new Refused("NOT_FOUND", "That daily log doesn't exist, or you can't add photos to it.");
-    if (log.status !== "draft") throw new Refused("LOG_SUBMITTED", `The log for ${logDay(log.logDate)} is submitted: it is a read-only record and takes no new photos.`);
+    // A submitted log is a read-only record; only the project manager adds photos to it, as a
+    // correction (its history says so, see below).
+    if (log.status !== "draft" && !projectCan(c.role, "daily_log.correct")) {
+      throw new Refused("LOG_SUBMITTED", `The log for ${logDay(log.logDate)} is submitted: it is a read-only record. Only the project manager adds photos to it, as a correction.`);
+    }
+    logAfterSubmit = log.status !== "draft";
     link = { linkedRecordType: "dailyLog", linkedRecordId: log.ItemId, linkedRecordNumber: log.logDate, linkedRecordLabel: `Daily log ${logDay(log.logDate)}`, linkRole: "general" };
   } else if (args.link) {
     if (args.link.type !== "rfi") throw new Refused("BAD_LINK", "Photos can be linked to RFIs, punch items and daily logs.");
@@ -1212,9 +1219,9 @@ async function add(db, me, args) {
       recordType: "dailyLog",
       recordId: link.linkedRecordId,
       recordNumber: link.linkedRecordNumber,
-      action: "photoAdded",
+      action: logAfterSubmit ? "corrected" : "photoAdded",
       actorName: actorName(c),
-      summary: `${actorName(c)} added ${plural(added.length, "photo")}`
+      summary: `${actorName(c)} added ${plural(added.length, "photo")}${logAfterSubmit ? " after the log was submitted" : ""}`
     });
   }
   // The punch item's own history says so too ("Anna added an after photo").
