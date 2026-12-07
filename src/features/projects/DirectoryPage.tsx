@@ -6,7 +6,7 @@
 // with RFIs and submittals).
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, Download, Loader2, RefreshCw, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
+import { Building2, Download, Loader2, Plus, RefreshCw, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import { PROJECT_ROLES, ROLE_LABEL, defaultRoleFor, rolesFor } from "../../lib/roles";
 import { FunctionRefused } from "../../lib/blocks/functions";
@@ -17,6 +17,8 @@ import {
 import type { Tone, ToastTone } from "../../shared/m/ui";
 import { useDeactivate, useReactivate, useResendInvite } from "../company/peopleApi";
 import { WORKSPACE_KEY, personName, useAddMembers, useProjects, useRemoveMember, useSetProjectRole } from "./projectsApi";
+import { TeamStart } from "../home/GetStarted";
+import "../home/GetStarted.css";
 import type { CompanyRow, OrgMemberRow, TeamRow } from "./projectsApi";
 import { fmtShortDate } from "./ProjectsPage";
 import "./Directory.css";
@@ -39,7 +41,7 @@ const TYPE: Record<string, { key: "dir.type.gc" | "dir.type.sub" | "dir.type.des
 
 export function DirectoryPage({ onNavigate }: Nav) {
   const { t } = useT();
-  const { query, ws, project, myUserId, isAdmin, canEditTeam } = useProjects();
+  const { query, ws, project, projects, myUserId, isAdmin, canEditTeam, canCreate } = useProjects();
   const queryClient = useQueryClient();
   const { items: toasts, toast } = useToasts();
   const setRole = useSetProjectRole();
@@ -65,7 +67,18 @@ export function DirectoryPage({ onNavigate }: Nav) {
     return (
       <div>
         <PageTitle title={t("dir.title")} />
-        <Panel><Empty icon={<Building2 size={26} />} title={t("dir.noProject")}><Button small onClick={() => onNavigate("/projects")}>{t("prj.title")}</Button></Empty></Panel>
+        {projects.length === 0 ? (
+          <TeamStart
+            title={t("dir.noTeamTitle")}
+            text={canCreate ? t("dir.noTeamCreate") : t("dir.noTeamWait")}
+            actions={canCreate || isAdmin ? <>
+              {canCreate ? <Button icon={<Plus size={15} />} onClick={() => onNavigate("/projects?new=1")}>{t("prj.new")}</Button> : null}
+              {isAdmin ? <Button variant="secondary" onClick={() => onNavigate("/company")}>{t("start.s2.btn")}</Button> : null}
+            </> : undefined}
+          />
+        ) : (
+          <Panel><Empty icon={<Building2 size={26} />} title={t("dir.noProject")}><Button small onClick={() => onNavigate("/projects")}>{t("prj.title")}</Button></Empty></Panel>
+        )}
       </div>
     );
   }
@@ -105,6 +118,10 @@ export function DirectoryPage({ onNavigate }: Nav) {
     Name: p.name, Email: p.email, Company: p.companyName, Title: p.member?.jobTitle ?? "", Role: roleLabel(p.role), SystemRole: p.role, Status: p.status
   })));
 
+  // Nobody on the project but me (or nobody): show who to invite instead of an empty table.
+  const alone = !people.some((p) => p.userId !== myUserId);
+  const filtering = Boolean(q || companyFilter || roleFilter || statusFilter);
+  const clearFilters = () => { setQ(""); setCompanyFilter(""); setRoleFilter(""); setStatusFilter(""); };
   const active = people.filter((p) => p.status === "Active").length;
   const invited = people.filter((p) => p.status === "Invited").length;
 
@@ -142,16 +159,28 @@ export function DirectoryPage({ onNavigate }: Nav) {
 
       {tab === "people" ? (
         <>
-          <div className="m-toolbar">
+          {!alone || filtering ? <div className="m-toolbar">
             <SearchInput value={q} onChange={setQ} placeholder={t("coadmin.search")} />
             <Select value={companyFilter} onChange={setCompanyFilter} placeholder={t("coadmin.allCompanies")} options={companies.map((c) => ({ value: c.ItemId, label: c.name }))} />
             <Select value={roleFilter} onChange={setRoleFilter} placeholder={t("dir.allRoles")} options={PROJECT_ROLES.map((r) => ({ value: r, label: roleLabel(r) }))} />
             <Select value={statusFilter} onChange={setStatusFilter} placeholder={t("dir.allStatuses")} options={[
               { value: "Active", label: t("coadmin.status.active") }, { value: "Invited", label: t("coadmin.status.invited") }, { value: "Deactivated", label: t("coadmin.status.deactivated") }
             ]} />
-          </div>
+          </div> : null}
 
-          {filtered.length === 0 ? <Panel><Empty icon={<Users size={26} />} title={t("coadmin.emptyTitle")}>{t("coadmin.emptyText")}</Empty></Panel> : (
+          {alone && !filtering ? (
+            <div className="m-dir-start"><TeamStart
+              title={fmt(t("start.teamTitle"), { project: project.name })}
+              text={t("start.teamText")}
+              actions={canEditTeam ? <Button icon={<UserPlus size={15} />} onClick={() => setAddOpen(true)}>{t("dir.invite")}</Button> : undefined}
+              note={canEditTeam ? undefined : editReason}
+            /></div>
+          ) : null}
+          {filtered.length === 0 ? (
+            filtering ? (
+              <Panel><Empty icon={<Users size={26} />} title={t("dir.noMatch")}><Button small variant="secondary" onClick={clearFilters}>{t("dir.clearFilters")}</Button></Empty></Panel>
+            ) : null
+          ) : (
             <div className="m-table-wrap">
               <table className="m-table">
                 <thead>

@@ -39,7 +39,11 @@ export function CompanyAdminPage() {
   const { t } = useT();
   const roles = useMyRoles();
   const isAdmin = roles?.includes("company-admin") ?? false;
-  const [tab, setTab] = useState<TabKey>("people");
+  // ?tab=companies (from the getting-started list on Project home) opens that tab first.
+  const [tab, setTab] = useState<TabKey>(() => {
+    const asked = new URLSearchParams(window.location.search).get("tab");
+    return asked === "companies" || asked === "branding" ? asked : "people";
+  });
   const people = usePeople(isAdmin);
   const own = people.data?.companies.find((c) => c.relation === "self");
   const myName = people.data?.people.find((p) => p.isMe)?.displayName ?? "";
