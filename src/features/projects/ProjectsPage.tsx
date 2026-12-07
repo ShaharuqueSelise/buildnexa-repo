@@ -8,19 +8,18 @@ import { useState } from "react";
 import { Archive, ArrowRight, Building2, CheckCircle2, Copy, FolderTree, LayoutGrid, List, Loader2, Lock, MapPin, Plus, Trash2, UserPlus } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
-import { PROJECT_ROLES, ROLE_LABEL, rolesFor } from "../../lib/roles";
+import { PROJECT_ROLES, ROLE_LABEL, defaultRoleFor, rolesFor } from "../../lib/roles";
 import { FunctionRefused } from "../../lib/blocks/functions";
 import {
   Badge, Button, Dialog, Empty, Field, Kpi, Note, PageTitle, Panel, ProgressBar, ReleaseTag, SearchInput, Segmented, Select,
-  Toasts, cx, fmt, useToasts
-} from "../../shared/m/ui";
+  Toasts, cx, fmt, useToasts, MoneyText } from "../../shared/m/ui";
 import type { Tone } from "../../shared/m/ui";
 import { hueOf, personName, setCurrentProject, stageOf, timeElapsed, useCreateProject, useProjects } from "./projectsApi";
 import type { NewProject, OrgMemberRow, ProjectRow, Stage } from "./projectsApi";
 import "./Portfolio.css";
 import { SkeletonPage } from "../../shared/m/Skeleton";
 import { SuggestInput } from "../../shared/m/SuggestInput";
-import { CURRENCIES, COUNTRIES, LOCALES, countryName, currencyFor, defaultCountry, defaultLocale, deviceRegion, deviceTimeZone, fmtMoney, localeName, timeZones, uiLocale, withCurrent } from "../../lib/region";
+import { CURRENCIES, COUNTRIES, LOCALES, countryName, currencyFor, defaultCountry, defaultLocale, defaultTimeZone, localeName, timeZones, uiLocale, uiLocaleFor, withCurrent } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void };
 
@@ -35,7 +34,6 @@ const STAGE_LABEL: Record<Stage, TranslationKey> = {
 
 export const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", year: "numeric" }) : "—");
 export const fmtShortDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(uiLocale(), { day: "numeric", month: "short" }) : "—");
-const money = (v: number, currency: string, compact = false) => fmtMoney(v, currency, { compact });
 export const cover = (p: Pick<ProjectRow, "ItemId" | "number">) => {
   const hue = hueOf(p);
   return `linear-gradient(135deg, hsl(${hue} 65% 50%), hsl(${(hue + 35) % 360} 55% 28%))`;
@@ -68,7 +66,12 @@ export function ProjectsPage({ onNavigate }: Nav) {
     (!q || `${r.p.name} ${r.p.number} ${r.p.clientName ?? ""} ${r.p.address?.city ?? ""} ${r.p.projectType ?? ""}`.toLowerCase().includes(q.toLowerCase()))
   );
   const live = rows.filter((r) => r.stage !== "archived");
-  const value = live.reduce((s, r) => s + (r.p.contractValue ?? 0), 0);
+  // Contract value per currency: a USD project and EUR projects are never added into one number.
+  const valueByCurrency = [...live.reduce((m, r) => {
+    const cur = r.p.currency || "";
+    const was = m.get(cur) ?? { value: 0, count: 0 };
+    return m.set(cur, { value: was.value + (r.p.contractValue ?? 0), count: was.count + 1 });
+  }, new Map<string, { value: number; count: number }>())].filter(([, x]) => x.value > 0).sort((a, b) => b[1].value - a[1].value);
   const avg = live.length ? Math.round(live.reduce((s, r) => s + r.progress, 0) / live.length) : 0;
 
   const open = (p: ProjectRow) => { setCurrentProject(p.ItemId); onNavigate("/directory"); };
@@ -91,7 +94,10 @@ export function ProjectsPage({ onNavigate }: Nav) {
       <Panel title={t("prj.dashboard")} release="R2">
         <div className="m-kpis" style={{ marginBottom: 12 }}>
           <Kpi label={t("prj.kpi.active")} value={live.length} hint={fmt(t("prj.kpi.archived"), { count: rows.length - live.length })} />
-          {seesCost ? <Kpi label={t("prj.kpi.value")} value={money(value, projects[0]?.currency ?? "", true)} hint={t("prj.kpi.valueHint")} /> : null}
+          {seesCost && !valueByCurrency.length ? <Kpi label={t("prj.kpi.value")} value={<MoneyText value={0} currency={projects[0]?.currency ?? ""} compact />} hint={t("prj.kpi.valueHint")} /> : null}
+          {seesCost ? valueByCurrency.map(([c, x]) => (
+            <Kpi key={c} label={valueByCurrency.length > 1 ? `${t("prj.kpi.value")} · ${c}` : t("prj.kpi.value")} value={<MoneyText value={x.value} currency={c} compact />} hint={valueByCurrency.length > 1 ? fmt(t("prj.kpi.valueHintCount"), { count: x.count, currency: c }) : t("prj.kpi.valueHint")} />
+          )) : null}
           <Kpi label={t("prj.kpi.progress")} value={`${avg} %`} hint={t("prj.kpi.progressHint")} />
         </div>
         <Note>{t("prj.dashboardLater")}</Note>
@@ -134,7 +140,7 @@ export function ProjectsPage({ onNavigate }: Nav) {
                   <ProgressBar value={progress} tone={st === "closeout" ? "amber" : st === "archived" ? "gray" : "blue"} />
                   <div className="m-portfolio-stats">
                     <span title={t("prj.members")}><UserPlus size={13} /> {members}</span>
-                    {seesCost && p.contractValue ? <span title={t("prj.contract")}>{money(p.contractValue, p.currency ?? "", true)}</span> : null}
+                    {seesCost && p.contractValue ? <span title={t("prj.contract")}><MoneyText value={p.contractValue} currency={p.currency ?? ""} compact /></span> : null}
                   </div>
                   <div className="m-row m-portfolio-actions">
                     <Button small variant={current ? "secondary" : "primary"} onClick={() => open(p)} icon={<ArrowRight size={13} />}>{current ? t("prj.openTeam") : t("prj.switch")}</Button>
@@ -167,7 +173,7 @@ export function ProjectsPage({ onNavigate }: Nav) {
                   <td className="m-num m-muted" title={notYet}>—</td>
                   <td className="m-num m-muted" title={notYet}>—</td>
                   <td className="m-num m-muted" title={notYet}>—</td>
-                  {seesCost ? <td className="m-num">{p.contractValue ? money(p.contractValue, p.currency ?? "", true) : "—"}</td> : null}
+                  {seesCost ? <td className="m-num">{p.contractValue ? <MoneyText value={p.contractValue} currency={p.currency ?? ""} compact /> : "—"}</td> : null}
                   <td onClick={(e) => e.stopPropagation()}>
                     <Button small variant="ghost" icon={<Archive size={13} />} disabled title={t("prj.archiveLater")} />
                   </td>
@@ -195,7 +201,8 @@ export function ProjectsPage({ onNavigate }: Nav) {
 // ---------------------------------------------------------------------------
 // Create-project wizard (PRJ-01; templates are release 2)
 
-type Invite = { email: string; role: string };
+// touched: the person has left the email field once, so a half-typed address may be called wrong.
+type Invite = { email: string; role: string; touched?: boolean };
 const STEPS: TranslationKey[] = ["prj.step.basics", "prj.step.template", "prj.step.team", "prj.step.review"];
 const TYPES = ["Healthcare", "Commercial office", "Residential", "Education", "Industrial", "Hospitality", "Infrastructure", "Retail"];
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -228,15 +235,19 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
     country: defaultCountry(),
     start: addDays(30),
     end: addDays(30 + 540),
-    timezone: deviceTimeZone(),
-    currency: currencyFor(deviceRegion()),
-    locale: defaultLocale(),
+    timezone: defaultTimeZone(),
+    currency: currencyFor(defaultCountry()),
+    locale: defaultLocale(defaultCountry()),
     type: "Commercial office",
     contractValue: "",
     stage: "preconstruction" as "preconstruction" | "construction"
   });
   const [invites, setInvites] = useState<Invite[]>([{ email: "", role: "superintendent" }]);
   const set = (k: keyof typeof f, v: string) => setF((prev) => ({ ...prev, [k]: v }));
+  // The country sets the currency, the zone and the number/date format with it; each can still be changed after.
+  const setCountry = (c: string) => setF((prev) => ({ ...prev, country: c, currency: currencyFor(c), timezone: defaultTimeZone(c), locale: defaultLocale(c) }));
+  // Dates in the form follow the new project's locale, not the project open behind the dialog.
+  const formLocale = uiLocaleFor(f.locale);
   const me = people.find((m) => m.userId === myUserId);
   const candidates = people.filter((m) => m.userId !== myUserId && m.status !== "removed" && m.status !== "deactivated");
   const roleLabel = (r: string) => (r in ROLE_LABEL ? t(ROLE_LABEL[r as keyof typeof ROLE_LABEL].label) : r);
@@ -251,6 +262,18 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
   const filled = invites.filter((i) => i.email.trim());
   const resolved = filled.map((i) => ({ ...i, member: candidates.find((m) => m.email.toLowerCase() === i.email.trim().toLowerCase()) }));
   const badInvites = resolved.filter((i) => !EMAIL.test(i.email.trim()));
+  // Shown only once the person has left the field: no "check the format" while they are still typing.
+  const badShown = badInvites.filter((i) => i.touched);
+  // A picked person starts with the usual role for their company (owner → Owner, designer → Designer / Consultant).
+  const setInviteEmail = (i: number, v: string) => setInvites((old) => old.map((x, j) => {
+    if (j !== i) return x;
+    const was = candidates.find((m) => m.email.toLowerCase() === x.email.trim().toLowerCase());
+    const now = candidates.find((m) => m.email.toLowerCase() === v.trim().toLowerCase());
+    if (!now || now === was) return { ...x, email: v };
+    const ok = rolesFor(now.companyRelation);
+    const role = now.defaultRole && ok.includes(now.defaultRole as (typeof ok)[number]) ? now.defaultRole : defaultRoleFor(now.companyRelation);
+    return { ...x, email: v, role };
+  }));
   const unknown = resolved.filter((i) => EMAIL.test(i.email.trim()) && !i.member);
   const team = resolved.filter((i) => i.member).map((i) => ({ orgMemberId: i.member!.ItemId, role: i.role, name: personName(i.member!) }));
 
@@ -349,9 +372,9 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
           <Field label={t("prj.f.type")}><Select value={f.type} onChange={(v) => set("type", v)} options={TYPES} /></Field>
           <Field label={t("prj.f.address")}><input className="m-input" value={f.address} onChange={(e) => set("address", e.target.value)} placeholder={t("prj.f.addressPlaceholder")} /></Field>
           <Field label={t("prj.f.city")} hint={t("prj.f.cityHint")}><input className="m-input" value={f.city} onChange={(e) => set("city", e.target.value)} /></Field>
-          <Field label={t("prj.f.country")}><Select value={f.country} onChange={(v) => set("country", v)} options={withCurrent(COUNTRIES, f.country).map((c) => ({ value: c, label: countryName(c) }))} /></Field>
-          <Field label={t("prj.f.start")}><DatePicker value={f.start} onChange={(iso) => set("start", iso)} /></Field>
-          <Field label={t("prj.f.end")}><DatePicker value={f.end} onChange={(iso) => set("end", iso)} /></Field>
+          <Field label={t("prj.f.country")} hint={t("prj.f.countryHint")}><Select value={f.country} onChange={setCountry} options={withCurrent(COUNTRIES, f.country).map((c) => ({ value: c, label: countryName(c) }))} /></Field>
+          <Field label={t("prj.f.start")}><DatePicker value={f.start} locale={formLocale} onChange={(iso) => set("start", iso)} /></Field>
+          <Field label={t("prj.f.end")}><DatePicker value={f.end} locale={formLocale} onChange={(iso) => set("end", iso)} /></Field>
           <Field label={t("prj.f.currency")} hint={t("prj.f.currencyHint")}><Select value={f.currency} onChange={(v) => set("currency", v)} options={withCurrent(CURRENCIES, f.currency)} /></Field>
           <Field label={t("prj.f.timezone")}><Select value={f.timezone} onChange={(v) => set("timezone", v)} options={timeZones(f.timezone)} /></Field>
           <Field label={t("prj.f.locale")} hint={t("prj.f.localeHint")}><Select value={f.locale} onChange={(v) => set("locale", v)} options={withCurrent(LOCALES, f.locale).map((l) => ({ value: l, label: `${localeName(l)} · ${new Date(2001, 11, 31).toLocaleDateString(l)}` }))} /></Field>
@@ -386,14 +409,14 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
             const match = candidates.find((m) => m.email.toLowerCase() === inv.email.trim().toLowerCase());
             return (
               <div key={i} className="m-portfolio-invite">
-                <SuggestInput placeholder={t("prj.team.placeholder")} value={inv.email} suggestions={candidates.map((m) => ({ value: m.email, label: `${personName(m)} · ${m.companyName ?? ""}` }))} exclude={invites.map((x) => x.email)} onChange={(v) => setInvites(invites.map((x, j) => (j === i ? { ...x, email: v } : x)))} />
+                <SuggestInput placeholder={t("prj.team.placeholder")} value={inv.email} suggestions={candidates.map((m) => ({ value: m.email, label: `${personName(m)} · ${m.companyName ?? ""}` }))} exclude={invites.map((x) => x.email)} onChange={(v) => setInviteEmail(i, v)} onBlur={() => setInvites((old) => old.map((x, j) => (j === i ? { ...x, touched: true } : x)))} />
                 <Select value={inv.role} onChange={(v) => setInvites(invites.map((x, j) => (j === i ? { ...x, role: v } : x)))} options={(match ? rolesFor(match.companyRelation) : PROJECT_ROLES).map((r) => ({ value: r, label: roleLabel(r) }))} />
                 <button className="m-icon-btn" aria-label={t("prj.team.remove")} onClick={() => setInvites(invites.filter((_, j) => j !== i))}><Trash2 size={15} /></button>
               </div>
             );
           })}
           <div><Button small variant="secondary" icon={<UserPlus size={14} />} onClick={() => setInvites([...invites, { email: "", role: "field-user" }])}>{t("prj.team.add")}</Button></div>
-          {badInvites.length ? <Note tone="warn">{fmt(t("prj.team.badEmail"), { emails: badInvites.map((b) => b.email).join(", ") })}</Note> : null}
+          {badShown.length ? <Note tone="warn">{fmt(t("prj.team.badEmail"), { emails: badShown.map((b) => b.email).join(", ") })}</Note> : null}
           {unknown.length ? <Note tone="warn">{fmt(t("prj.team.unknown"), { emails: unknown.map((b) => b.email).join(", ") })}</Note> : null}
         </div>
       ) : null}
@@ -410,7 +433,7 @@ function CreateProjectWizard({ projects, people, onClose, onOpen, toast }: {
             <div><dt>{t("prj.col.dates")}</dt><dd>{fmtDate(f.start)} → {fmtDate(f.end)}</dd></div>
             <div><dt>{t("prj.r.currencyTz")}</dt><dd>{f.currency} · {f.timezone}</dd></div>
             <div><dt>{t("prj.f.stage")}</dt><dd>{t(STAGE_LABEL[f.stage])}</dd></div>
-            <div><dt>{t("prj.col.contract")}</dt><dd>{f.contractValue ? money(Number(f.contractValue), f.currency) : "—"}</dd></div>
+            <div><dt>{t("prj.col.contract")}</dt><dd>{f.contractValue ? <MoneyText value={Number(f.contractValue)} currency={f.currency} /> : "—"}</dd></div>
             <div><dt>{t("prj.step.template")}</dt><dd>{t("prj.tpl.defaults")}</dd></div>
             <div><dt>{t("prj.r.team")}</dt><dd>{fmt(t("prj.r.people"), { count: team.length })}</dd></div>
             <div><dt>{t("role.pm")}</dt><dd>{me ? personName(me) : "—"}</dd></div>

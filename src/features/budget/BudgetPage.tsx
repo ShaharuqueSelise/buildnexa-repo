@@ -92,7 +92,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
   const lines = data.lines ?? [];
   const costCodes = data.costCodes ?? [];
   const changes = data.changes ?? [];
-  const currency = budget?.currency ?? "EUR";
+  const currency = budget?.currency || project.currency || "EUR";
   const locked = budget?.status === "locked";
   const canManage = data.can.manage;
   const lockReason = !canManage ? (locked ? t("bud.lockedHint") : data.archived ? t("bud.archived") : t("bud.pmOnly")) : undefined;
@@ -310,7 +310,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
 function OwnerSummary({ data, project, onNavigate, toast }: { data: BudgetView; project: ProjectRow; toast: Toast } & Nav) {
   const { t } = useT();
   const b = data.budget;
-  const currency = b?.currency ?? "EUR";
+  const currency = b?.currency || project.currency || "EUR";
   const divisions = data.divisions;
   const tot = divisions.reduce((s, g) => ({ original: s.original + g.originalAmount, approved: s.approved + g.approvedChanges, revised: s.revised + g.revisedAmount }), { original: 0, approved: 0, revised: 0 });
   const orders = data.ownerOrders ?? [];

@@ -9,6 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useState } fr
 import type { CSSProperties, ReactNode } from "react";
 import { X } from "lucide-react";
 import "./m.css";
+import { fmtMoneyParts } from "../../lib/region";
 
 export type Tone = "blue" | "green" | "amber" | "red" | "gray" | "purple" | "teal";
 
@@ -127,6 +128,11 @@ export function Panel({ title, actions, children, className, release }: { title?
       {children}
     </div>
   );
+}
+
+/** Money for big numbers (KPI tiles): the currency symbol is set in the mono font, because Archivo's bold "$" loses its bar. */
+export function MoneyText({ value, currency, compact }: { value: number; currency: string; compact?: boolean }) {
+  return <>{fmtMoneyParts(value, currency, { compact }).map((p, i) => (p.type === "currency" ? <span key={i} className="m-cur">{p.value}</span> : p.value))}</>;
 }
 
 export function Kpi({ label, value, hint, tone, onClick }: { label: string; value: ReactNode; hint?: ReactNode; tone?: Tone; onClick?: () => void }) {

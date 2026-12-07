@@ -873,7 +873,9 @@ function involved(r, c) {
 // `c.answered` (roles that see only what involves them): RFIs that the caller or their company
 // has responded to. Someone who answered keeps seeing the RFI after the ball moves on.
 function canSee(r, c) {
-  if (r.status === "draft") return r.createdByUserId === c.me.userId || projectCan(c.role, "rfi.edit");
+  // A draft voided before it was submitted never got a number: it stays as private as the draft was
+  // (an owner saw "Test draft - to be voided" in the list, 7 Dec 2026).
+  if (r.status === "draft" || (r.status === "void" && !r.number)) return r.createdByUserId === c.me.userId || projectCan(c.role, "rfi.edit");
   if (projectCan(c.role, "rfi.view")) return true;
   if (projectCan(c.role, "rfi.view_involved")) {
     return involved(r, c) || (Boolean(r.createdByCompanyId) && r.createdByCompanyId === c.mine.companyId) || Boolean(c.answered?.has(r.ItemId));

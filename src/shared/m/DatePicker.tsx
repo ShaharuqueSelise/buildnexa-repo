@@ -72,6 +72,8 @@ export type DatePickerProps = {
   id?: string;
   "aria-label"?: string;
   placeholder?: string;
+  /** The locale for the typed order and the calendar; default the current project's (uiLocale). */
+  locale?: string;
 };
 
 // DayPicker's slots → our classes (m.css). Keys are DayPicker's own slot names.
@@ -99,11 +101,12 @@ const CLASSES = {
   focused: "m-cal-day-focus"
 };
 
-export function DatePicker({ value, onChange, min, max, disabled, clearable = true, className, id, "aria-label": ariaLabel, placeholder }: DatePickerProps) {
+export function DatePicker({ value, onChange, min, max, disabled, clearable = true, className, id, "aria-label": ariaLabel, placeholder, locale }: DatePickerProps) {
   const fieldLabelId = useFieldLabelId();
   const [open, setOpen] = useState(false);
   const textRef = useRef<HTMLInputElement>(null);
-  const order = dateOrder();
+  const tag = locale ?? uiLocale();
+  const order = dateOrder(tag);
   // What the field shows: the value formatted, or what is being typed until it makes a date.
   const [text, setText] = useState(() => isoToMask(value, order));
   useEffect(() => { setText(isoToMask(value, order)); }, [value, order]);
@@ -161,14 +164,14 @@ export function DatePicker({ value, onChange, min, max, disabled, clearable = tr
           <DayPicker
             mode="single"
             locale={enGB}
-            weekStartsOn={weekStartsOn()}
+            weekStartsOn={weekStartsOn(tag)}
             showOutsideDays
             selected={selected}
             defaultMonth={selected ?? minDate ?? new Date()}
             disabled={disabledDays.length ? disabledDays : undefined}
             onSelect={(d) => { onChange(d ? dateToIso(d) : ""); setOpen(false); }}
             classNames={CLASSES}
-            formatters={{ formatWeekdayName: (d) => d.toLocaleDateString(uiLocale(), { weekday: "short" }).slice(0, 2), formatCaption: (d) => d.toLocaleDateString(uiLocale(), { month: "long", year: "numeric" }) }}
+            formatters={{ formatWeekdayName: (d) => d.toLocaleDateString(tag, { weekday: "short" }).slice(0, 2), formatCaption: (d) => d.toLocaleDateString(tag, { month: "long", year: "numeric" }) }}
             components={{ Chevron: ({ orientation }) => (orientation === "left" ? <ChevronLeft size={16} /> : <ChevronRight size={16} />) }}
             autoFocus
           />

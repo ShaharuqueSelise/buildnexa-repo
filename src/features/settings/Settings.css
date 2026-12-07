@@ -45,3 +45,20 @@
 @media (max-width: 880px) {
   .m-settings-addrow { grid-template-columns: 1fr 1fr; }
 }
+
+/* Save feedback (SaveBar.tsx, 7 Dec 2026): status in the panel header, a bar at the window's bottom while unsaved. */
+.m-settings-status { align-items: center; display: inline-flex; font-size: 12px; font-weight: 600; gap: 5px; max-width: 340px; min-width: 0; }
+.m-settings-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-settings-status-dirty { color: hsl(var(--marker)); }
+.m-settings-status-bad { color: hsl(var(--m-red-fg)); }
+.m-settings-status-busy, .m-settings-status-good { color: hsl(var(--m-green-fg)); }
+.m-settings-status-busy { color: hsl(var(--ink-2)); }
+.m-settings-savebar { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--ink)); border-radius: 12px; bottom: 12px; box-shadow: 0 10px 30px hsl(var(--scrim) / .18); display: flex; gap: 12px; justify-content: space-between; margin-top: 16px; padding: 10px 12px 10px 16px; position: sticky; z-index: 5; }
+.m-settings-savebar .m-settings-status { max-width: none; white-space: normal; }
+.m-settings-savebar .m-settings-status > span { white-space: normal; }
+:root[data-theme="dark"] .m-settings-savebar { border-color: hsl(var(--rule)); }
+.m-settings-rowerr { margin-top: 4px; }
+@media (max-width: 880px) {
+  .m-panel-head .m-settings-status { display: none; }
+  .m-settings-savebar { bottom: 8px; flex-wrap: wrap; }
+}

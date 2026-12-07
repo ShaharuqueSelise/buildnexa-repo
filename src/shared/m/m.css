@@ -148,6 +148,8 @@
 .m-kpi:not(:disabled):hover { background: hsl(var(--paper)); position: relative; z-index: -1; }
 .m-kpi-static { cursor: default; }
 .m-kpi strong { font-size: 28px; font-stretch: 90%; font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+.m-cur { font-family: var(--font-mono); font-stretch: 100%; font-weight: 600; letter-spacing: 0; margin-right: -0.18em; }
+.m-kpi strong .m-cur { margin-right: -0.08em; }
 .m-kpi-label { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
 .m-kpi-hint { color: hsl(var(--ink-2)); font-size: 12px; }
 .m-kpi-red strong { color: hsl(var(--m-red-fg)); }

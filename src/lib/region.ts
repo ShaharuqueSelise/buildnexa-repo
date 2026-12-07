@@ -34,8 +34,12 @@ const regionOf = (tag: string) => { try { return new Intl.Locale(tag).region ?? 
  * Monday-first weeks; a US project gives "en-US": "Dec 14, 2026", "$1,250,000", Sunday-first.
  */
 export function uiLocale(): string {
+  return uiLocaleFor(projectLocale || deviceLocale());
+}
+/** The same, for a project locale that is not the current one (the New project form, before the project exists). */
+export function uiLocaleFor(projectTag: string): string {
   const lang = (uiLanguage || deviceLocale()).split("-")[0] || "en";
-  const region = regionOf(projectLocale || deviceLocale());
+  const region = regionOf(projectTag || deviceLocale());
   return region ? `${lang}-${region}` : lang;
 }
 
@@ -48,6 +52,12 @@ const ZONES = ["UTC", "America/New_York", "America/Chicago", "America/Denver", "
 /** The US and German zones, UTC first, the device's zone kept even if it is elsewhere. */
 export function timeZones(current = ""): string[] {
   return withCurrent(withCurrent(ZONES, deviceTimeZone()), current);
+}
+/** The zone a new project starts with: the device's own when it is a US or German zone, else the country's main zone (New York, Berlin). */
+export function defaultTimeZone(country = defaultCountry()): string {
+  const device = deviceTimeZone();
+  if (ZONES.includes(device) && (country === "DE") === (device === "Europe/Berlin")) return device;
+  return country === "DE" ? "Europe/Berlin" : "America/New_York";
 }
 
 // ---------- Currencies ----------
@@ -64,6 +74,16 @@ export function fmtMoney(v: number, currency: string, opts: { compact?: boolean;
     return new Intl.NumberFormat(uiLocale(), { style: "currency", currency: cur, notation: opts.compact ? "compact" : "standard", maximumFractionDigits: opts.maxDigits ?? (opts.compact ? 1 : 0), minimumFractionDigits: opts.minDigits ?? 0 }).format(v);
   } catch {
     return `${v} ${cur}`;
+  }
+}
+
+/** The same money string as parts (currency symbol, digits, separators), for a display that sets the symbol in another font. */
+export function fmtMoneyParts(v: number, currency: string, opts: { compact?: boolean; maxDigits?: number; minDigits?: number } = {}): { type: string; value: string }[] {
+  const cur = /^[A-Z]{3}$/.test(currency) ? currency : "USD";
+  try {
+    return new Intl.NumberFormat(uiLocale(), { style: "currency", currency: cur, notation: opts.compact ? "compact" : "standard", maximumFractionDigits: opts.maxDigits ?? (opts.compact ? 1 : 0), minimumFractionDigits: opts.minDigits ?? 0 }).formatToParts(v).map((p) => ({ type: p.type, value: p.value }));
+  } catch {
+    return [{ type: "integer", value: `${v} ${cur}` }];
   }
 }
 
@@ -84,8 +104,8 @@ export function defaultCountry(): string {
 /** US English (12/31/2026, $1,250,000) and German (31.12.2026, 1.250.000 €). */
 export const LOCALES = ["en-US", "de-DE"];
 /** de-DE for a German device, else en-US. */
-export function defaultLocale(): string {
-  return deviceRegion() === "DE" ? "de-DE" : "en-US";
+export function defaultLocale(country = deviceRegion()): string {
+  return country === "DE" ? "de-DE" : "en-US";
 }
 /** "English (United States)" for a locale tag, in the UI locale. */
 export function localeName(tag: string): string {

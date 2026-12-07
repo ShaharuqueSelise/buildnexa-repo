@@ -484,7 +484,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     <Dialog
       title={<span className="m-row"><FileUp size={18} /> {preset ? fmt(t("drw.up.titleRev"), { number: preset.sheetNumber }) : t("drw.up.title")}</span>}
       onClose={() => { if (!busy) onClose(); }}
-      size="xl"
+      size="lg"
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{t("drw.up.footer")}</span>
         <Button variant="secondary" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
@@ -500,7 +500,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
           onDragLeave={() => setOver(false)}
           onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) addFiles(Array.from(e.dataTransfer.files)); }}
         >
-          <FileUp size={26} />
+          <FileUp size={20} />
           <strong>{t("drw.up.drop")}</strong>
           <span className="m-small">{preset ? fmt(t("drw.up.dropRev"), { number: preset.sheetNumber }) : t("drw.up.dropHint")}</span>
           <input ref={inputRef} type="file" accept="application/pdf,.pdf" multiple={!preset} onChange={(e) => onPick(e.target.files)} disabled={busy} />

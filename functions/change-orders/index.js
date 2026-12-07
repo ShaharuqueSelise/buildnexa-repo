@@ -764,7 +764,9 @@ async function loadBudget(db, tenantRole, projectId) {
 async function ensureBudget(db, me, projectId) {
   const { budget } = await loadBudget(db, me.tenantRole, projectId);
   if (budget) return budget;
-  const row = { tenantRole: me.tenantRole, projectId, status: "draft", currency: DEFAULT_CURRENCY, rev: 0, lineCount: 0, originalAmount: 0, approvedChanges: 0, pendingChanges: 0 };
+  // A new budget is in the project's currency (General settings); a draft one follows later changes.
+  const [project] = await db.list("Project", "ItemId currency", me.tenantRole, { ItemId: projectId });
+  const row = { tenantRole: me.tenantRole, projectId, status: "draft", currency: project?.currency || DEFAULT_CURRENCY, rev: 0, lineCount: 0, originalAmount: 0, approvedChanges: 0, pendingChanges: 0 };
   const ItemId = await db.insert("Budget", row);
   // Someone else may have made one in the same moment: the smaller id wins for both of us.
   return (await loadBudget(db, me.tenantRole, projectId)).budget ?? { ...row, ItemId };
@@ -1076,7 +1078,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", `ItemId number name status timezone settings { changeOrderApprover }`, me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone currency settings { changeOrderApprover }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -1338,7 +1340,7 @@ async function save(db, me, args) {
       await giveBackNumber(db, me, c.projectId, "changeOrder", n, error);
     }
     co = { ...row, ItemId: itemId };
-    await history(db, c, co, "created", `${actor(c)} created ${co.number} · ${co.title} (${signed(co.total)})${co.rfiNumber ? ` from ${co.rfiNumber}` : ""}`, { toStatus: "draft" });
+    await history(db, c, co, "created", `${actor(c)} created ${co.number} · ${co.title} (${signed(co.total, c.project.currency)})${co.rfiNumber ? ` from ${co.rfiNumber}` : ""}`, { toStatus: "draft" });
   }
   if (args.submit === true) return { ...(await submitOrder(db, c, co)), created: !id };
   return { ...(await detail(db, c, co)), created: !id };
@@ -1375,8 +1377,8 @@ async function submitOrder(db, c, co) {
   await recomputeBudget(db, c.me, c.projectId);
   const result = { bell: 0, email: 0, failed: [] };
   await Promise.all([
-    history(db, c, saved, "submitted", `${actor(c)} submitted ${saved.number} (${signed(saved.total)}) to ${approver.displayName || "the approver"}, due ${saved.dueDate}`, { fromStatus: "draft", toStatus: "pending" }),
-    deliver(db, c, [{ m: approver, kind: "submitted", title: `${saved.number} awaits your approval`, body: `${saved.title} · ${signed(saved.total)}${saved.scheduleImpactDays ? ` · +${saved.scheduleImpactDays} days` : ""} · please decide by ${saved.dueDate}`, link: linkTo(c, saved), email: true }], result)
+    history(db, c, saved, "submitted", `${actor(c)} submitted ${saved.number} (${signed(saved.total, c.project.currency)}) to ${approver.displayName || "the approver"}, due ${saved.dueDate}`, { fromStatus: "draft", toStatus: "pending" }),
+    deliver(db, c, [{ m: approver, kind: "submitted", title: `${saved.number} awaits your approval`, body: `${saved.title} · ${signed(saved.total, c.project.currency)}${saved.scheduleImpactDays ? ` · +${saved.scheduleImpactDays} days` : ""} · please decide by ${saved.dueDate}`, link: linkTo(c, saved), email: true }], result)
   ]);
   return { ...(await detail(db, c, saved)), notified: result };
 }
@@ -1419,12 +1421,12 @@ async function decide(db, me, args, approved) {
   let applied = "";
   if (approved) saved = await applyToBudget(db, c, saved);
   else await recomputeBudget(db, c.me, c.projectId);
-  if (approved) applied = saved.budgetState === "applied" ? ` · ${signed(saved.total)} added to the revised budget` : " · the budget could not be updated yet";
+  if (approved) applied = saved.budgetState === "applied" ? ` · ${signed(saved.total, c.project.currency)} added to the revised budget` : " · the budget could not be updated yet";
   const tell = [...new Set([co.createdByUserId, co.submittedByUserId].filter((u) => u && u !== me.userId))].map((u) => memberOf(c, u)).filter(Boolean);
   const result = { bell: 0, email: 0, failed: [] };
   await Promise.all([
     history(db, c, saved, toStatus, `${actor(c)} ${toStatus} ${saved.number}${comment ? ` · “${comment.length > 200 ? `${comment.slice(0, 200)}…` : comment}”` : ""}${applied}`, { fromStatus: "pending", toStatus, reason: comment || undefined }),
-    deliver(db, c, tell.map((m) => ({ m, kind: toStatus, title: `${saved.number} ${toStatus} by ${actor(c)}`, body: `${saved.title} · ${signed(saved.total)}${comment ? ` · “${comment.length > 200 ? `${comment.slice(0, 200)}…` : comment}”` : ""}${applied}`, link: linkTo(c, saved), email: true })), result)
+    deliver(db, c, tell.map((m) => ({ m, kind: toStatus, title: `${saved.number} ${toStatus} by ${actor(c)}`, body: `${saved.title} · ${signed(saved.total, c.project.currency)}${comment ? ` · “${comment.length > 200 ? `${comment.slice(0, 200)}…` : comment}”` : ""}${applied}`, link: linkTo(c, saved), email: true })), result)
   ]);
   return { ...(await detail(db, c, saved)), notified: result };
 }
@@ -1481,7 +1483,7 @@ async function voidOrder(db, me, args) {
   const approver = from === "pending" ? memberOf(c, co.approverUserId) : undefined;
   const result = { bell: 0, email: 0, failed: [] };
   await Promise.all([
-    history(db, c, saved, "voided", `${actor(c)} voided ${saved.number}${reason ? ` · ${reason}` : ""}${from === "approved" ? ` · ${signed(-saved.total)} taken back out of the revised budget` : ""}`, { fromStatus: from, toStatus: "void", reason: reason || undefined }),
+    history(db, c, saved, "voided", `${actor(c)} voided ${saved.number}${reason ? ` · ${reason}` : ""}${from === "approved" ? ` · ${signed(-saved.total, c.project.currency)} taken back out of the revised budget` : ""}`, { fromStatus: from, toStatus: "void", reason: reason || undefined }),
     approver ? deliver(db, c, [{ m: approver, kind: "voided", title: `${saved.number} was voided`, body: `${actor(c)} voided ${saved.title}. Nothing to decide.`, link: linkTo(c, saved), email: false }], result) : Promise.resolve()
   ]);
   return { ...(await detail(db, c, saved)), notified: result };

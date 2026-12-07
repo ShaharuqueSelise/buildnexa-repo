@@ -1239,7 +1239,9 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           </div>
         ) : (
           <div className="m-punch-nophoto">
-            {uploading ? (
+            {uploading && q.previews[role][0] ? (
+              <span className="m-punch-sending"><img src={q.previews[role][0]} alt="" /><small><Upload size={12} /> {t("punch.photoUploading")}</small></span>
+            ) : uploading ? (
               <><Upload size={22} /><span>{t("punch.photoUploading")}</span></>
             ) : role === "before" && p.pinId && !p.photoMissing ? (
               <><MapPin size={22} /><span>{t("punch.fromPin")}</span></>

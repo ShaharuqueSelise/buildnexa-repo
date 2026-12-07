@@ -1,6 +1,8 @@
 /* Daily logs page (from mock/src/mock/pages/DailyLogsPage.css). Class names prefixed m-dlog-. */
 .m-dlog-layout { align-items: start; display: grid; gap: 16px; grid-template-columns: 340px minmax(0, 1fr); }
-.m-dlog-side { position: sticky; top: 0; }
+/* Sticky, but never taller than the window: on a short screen the column scrolls on its own, so the
+   Contributors panel (Remind) under the calendar stays reachable (7 Dec 2026, 550 px window). */
+.m-dlog-side { align-self: start; max-height: calc(100dvh - 60px); overflow-y: auto; overscroll-behavior: contain; position: sticky; top: 0; }
 .m-dlog-cal-head { align-items: center; display: flex; gap: 6px; justify-content: space-between; margin-bottom: 10px; }
 .m-dlog-cal-head strong { font-size: 15px; }
 .m-dlog-cal { display: grid; gap: 6px; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 4px 2px 6px; }
@@ -100,7 +102,7 @@
   .m-dlog-layout { grid-template-columns: minmax(0, 1fr); }
   /* One column: the calendar spans the page, so tiles keep a fixed height instead of squares. */
   .m-dlog-day { border-radius: 10px; aspect-ratio: auto; height: 56px; }
-  .m-dlog-side { position: static; }
+  .m-dlog-side { max-height: none; overflow-y: visible; position: static; }
 }
 @media (max-width: 760px) {
   .m-dlog-sections { grid-template-columns: 1fr; }

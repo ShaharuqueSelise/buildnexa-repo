@@ -399,6 +399,8 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
 }) {
   const { t, project, team, myUserId, today, toast } = ctx;
   const places = placesOfProject(project);
+  // The default answer time comes from Project settings › Workflow (7 working days if unset).
+  const dueDays = Number(project.settings?.rfiDefaultDueWorkingDays) || 7;
   const action = useRfiAction(project.ItemId);
   const [requestId] = useState(newRequestId);
   const answerers = team.filter((r) => r.role !== "owner-viewer");
@@ -411,7 +413,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
     discipline: initial?.discipline ?? "",
     location: initial?.location ?? "",
     placeCode: initial?.placeCode ?? "",
-    dueDate: initial?.dueDate ?? addWorkingDays(today, 7),
+    dueDate: initial?.dueDate ?? addWorkingDays(today, dueDays),
     ...(initial ? {} : { discipline: prefill?.discipline ?? "", location: prefill?.location ?? "" }),
     assigneeUserIds: initial?.assigneeUserIds ?? (firstDesigner ? [firstDesigner] : []),
     distributionUserIds: initial?.distributionUserIds ?? team.filter((r) => r.role === "project-manager" && r.userId !== myUserId).map((r) => r.userId),
@@ -504,7 +506,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
         <Field label={t("rfi.discipline")}><Select value={v.discipline} onChange={(x) => set("discipline", x)} placeholder={t("rfi.form.choose")} options={DISCIPLINES} /></Field>
         {places.length ? <Field label={t("rfi.place")}><PlacePicker places={places} value={v.placeCode ?? ""} onChange={(code) => set("placeCode", code)} placeholder={t("common.placePh")} /></Field> : null}
         <Field label={t("rfi.location")}><input className="m-input" value={v.location} maxLength={120} onChange={(e) => set("location", e.target.value)} placeholder={t("rfi.form.locationPh")} /></Field>
-        <Field label={`${t("rfi.form.due")} *`} hint={fmt(t("rfi.form.dueHint"), { date: fmtShortDate(addWorkingDays(today, 7)) })}>
+        <Field label={`${t("rfi.form.due")} *`} hint={fmt(t("rfi.form.dueHint"), { date: fmtShortDate(addWorkingDays(today, dueDays)) })}>
           <DatePicker value={v.dueDate} min={today} onChange={(iso) => set("dueDate", iso)} />
         </Field>
         <Field label={t("rfi.priority")}>

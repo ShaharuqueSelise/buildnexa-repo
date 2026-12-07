@@ -482,9 +482,12 @@ export function addLogPhotos(projectId: string, logId: string, files: File[]) {
 
 /**
  * This log's photos in the queue: still going up, or failed. When one is saved the day is read
- * again, so its thumbnail shows in the card.
+ * again, so its thumbnail shows in the card. The read right after the save can come back without
+ * the new photos (seen 7 Dec 2026: three photos uploaded, the card went empty until a reload), so
+ * a saved photo the day does not list yet (`listed`) stays on the card as `settling`, with its
+ * local picture, and the day is read again a few times until it is there.
  */
-export function useLogPhotoQueue(projectId: string | undefined, logId: string | undefined, date: string) {
+export function useLogPhotoQueue(projectId: string | undefined, logId: string | undefined, date: string, listed: string[] = []) {
   const queryClient = useQueryClient();
   const { items } = usePhotoQueue();
   const seen = useRef(new Set<string>());
@@ -495,7 +498,21 @@ export function useLogPhotoQueue(projectId: string | undefined, logId: string | 
     for (const x of done) seen.current.add(x.id);
     void queryClient.invalidateQueries({ queryKey: dayKey(projectId, date) });
   }, [mine, projectId, date, queryClient]);
-  return { busy: mine.filter((x) => x.state !== "done" && x.state !== "failed"), failed: mine.filter((x) => x.state === "failed") };
+  const onDay = new Set(listed);
+  const settling = mine.filter((x) => x.state === "done" && x.photo?.ItemId && !onDay.has(x.photo.ItemId));
+  const settlingKey = settling.map((x) => x.id).join(",");
+  const rereads = useRef(0);
+  useEffect(() => {
+    if (!settlingKey || !projectId) { rereads.current = 0; return; }
+    if (rereads.current >= 4) return;
+    const timer = window.setTimeout(() => {
+      rereads.current += 1;
+      void queryClient.invalidateQueries({ queryKey: dayKey(projectId, date) });
+    }, 6000);
+    return () => window.clearTimeout(timer);
+    // `listed` changes with every read of the day, which starts the next wait.
+  }, [settlingKey, listed.join(","), projectId, date, queryClient]);
+  return { busy: mine.filter((x) => x.state !== "done" && x.state !== "failed"), settling, failed: mine.filter((x) => x.state === "failed") };
 }
 
 export const refusalText = (error: unknown, fallback: string) => (error instanceof FunctionRefused ? error.message : fallback);

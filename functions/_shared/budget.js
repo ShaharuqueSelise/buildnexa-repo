@@ -56,7 +56,9 @@ async function loadBudget(db, tenantRole, projectId) {
 async function ensureBudget(db, me, projectId) {
   const { budget } = await loadBudget(db, me.tenantRole, projectId);
   if (budget) return budget;
-  const row = { tenantRole: me.tenantRole, projectId, status: "draft", currency: DEFAULT_CURRENCY, rev: 0, lineCount: 0, originalAmount: 0, approvedChanges: 0, pendingChanges: 0 };
+  // A new budget is in the project's currency (General settings); a draft one follows later changes.
+  const [project] = await db.list("Project", "ItemId currency", me.tenantRole, { ItemId: projectId });
+  const row = { tenantRole: me.tenantRole, projectId, status: "draft", currency: project?.currency || DEFAULT_CURRENCY, rev: 0, lineCount: 0, originalAmount: 0, approvedChanges: 0, pendingChanges: 0 };
   const ItemId = await db.insert("Budget", row);
   // Someone else may have made one in the same moment: the smaller id wins for both of us.
   return (await loadBudget(db, me.tenantRole, projectId)).budget ?? { ...row, ItemId };

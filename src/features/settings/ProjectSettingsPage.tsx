@@ -26,6 +26,8 @@ import type { ProjectRow, ProjectSettingsView } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
 import { refusalText } from "../punch/punchApi";
 import { GeneralSection, PlacesSection } from "./ProjectSettingsSections";
+import { SaveBar, SaveButton, SaveStatus } from "./SaveBar";
+import type { SaveState } from "./SaveBar";
 import "./Settings.css";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
@@ -124,6 +126,7 @@ function Workflow({ t, projectId, settings, canEdit, toast }: { t: T; projectId:
   useEffect(() => setDays(saved), [saved]);
   const dirty = DAY_ROWS.some((r) => days[r.key] !== saved[r.key]);
   const valid = DAY_ROWS.every((r) => Number.isInteger(days[r.key]) && days[r.key] >= 1 && days[r.key] <= 60);
+  const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked: valid ? undefined : t("pset.wf.range") };
 
   const submit = () => {
     const changes = Object.fromEntries(DAY_ROWS.filter((r) => days[r.key] !== saved[r.key]).map((r) => [r.key, days[r.key]]));
@@ -138,8 +141,9 @@ function Workflow({ t, projectId, settings, canEdit, toast }: { t: T; projectId:
       title={t("pset.wf.title")}
       actions={canEdit ? (
         <>
+          <SaveStatus t={t} state={state} />
           <Button small variant="ghost" icon={<RotateCcw size={13} />} disabled={!dirty || save.isPending} onClick={() => setDays(saved)}>{t("pset.reset")}</Button>
-          <Button small disabled={!dirty || !valid || save.isPending} onClick={submit}>{t("common.save")}</Button>
+          <SaveButton t={t} state={state} onSave={submit} />
         </>
       ) : undefined}
     >
@@ -163,6 +167,7 @@ function Workflow({ t, projectId, settings, canEdit, toast }: { t: T; projectId:
       ))}
       {!valid ? <Note tone="warn">{t("pset.wf.range")}</Note> : null}
       <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{t("pset.wf.note")}</p>
+      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setDays(saved)} /> : null}
     </Panel>
   );
 }
@@ -192,6 +197,12 @@ function Trades({ t, projectId, settings, canEdit, toast }: { t: T; projectId: s
   const problems = rows.map((r) => rowProblem(r, rows, t));
   const noneOn = rows.length > 0 && !rows.some((r) => r.isActive);
   const valid = problems.every((p) => !p) && rows.length > 0 && !noneOn;
+  // Why Save is off, in words: the first row with a problem (numbered as on screen), or the list rule.
+  const firstBad = problems.findIndex(Boolean);
+  const blocked = firstBad >= 0
+    ? fmt(t("pset.tr.rowProblem"), { row: firstBad + 1, code: rows[firstBad]?.code || t("pset.tr.newRow"), problem: problems[firstBad] ?? "" })
+    : !rows.length ? t("pset.tr.none") : noneOn ? t("pset.tr.keepOne") : undefined;
+  const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked };
 
   const set = (id: number, change: Partial<TradeCategory>) => setRows(rows.map((r) => (r.id === id ? { ...r, ...change } : r)));
   const add = () => setRows([...rows, { id: nextId++, code: "", name: "", colour: PALETTE[rows.length % PALETTE.length]!, isActive: true }]);
@@ -207,9 +218,10 @@ function Trades({ t, projectId, settings, canEdit, toast }: { t: T; projectId: s
       title={t("pset.tr.title")}
       actions={canEdit ? (
         <>
+          <SaveStatus t={t} state={state} />
           <Button small variant="ghost" icon={<RotateCcw size={13} />} disabled={save.isPending} onClick={() => setRows(rowsOf(DEFAULT_TRADES))} title={t("pset.tr.restoreHint")}>{t("pset.tr.restore")}</Button>
           <Button small variant="secondary" icon={<Plus size={13} />} disabled={rows.length >= MAX_TRADES || save.isPending} onClick={add}>{t("pset.tr.add")}</Button>
-          <Button small disabled={!dirty || !valid || save.isPending} onClick={submit}>{t("common.save")}</Button>
+          <SaveButton t={t} state={state} onSave={submit} />
         </>
       ) : undefined}
     >
@@ -234,10 +246,12 @@ function Trades({ t, projectId, settings, canEdit, toast }: { t: T; projectId: s
                 <td>
                   <input className={cx("m-input m-settings-code", problems[i] && (problems[i] === t("pset.tr.codeRule") || problems[i] === t("pset.tr.dupCode")) && "m-settings-bad")} value={r.code} maxLength={3} disabled={!canEdit} placeholder={t("pset.tr.codePh")} onChange={(e) => set(r.id, { code: e.target.value.toUpperCase().replace(/[^A-Z]/g, "") })} aria-label={t("pset.tr.col.code")} />
                 </td>
-                <td><input className="m-input" value={r.name} maxLength={TRADE_NAME_MAX} disabled={!canEdit} placeholder={t("pset.tr.namePh")} onChange={(e) => set(r.id, { name: e.target.value })} aria-label={t("pset.tr.col.name")} /></td>
+                <td>
+                  <input className={cx("m-input", problems[i] && problems[i] !== t("pset.tr.codeRule") && problems[i] !== t("pset.tr.dupCode") && problems[i] !== t("pset.tr.colourRule") && "m-settings-bad")} value={r.name} maxLength={TRADE_NAME_MAX} disabled={!canEdit} placeholder={t("pset.tr.namePh")} onChange={(e) => set(r.id, { name: e.target.value })} aria-label={t("pset.tr.col.name")} />
+                  {problems[i] ? <div className="m-small m-settings-bad m-settings-rowerr">{problems[i]}</div> : null}
+                </td>
                 <td className="m-hide-mobile">
                   <span className="m-settings-preview"><span className="m-dot" style={{ background: TRADE_COLOUR.test(r.colour) ? r.colour : "#6b7280" }} />{r.code.toUpperCase() || "··"}<span className="m-muted"> · {r.name.trim() || "…"}</span></span>
-                  {problems[i] ? <div className="m-small m-settings-bad">{problems[i]}</div> : null}
                 </td>
                 <td><Toggle checked={r.isActive} disabled={!canEdit} onChange={(v) => set(r.id, { isActive: v })} label={<span className="m-small">{t(r.isActive ? "pset.tr.on" : "pset.tr.off")}</span>} /></td>
                 {canEdit ? <td><button type="button" className="m-icon-btn" title={t("pset.tr.remove")} aria-label={t("pset.tr.remove")} onClick={() => setRows(rows.filter((x) => x.id !== r.id))}><X size={15} /></button></td> : null}
@@ -249,6 +263,7 @@ function Trades({ t, projectId, settings, canEdit, toast }: { t: T; projectId: s
       </div>
       {noneOn ? <div style={{ marginTop: 12 }}><Note tone="warn">{t("pset.tr.keepOne")}</Note></div> : null}
       <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{t("pset.tr.offHint")} {t("pset.tr.removeHint")} {fmt(t("pset.tr.max"), { max: MAX_TRADES })}</p>
+      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setRows(rowsOf(settings.trades))} /> : null}
     </Panel>
   );
 }
@@ -275,6 +290,8 @@ function Checklists({ t, projectId, settings, canEdit, toast }: { t: T; projectI
   const dirty = JSON.stringify(tplPlain(rows)) !== JSON.stringify(tplStored(settings.punchChecklists));
   const problems = rows.map((r) => tplProblem(r, rows, t));
   const valid = problems.every((p) => !p);
+  const firstBad = problems.findIndex(Boolean);
+  const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked: firstBad >= 0 ? fmt(t("pset.cl.rowProblem"), { row: firstBad + 1, problem: problems[firstBad] ?? "" }) : undefined };
   const set = (key: number, change: Partial<TplRow>) => setRows(rows.map((r) => (r.key === key ? { ...r, ...change } : r)));
   const submit = () => {
     save.mutate({ punchChecklists: tplPlain(rows) }, {
@@ -287,8 +304,9 @@ function Checklists({ t, projectId, settings, canEdit, toast }: { t: T; projectI
       title={t("pset.cl.title")}
       actions={canEdit ? (
         <>
+          <SaveStatus t={t} state={state} />
           <Button small variant="secondary" icon={<Plus size={13} />} disabled={rows.length >= TEMPLATES_MAX || save.isPending} onClick={() => setRows([...rows, { key: nextTpl++, name: "", text: "" }])}>{t("pset.cl.add")}</Button>
-          <Button small disabled={!dirty || !valid || save.isPending} onClick={submit}>{t("common.save")}</Button>
+          <SaveButton t={t} state={state} onSave={submit} />
         </>
       ) : undefined}
     >
@@ -308,6 +326,7 @@ function Checklists({ t, projectId, settings, canEdit, toast }: { t: T; projectI
         ))}
       </div>
       <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{fmt(t("pset.cl.max"), { max: TEMPLATES_MAX, lines: CHECKLIST_MAX_LINES })}</p>
+      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setRows(tplRows(settings.punchChecklists))} /> : null}
     </Panel>
   );
 }

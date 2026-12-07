@@ -769,7 +769,7 @@ function PhotosCard({ ctx, logId, date, photos, canAdd, canPin, own }: { ctx: Ct
   const input = useRef<HTMLInputElement>(null);
   const pins = usePhotoPins(projectId, photos.map((p) => p.ItemId));
   const [pinning, setPinning] = useState<string>();
-  const queue = useLogPhotoQueue(projectId, logId, date);
+  const queue = useLogPhotoQueue(projectId, logId, date, photos.map((p) => p.ItemId));
   const add = (files: FileList | null) => {
     const list = [...(files ?? [])];
     const good = list.filter((f) => !photoRefusal(f));
@@ -778,17 +778,19 @@ function PhotosCard({ ctx, logId, date, photos, canAdd, canPin, own }: { ctx: Ct
     addLogPhotos(projectId, logId, good);
     ctx.toast(fmt(t(good.length === 1 ? "dlog.photoUploading1" : "dlog.photosUploading"), { count: good.length }));
   };
-  const count = photos.length + queue.busy.length;
+  // Saved but not yet in the day's read: shown with their local picture until the read has them.
+  const waiting = [...queue.busy, ...queue.settling];
+  const count = photos.length + waiting.length;
   return (
     <Panel className="m-dlog-wide" title={<><Camera size={16} /> {t("dlog.photos")} {count ? <Badge>{count}</Badge> : null}</>}
       actions={canAdd ? <Button small variant="secondary" icon={<Camera size={14} />} onClick={() => input.current?.click()}>{t("dlog.addPhotos")}</Button> : null}>
       <input ref={input} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
-      {photos.length || queue.busy.length ? (
+      {photos.length || waiting.length ? (
         <div className="m-dlog-photos">
-          {queue.busy.map((x) => (
+          {waiting.map((x) => (
             <div key={x.id} className="m-dlog-photo m-dlog-photo-busy">
               {x.localUrl ? <img src={x.localUrl} alt="" /> : <span className="m-dlog-nophoto"><Camera size={20} /></span>}
-              <small><Loader2 className="spin" size={11} /> {t("dlog.photoSending")}</small>
+              <small><Loader2 className="spin" size={11} />{x.state === "done" ? null : ` ${t("dlog.photoSending")}`}</small>
             </div>
           ))}
           {photos.map((ph) => {

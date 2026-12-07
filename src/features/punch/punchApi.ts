@@ -569,15 +569,20 @@ export function usePunchPhotoQueue(projectId?: string) {
       );
     }
   }, [mine, projectId, queryClient]);
-  const byItem = new Map<string, { uploading: number; failed: string[]; before: number; after: number }>();
+  // previews: the photo on this device while it travels (the server copy shows after the re-read),
+  // so an after photo isn't an empty "uploading" box for the ~60 s a queued Function run takes.
+  const byItem = new Map<string, { uploading: number; failed: string[]; before: number; after: number; previews: { before: string[]; after: string[] } }>();
   for (const x of mine) {
     if (x.state === "done" && !settling.has(x.id)) continue;
     const id = x.options.link!.id;
     const link = x.options.link!;
     const role = link.type === "punchItem" ? link.role : "before";
-    const s = byItem.get(id) ?? { uploading: 0, failed: [], before: 0, after: 0 };
+    const s = byItem.get(id) ?? { uploading: 0, failed: [], before: 0, after: 0, previews: { before: [], after: [] } };
     if (x.state === "failed") s.failed.push(x.id);
-    else s.uploading += 1;
+    else {
+      s.uploading += 1;
+      if (x.localUrl) s.previews[role].push(x.localUrl);
+    }
     s[role] += 1;
     byItem.set(id, s);
   }

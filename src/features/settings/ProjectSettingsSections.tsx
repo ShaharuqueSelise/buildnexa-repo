@@ -15,6 +15,8 @@ import { stageOf, useSaveGeneral, useSavePlaces } from "../projects/projectsApi"
 import type { ProjectGeneralView, ProjectRow } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
 import { refusalText } from "../punch/punchApi";
+import { SaveBar, SaveButton, SaveStatus } from "./SaveBar";
+import type { SaveState } from "./SaveBar";
 import { CURRENCIES, COUNTRIES, LOCALES, countryName, deviceLocale, localeName, timeZones as regionTimeZones, withCurrent } from "../../lib/region";
 
 type T = (key: TranslationKey) => string;
@@ -56,7 +58,10 @@ export function GeneralSection({ t, project, general, canEdit, myRole, toast }: 
   const changed = (Object.keys(form) as (keyof ProjectGeneralView)[]).filter((k) => form[k] !== general[k]);
   const nameOk = form.name.trim().length >= 2;
   const datesOk = Boolean(form.startDate && form.endDate && form.endDate > form.startDate);
-  const valid = nameOk && datesOk && form.street.trim().length > 0;
+  const streetOk = form.street.trim().length > 0;
+  const valid = nameOk && datesOk && streetOk;
+  const dirty = changed.length > 0;
+  const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked: !nameOk ? t("pset.general.nameRule") : !streetOk ? t("pset.general.streetRule") : !datesOk ? t("pset.general.datesRule") : undefined };
   const submit = () => {
     const patch = Object.fromEntries(changed.map((k) => [k, form[k]]));
     save.mutate(patch, { onSuccess: () => toast(t("pset.general.saved")), onError: (e) => toast(refusalText(e, t("common.error")), "warn") });
@@ -70,8 +75,9 @@ export function GeneralSection({ t, project, general, canEdit, myRole, toast }: 
       title={t("pset.general.title")}
       actions={(
         <>
+          <SaveStatus t={t} state={state} />
           <Button small variant="ghost" icon={<RotateCcw size={13} />} disabled={!changed.length || save.isPending} onClick={() => setForm(general)}>{t("pset.reset")}</Button>
-          <Button small disabled={!changed.length || !valid || save.isPending} onClick={submit}>{t("common.save")}</Button>
+          <SaveButton t={t} state={state} onSave={submit} />
         </>
       )}
     >
@@ -93,6 +99,7 @@ export function GeneralSection({ t, project, general, canEdit, myRole, toast }: 
         <Field label={t("pset.general.locale")}><Select value={form.locale} onChange={(v) => set("locale", v)} options={withCurrent(LOCALES, form.locale).map((l) => ({ value: l, label: `${localeName(l)} · ${new Date(2001, 11, 31).toLocaleDateString(l)}` }))} /></Field>
         <Field label={t("pset.general.myRole")}><div style={{ paddingTop: 7 }}>{role}</div></Field>
       </div>
+      <SaveBar t={t} state={state} onSave={submit} onReset={() => setForm(general)} />
     </Panel>
   );
 }
@@ -109,14 +116,17 @@ export function PlacesSection({ t, project, places, canEdit, toast }: { t: T; pr
   const counts = { buildings: parsed.places.filter((p) => p.level === 1).length, levels: parsed.places.filter((p) => p.level === 2).length, rooms: parsed.places.filter((p) => p.level === 3).length };
   const submit = () => save.mutate(parsed.places, { onSuccess: () => toast(t("pset.pl.saved")), onError: (e) => toast(refusalText(e, t("common.error")), "warn") });
   const tree = placeTree(parsed.places);
+  const firstErr = parsed.errors[0];
+  const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked: firstErr ? fmt(t(`pset.pl.err.${firstErr.text}` as TranslationKey), { line: firstErr.line }) : tooMany ? fmt(t("pset.pl.max"), { max: MAX_PLACES }) : undefined };
 
   return (
     <Panel
       title={t("pset.pl.title")}
       actions={canEdit ? (
         <>
+          <SaveStatus t={t} state={state} />
           <Button small variant="ghost" icon={<RotateCcw size={13} />} disabled={!dirty || save.isPending} onClick={() => setText(savedText)}>{t("pset.reset")}</Button>
-          <Button small disabled={!dirty || parsed.errors.length > 0 || tooMany || save.isPending} onClick={submit}>{t("common.save")}</Button>
+          <SaveButton t={t} state={state} onSave={submit} />
         </>
       ) : undefined}
     >
@@ -142,6 +152,7 @@ export function PlacesSection({ t, project, places, canEdit, toast }: { t: T; pr
           <p className="m-muted m-small" style={{ margin: 0 }}>{t("pset.pl.inUse")}</p>
         </div>
       </div>
+      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setText(savedText)} /> : null}
     </Panel>
   );
 }
