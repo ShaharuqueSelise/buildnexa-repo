@@ -1,7 +1,8 @@
 // Shared pieces of the Field app: the screen state, the context every tab gets, the app bar and
 // the punch row. See FieldPage.tsx for the shell.
-import { AlertTriangle, ArrowLeft, Camera, Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { AlertTriangle, ArrowLeft, Camera, Images, Loader2 } from "lucide-react";
+import { useRef, useState } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import type { ToastTone } from "../../shared/m/ui";
 import { placesOfProject } from "../projects/projectsApi";
@@ -105,4 +106,44 @@ export function PunchLine({ p, ctx }: { p: PunchRow; ctx: Ctx }) {
       <StatusPill status={p.status} t={t} />
     </button>
   );
+}
+
+/** Where a photo comes from: the phone's camera, or photos and files already on the phone. `choose`
+ *  opens a bottom sheet offering both; `camera` and `library` open one straight away. `render(onFiles)`
+ *  puts the two hidden inputs (and the sheet while it's open) on the screen. Each input is clicked
+ *  inside the tap itself, because phones only open the camera or the picker from a user's tap. */
+export function usePhotoSource(t: T, { multiple = false }: { multiple?: boolean } = {}) {
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const libraryInput = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const camera = () => cameraInput.current?.click();
+  const library = () => libraryInput.current?.click();
+  const render = (onFiles: (files: FileList | null) => void) => {
+    const change = (e: ChangeEvent<HTMLInputElement>) => { onFiles(e.target.files); e.target.value = ""; };
+    return (
+      <>
+        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={change} />
+        <input ref={libraryInput} type="file" accept="image/*" multiple={multiple} hidden onChange={change} />
+        {open ? (
+          <div className="fld-picker" role="dialog" aria-modal="true" aria-label={t("fld.photoFrom")} onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}>
+            <button type="button" className="fld-picker-scrim" aria-label={t("common.cancel")} onClick={() => setOpen(false)} />
+            <div className="fld-picker-panel">
+              <i className="fld-picker-grab" aria-hidden="true" />
+              <h3>{t("fld.photoFrom")}</h3>
+              <button type="button" className="fld-picker-opt" autoFocus onClick={() => { camera(); setOpen(false); }}>
+                <span className="fld-picker-ico fld-picker-cam"><Camera size={22} /></span>
+                <span><b>{t("fld.takePhoto")}</b><small>{t("fld.takePhotoSub")}</small></span>
+              </button>
+              <button type="button" className="fld-picker-opt" onClick={() => { library(); setOpen(false); }}>
+                <span className="fld-picker-ico"><Images size={22} /></span>
+                <span><b>{t("fld.uploadPhoto")}</b><small>{t(multiple ? "fld.uploadPhotosSub" : "fld.uploadPhotoSub")}</small></span>
+              </button>
+              <button type="button" className="fld-big fld-ghost" onClick={() => setOpen(false)}>{t("common.cancel")}</button>
+            </div>
+          </div>
+        ) : null}
+      </>
+    );
+  };
+  return { choose: () => setOpen(true), camera, library, render };
 }
