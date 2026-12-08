@@ -800,7 +800,7 @@ async function invite(ctx, db, me, args) {
   const [companies, members, projects] = await Promise.all([
     db.list("Company", "ItemId name relation isVoided", me.tenantRole),
     db.list("OrgMember", "ItemId email userId status displayName firstName lastName", me.tenantRole),
-    db.list("Project", "ItemId status", me.tenantRole)
+    db.list("Project", "ItemId status number name", me.tenantRole)
   ]);
   const company = companies.find((c) => c.ItemId === args.companyId && !c.isVoided);
   if (!company) throw new Refused("BAD_COMPANY", "Choose the company this person works for.");
@@ -876,7 +876,61 @@ async function invite(ctx, db, me, args) {
   for (const projectId of projectIds) {
     await db.audit(me, { projectId, recordType: "projectMember", recordId: userId, action: "memberAdded", actorName: who, after: { role: defaultRole }, summary: `${who ?? "A company admin"} added ${displayName} as ${defaultRole}` });
   }
-  return { ok: true, memberId, invited };
+  const onProjects = projectIds.map((id) => projects.find((p) => p.ItemId === id)).filter(Boolean);
+  const notified = await tellAddedOnInvite(db, me, { userId, email, name: displayName, role: defaultRole, newAccount: invited === "new-account" }, onProjects, who);
+  if (onProjects.length) ctx.log.info("invitee told about projects", notified);
+  return { ok: true, memberId, invited, notified };
+}
+
+// Projects picked in the invite form: the person hears about each one, the same bell and email the
+// projects Function sends when someone is added from a project's Directory (tellAdded there), so both
+// ways of putting a person on a team behave alike. A brand-new account can't open the project before
+// setting a password, so their text points at the invitation email first. A failure here never fails
+// the invite: it comes back as `notified.failed` for support.
+const ROLE_WORDS = {
+  "project-manager": "Project Manager",
+  superintendent: "Superintendent",
+  "document-controller": "Document Controller",
+  "field-user": "Subcontractor",
+  "design-reviewer": "Designer / Consultant",
+  "owner-viewer": "Owner"
+};
+const esc = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+async function tellAddedOnInvite(db, me, person, projects, actorName) {
+  const result = { bell: 0, email: 0, failed: [] };
+  if (!projects.length || person.userId === me.userId) return result;
+  const roleWord = ROLE_WORDS[person.role] ?? person.role;
+  const who = actorName || "Your company admin";
+  // An existing account may have switched emails off; a new account has no settings yet.
+  let emailOn = true;
+  if (!person.newAccount) {
+    const prefs = await db.list("NotificationPreference", "ItemId userId emailEnabled", me.tenantRole).catch(() => []);
+    const mine = prefs.filter((p) => p.userId === person.userId).sort((a, b) => String(a.ItemId).localeCompare(String(b.ItemId)))[0];
+    emailOn = mine ? mine.emailEnabled !== false : true;
+  }
+  const tasks = projects.map(async (project) => {
+    const link = `/?project=${project.ItemId}`;
+    const title = `You're on ${project.number} ${project.name} as ${roleWord}`;
+    const body = person.newAccount
+      ? `${who} added you to the project team. First set up your account with the invitation email we sent you, then open the project to see what's yours.`
+      : `${who} added you to the project team. Open the project to see what's yours.`;
+    await db.notify([person.userId], { title, body, link, projectId: project.ItemId, kind: "project.added" });
+    result.bell += 1;
+    if (!person.email || !emailOn) return;
+    await db.mail(person.email, `[${project.number}] ${title}`, {
+      DisplayName: esc(person.name || ""),
+      Heading: esc(title),
+      Text: esc(body),
+      ProjectName: esc(project.name || ""),
+      ButtonLabel: "Open the project",
+      ButtonUrl: `${db.appUrl}${link}`,
+      SettingsUrl: `${db.appUrl}/inbox?tab=settings`
+    });
+    result.email += 1;
+  });
+  for (const r of await Promise.allSettled(tasks)) if (r.status === "rejected") result.failed.push(String(r.reason?.message ?? r.reason).slice(0, 200));
+  return result;
 }
 
 // Stories 3.1 and 3.2: more than one company admin.

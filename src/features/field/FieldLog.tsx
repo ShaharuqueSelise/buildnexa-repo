@@ -7,7 +7,7 @@
 // The rest of the log is shown read-only here (what was said by voice can be checked on the
 // phone); editing those cards, other days and PM corrections stay on the full site.
 import { AlertTriangle, BellRing, Camera, CheckCircle2, ChevronRight, HardHat, Loader2, Lock, Mic, Minus, Monitor, Plus, Send, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { isWeekend } from "../../lib/workdays";
@@ -21,7 +21,7 @@ import type { Crew, CrewCompany, LogDetail, LogView, ManpowerRow, RowSectionKey 
 import { COND_ICON, REMIND_EVERY_MS, rowLine } from "../dailyLogs/DailyLogsPage";
 import { VoiceLogDialog } from "../dailyLogs/VoiceLogDialog";
 import { uiLocale } from "../../lib/region";
-import { AppBar, fmtWhen } from "./fieldUi";
+import { AppBar, fmtWhen, usePhotoSource } from "./fieldUi";
 import type { Ctx, T } from "./fieldUi";
 
 const SECTIONS: { key: RowSectionKey; title: TranslationKey }[] = [
@@ -264,7 +264,7 @@ function Crews({ ctx, d }: { ctx: Ctx; d: LogDetail }) {
 
 function Photos({ ctx, d, log }: { ctx: Ctx; d: LogDetail; log: LogView }) {
   const { t, project, today } = ctx;
-  const input = useRef<HTMLInputElement>(null);
+  const source = usePhotoSource(t, { multiple: true });
   const queue = useLogPhotoQueue(project.ItemId, log.id, today, d.photos.map((p) => p.ItemId));
   const waiting = [...queue.busy, ...queue.settling];
   const add = (files: FileList | null) => {
@@ -281,9 +281,9 @@ function Photos({ ctx, d, log }: { ctx: Ctx; d: LogDetail; log: LogView }) {
     <>
       <div className="fld-section-head">
         <h3><Camera size={16} /> {t("dlog.photos")} {count ? <Badge tone="gray">{count}</Badge> : null}</h3>
-        {d.can.addPhotos ? <button type="button" className="fld-link" onClick={() => input.current?.click()}><Camera size={14} /> {t("dlog.addPhotos")}</button> : null}
+        {d.can.addPhotos ? <button type="button" className="fld-link" onClick={source.choose}><Camera size={14} /> {t("dlog.addPhotos")}</button> : null}
       </div>
-      <input ref={input} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
+      {source.render(add)}
       {count ? (
         <div className="fld-strip">
           {waiting.map((x) => (
@@ -300,7 +300,7 @@ function Photos({ ctx, d, log }: { ctx: Ctx; d: LogDetail; log: LogView }) {
           {queue.failed.length ? <span className="fld-strip-item fld-strip-failed" title={t("fld.photoFailedShort")}><AlertTriangle size={18} /></span> : null}
         </div>
       ) : (
-        <button type="button" className="fld-card fld-add-photo" onClick={() => input.current?.click()}>
+        <button type="button" className="fld-card fld-add-photo" onClick={source.choose}>
           <span className="fld-muted"><Camera size={16} /> {t("fld.photosHint")}</span>
         </button>
       )}
