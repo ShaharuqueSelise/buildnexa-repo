@@ -64,6 +64,11 @@
       "isArray": false
     },
     {
+      "name": "placeCode",
+      "type": "String",
+      "isArray": false
+    },
+    {
       "name": "dueDate",
       "type": "String",
       "isArray": false

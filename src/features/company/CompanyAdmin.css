@@ -31,21 +31,21 @@
 .m-coadmin-email-body p { margin: 0 0 8px; }
 .m-coadmin-email-btn { border-radius: 8px; color: #111; display: inline-block; font-weight: 600; margin: 4px 0 10px; padding: 7px 14px; }
 .m-coadmin-email-foot { border-top: 1px solid hsl(var(--border)); padding-top: 8px; }
-.m-coadmin-pdf { aspect-ratio: 1 / 1.1; background: #fff; border: 1px solid hsl(var(--border)); border-radius: 6px; box-shadow: 0 6px 18px rgba(15,23,42,.12); color: #111; display: flex; flex-direction: column; padding: 18px; }
-.m-coadmin-pdf .m-muted { color: #64748b; }
+.m-coadmin-pdf { aspect-ratio: 1 / 1.1; background: #fff; border: 1px solid hsl(var(--ink)); border-radius: 6px; color: #111; display: flex; flex-direction: column; padding: 18px; }
+.m-coadmin-pdf .m-muted { color: hsl(var(--ink-3)); }
 .m-coadmin-pdf-head { align-items: center; border-bottom: 3px solid; display: flex; justify-content: space-between; padding-bottom: 10px; }
 .m-coadmin-pdf-lines { display: grid; flex: 1; gap: 10px; padding-top: 16px; align-content: start; }
-.m-coadmin-pdf-lines span { background: #e2e8f0; border-radius: 4px; display: block; height: 8px; width: 100%; }
-.m-coadmin-pdf-foot { border-top: 2px solid; color: #64748b; font-size: 10px; padding-top: 6px; }
+.m-coadmin-pdf-lines span { background: hsl(var(--paper-2)); border-radius: 4px; display: block; height: 8px; width: 100%; }
+.m-coadmin-pdf-foot { border-top: 2px solid; color: hsl(var(--ink-3)); font-size: 10px; padding-top: 6px; }
 .m-coadmin-radio { align-items: flex-start; border: 1px solid hsl(var(--border)); border-radius: 10px; cursor: pointer; display: flex; gap: 10px; padding: 10px 12px; }
 .m-coadmin-radio input { accent-color: hsl(var(--primary)); margin-top: 3px; }
 .m-coadmin-radio-on { border-color: hsl(var(--primary)); background: hsl(var(--primary) / .06); }
 .m-coadmin-plan { color: inherit; display: grid; gap: 8px; text-align: left; margin-bottom: 0; }
 .m-coadmin-plan .m-row { justify-content: space-between; }
 .m-coadmin-plan ul { margin: 0; padding-left: 18px; }
-.m-coadmin-plan-on { border-color: hsl(var(--primary)); box-shadow: 0 0 0 2px hsl(var(--primary) / .2); }
+.m-coadmin-plan-on { border-color: hsl(var(--ink)); box-shadow: inset 0 0 0 1px hsl(var(--ink)); }
 .m-coadmin-price { font-size: 26px; font-weight: 600; }
-.m-coadmin-tplbar { background: linear-gradient(90deg, hsl(var(--primary)), #f59e0b); height: 6px; }
+.m-coadmin-tplbar { background: hsl(var(--marker)); height: 6px; }
 
 /* Branding tab (Block B part 3) */
 .m-coadmin-warn { color: hsl(var(--destructive)); }

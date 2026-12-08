@@ -3,10 +3,13 @@
 // with only its data swapped. Differences: Avatar and CompanyChip take a name and colour instead of
 // looking up the demo's sample data, and Drawer uses a <div> (the app's global `aside` rule is the
 // sidebar's).
-import { useCallback, useEffect, useState } from "react";
+import * as RSelect from "@radix-ui/react-select";
+import { Check, ChevronDown } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useId, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { X } from "lucide-react";
 import "./m.css";
+import { fmtMoneyParts } from "../../lib/region";
 
 export type Tone = "blue" | "green" | "amber" | "red" | "gray" | "purple" | "teal";
 
@@ -127,6 +130,11 @@ export function Panel({ title, actions, children, className, release }: { title?
   );
 }
 
+/** Money for big numbers (KPI tiles): the currency symbol is set in the mono font, because Archivo's bold "$" loses its bar. */
+export function MoneyText({ value, currency, compact }: { value: number; currency: string; compact?: boolean }) {
+  return <>{fmtMoneyParts(value, currency, { compact }).map((p, i) => (p.type === "currency" ? <span key={i} className="m-cur">{p.value}</span> : p.value))}</>;
+}
+
 export function Kpi({ label, value, hint, tone, onClick }: { label: string; value: ReactNode; hint?: ReactNode; tone?: Tone; onClick?: () => void }) {
   return (
     <button type="button" className={cx("m-kpi", tone && `m-kpi-${tone}`, !onClick && "m-kpi-static")} onClick={onClick} disabled={!onClick}>
@@ -171,24 +179,69 @@ export function Segmented<T extends string>({ options, value, onChange }: { opti
   );
 }
 
+/** The id of the enclosing Field's label text, for controls the browser cannot label through the
+ * <label> wrapper (React Aria's date picker names itself with aria-labelledby). */
+const FieldLabelContext = createContext<string | undefined>(undefined);
+export function useFieldLabelId() { return useContext(FieldLabelContext); }
+
 export function Field({ label, children, hint, wide }: { label: string; children: ReactNode; hint?: ReactNode; wide?: boolean }) {
+  const labelId = useId();
   return (
     <label className={cx("m-field", wide && "m-field-wide")}>
-      <span className="m-field-label">{label}</span>
-      {children}
+      <span className="m-field-label" id={labelId}>{label}</span>
+      <FieldLabelContext.Provider value={labelId}>{children}</FieldLabelContext.Provider>
       {hint ? <span className="m-field-hint">{hint}</span> : null}
     </label>
   );
 }
 
-export function Select({ value, onChange, options, placeholder, disabled, className }: {
-  value: string; onChange: (v: string) => void; options: (string | { value: string; label: string })[]; placeholder?: string; disabled?: boolean; className?: string;
+// Radix Select has no empty value: the "none" row (the placeholder, or an option whose value is "")
+// carries this sentinel and maps back to "" on the way out, so call sites keep working with "".
+export const SELECT_NONE = "__none__";
+const toItem = (v: string) => (v === "" ? SELECT_NONE : v);
+const fromItem = (v: string) => (v === SELECT_NONE ? "" : v);
+
+/** One row of a Select or PlacePicker list (the tick marks the chosen one). */
+export function SelectItem({ value, label, className, disabled }: { value: string; label: string; className?: string; disabled?: boolean }) {
+  return (
+    <RSelect.Item value={toItem(value)} className={cx("m-select-item", value === "" && "m-select-item-none", className)} disabled={disabled}>
+      <RSelect.ItemIndicator className="m-select-tick"><Check size={14} /></RSelect.ItemIndicator>
+      <RSelect.ItemText>{label}</RSelect.ItemText>
+    </RSelect.Item>
+  );
+}
+
+/** The select's trigger + floating list, styled as the app's popovers (m-select-* in m.css). Children are SelectItems / groups. */
+export function SelectShell({ value, onChange, placeholder, disabled, className, id, title, autoFocus, onBlur, children }: {
+  value: string; onChange: (v: string) => void; placeholder?: string; disabled?: boolean; className?: string; id?: string; title?: string; autoFocus?: boolean; onBlur?: () => void; children: ReactNode;
 }) {
   return (
-    <select className={cx("m-input", className)} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}>
-      {placeholder !== undefined ? <option value="">{placeholder}</option> : null}
-      {options.map((o) => typeof o === "string" ? <option key={o} value={o}>{o}</option> : <option key={o.value} value={o.value}>{o.label}</option>)}
-    </select>
+    // "" is shown through the "none" row (ticked in the list, muted on the trigger), so it reads as a choice too.
+    <RSelect.Root value={toItem(value)} onValueChange={(v) => onChange(fromItem(v))} disabled={disabled}>
+      <RSelect.Trigger id={id} className={cx("m-input m-select", value === "" && "m-select-empty", className)} title={title} autoFocus={autoFocus} onBlur={onBlur} aria-label={placeholder}>
+        <RSelect.Value placeholder={placeholder} />
+        <RSelect.Icon className="m-select-chev"><ChevronDown size={16} /></RSelect.Icon>
+      </RSelect.Trigger>
+      <RSelect.Portal>
+        <RSelect.Content className="m-select-pop" position="popper" sideOffset={6} collisionPadding={8}>
+          <RSelect.Viewport className="m-select-list">{children}</RSelect.Viewport>
+        </RSelect.Content>
+      </RSelect.Portal>
+    </RSelect.Root>
+  );
+}
+
+export function Select({ value, onChange, options, placeholder, disabled, className, id, title }: {
+  value: string; onChange: (v: string) => void; options: (string | { value: string; label: string })[]; placeholder?: string; disabled?: boolean; className?: string; id?: string; title?: string;
+}) {
+  const opts = options.map((o) => (typeof o === "string" ? { value: o, label: o } : o));
+  const known = value === "" || opts.some((o) => o.value === value);
+  return (
+    <SelectShell value={value} onChange={onChange} placeholder={placeholder} disabled={disabled} className={className} id={id} title={title}>
+      {placeholder !== undefined && !opts.some((o) => o.value === "") ? <SelectItem value="" label={placeholder} /> : null}
+      {known ? null : <SelectItem value={value} label={value} />}
+      {opts.map((o) => <SelectItem key={o.value || SELECT_NONE} value={o.value} label={o.label} />)}
+    </SelectShell>
   );
 }
 
@@ -203,9 +256,11 @@ export function Dialog({ title, onClose, children, footer, size = "md" }: { titl
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // A click on the backdrop does nothing: a half-filled form must not vanish under a stray click.
+  // The × button, the footer's Cancel and Escape are the ways out.
   return (
-    <div className="m-overlay" onClick={onClose} role="presentation">
-      <div className={`m-dialog m-dialog-${size}`} role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+    <div className="m-overlay" role="presentation">
+      <div className={`m-dialog m-dialog-${size}`} role="dialog" aria-modal="true">
         <div className="m-dialog-head">
           <h2>{title}</h2>
           <button className="m-icon-btn" onClick={onClose} aria-label="Close" type="button"><X size={18} /></button>
@@ -226,8 +281,8 @@ export function Drawer({ title, onClose, children, footer }: { title: ReactNode;
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="m-overlay m-overlay-drawer" onClick={onClose} role="presentation">
-      <div className="m-drawer" onClick={(e) => e.stopPropagation()}>
+    <div className="m-overlay m-overlay-drawer" role="presentation">
+      <div className="m-drawer">
         <div className="m-dialog-head">
           <h2>{title}</h2>
           <button className="m-icon-btn" onClick={onClose} aria-label="Close" type="button"><X size={18} /></button>

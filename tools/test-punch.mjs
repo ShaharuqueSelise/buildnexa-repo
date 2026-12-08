@@ -199,12 +199,26 @@ await test("create checks title, company, person, photo-or-pin and due date", as
   refused(await create("supt", { assigneeCompanyId: "gc" }), "COMPANY_NOT_ON_PROJECT", "the GC itself");
   refused(await create("supt", { assigneeUserId: "other" }), "ASSIGNEE_NOT_IN_COMPANY", "person of another company");
   refused(await create("supt", { withPhoto: false }), "PHOTO_OR_PIN", "no photo, no pin");
-  refused(await create("supt", { dueDate: dayPlus(-1) }), "DUE_DATE_IN_PAST", "past due date");
+  refused(await create("supt", { dueDate: dayPlus(-7) }), "DUE_DATE_IN_PAST", "past due date"); // -1 on a Monday is Sunday, moved to today
   refused(await create("supt", { priority: "urgent" }), "BAD_PRIORITY", "priority");
   const w = await create("supt", { dueDate: weekendDay(), assigneeUserId: "sub2" });
   ok(w, "weekend due date");
   expect(![0, 6].includes(new Date(`${w.item.dueDate}T12:00:00Z`).getUTCDay()), `moved to a working day: ${w.item.dueDate}`);
   expect(w.item.ballInCourtUserId === "sub2", "the named person holds the ball");
+});
+
+await test("create keeps the place (Block E): a code from the project's tree is stored, an unknown one refused", async () => {
+  const project = rows("Project").find((r) => r.ItemId === P);
+  project.settings = { ...(project.settings ?? {}), places: [{ code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 }, { code: "A.1", name: "Level 1", level: 2, parentCode: "A", sortOrder: 1 }] };
+  try {
+    const r = await create("supt", { placeCode: "a.1", location: "Grid C/5" });
+    ok(r, "created with a place");
+    expect(r.item.placeCode === "A.1", `placeCode stored and upper-cased: ${r.item.placeCode}`);
+    expect(rows("PunchItem").find((x) => x.ItemId === r.item.ItemId)?.placeCode === "A.1", "the row carries the code");
+    refused(await create("supt", { placeCode: "B.9" }), "BAD_PLACE", "a code outside the tree");
+  } finally {
+    delete project.settings.places;
+  }
 });
 
 await test("create from a sheet pin: the pin links to the item, on the current revision only", async () => {

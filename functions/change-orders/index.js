@@ -764,7 +764,9 @@ async function loadBudget(db, tenantRole, projectId) {
 async function ensureBudget(db, me, projectId) {
   const { budget } = await loadBudget(db, me.tenantRole, projectId);
   if (budget) return budget;
-  const row = { tenantRole: me.tenantRole, projectId, status: "draft", currency: DEFAULT_CURRENCY, rev: 0, lineCount: 0, originalAmount: 0, approvedChanges: 0, pendingChanges: 0 };
+  // A new budget is in the project's currency (General settings); a draft one follows later changes.
+  const [project] = await db.list("Project", "ItemId currency", me.tenantRole, { ItemId: projectId });
+  const row = { tenantRole: me.tenantRole, projectId, status: "draft", currency: project?.currency || DEFAULT_CURRENCY, rev: 0, lineCount: 0, originalAmount: 0, approvedChanges: 0, pendingChanges: 0 };
   const ItemId = await db.insert("Budget", row);
   // Someone else may have made one in the same moment: the smaller id wins for both of us.
   return (await loadBudget(db, me.tenantRole, projectId)).budget ?? { ...row, ItemId };
@@ -959,36 +961,124 @@ const label = (co) => co.number || "the change order";
 const money = (v, currency) => `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(Number(v ?? 0))} ${currency || DEFAULT_CURRENCY}`;
 const signed = (v, currency) => `${Number(v) > 0 ? "+" : ""}${money(v, currency)}`;
 
-// ---------- dates (project timezone, weekends only) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
-const weekday = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay();
+// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
+//
+// Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
+// Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
+
+const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
 function addDays(iso, n) {
-  const d = new Date(`${iso}T12:00:00Z`);
+  const d = dayOf(iso);
   d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  return isoOf(d);
 }
+
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
+}
+
+/** The same day if it is a working day, else the next one that is. */
+function nextWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
+  return d;
+}
+
+/** The same day if it is a working day, else the previous one that is. */
+function previousWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
+  return d;
+}
+
+/** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
 function addWorkingDays(iso, n) {
-  let d = iso;
-  let left = n;
-  while (left > 0) {
-    d = addDays(d, 1);
-    if (weekday(d) !== 0 && weekday(d) !== 6) left -= 1;
+  let d = String(iso).slice(0, 10);
+  let left = Math.abs(Number(n) || 0);
+  const step = n < 0 ? -1 : 1;
+  let guard = 0;
+  while (left > 0 && guard++ < 5000) {
+    d = addDays(d, step);
+    if (isWorkingDay(d)) left -= 1;
   }
   return d;
 }
+
+/** Working days after `from` up to and including `to` (0 when `to` is not later). */
+function workingDaysBetween(from, to) {
+  let count = 0;
+  let d = String(from).slice(0, 10);
+  const end = String(to).slice(0, 10);
+  let guard = 0;
+  while (d < end && guard++ < 20000) {
+    d = addDays(d, 1);
+    if (isWorkingDay(d)) count += 1;
+  }
+  return count;
+}
+
+// ---------- places (Project settings › Places): the Building › Level › Room tree ----------
+// Punch items, RFIs and crew rows carry a place's code; the name and the path are looked up when shown.
+const PLACES_FIELDS = "places { code name level parentCode sortOrder }";
+const PLACE_CODE = /^[A-Z0-9][A-Z0-9.\-]{0,23}$/;
+const MAX_PLACES = 500;
+
+/** The places a project's settings carry, cleaned and in order. */
+function sitePlacesOf(settings) {
+  const rows = Array.isArray(settings?.places) ? settings.places : [];
+  return rows
+    .filter((p) => p && typeof p.code === "string" && p.code)
+    .map((p) => ({ code: String(p.code), name: String(p.name ?? ""), level: Number(p.level) || 1, parentCode: String(p.parentCode ?? ""), sortOrder: Number(p.sortOrder) || 0 }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+/** A place code someone chose: "" clears it; anything else must be in the project's tree. */
+function placeCodeInput(value, places) {
+  const code = String(value ?? "").trim().toUpperCase().slice(0, 24);
+  if (!code) return "";
+  if (!places.some((p) => p.code === code)) throw new Refused("BAD_PLACE", `"${code}" is not one of this project's places. The project manager keeps the tree in Project settings.`);
+  return code;
+}
+
+/** "Building A › Level 2 › Room 2.04" for a code ("" when unknown). */
+function placePathOf(code, places) {
+  const byCode = new Map(places.map((p) => [p.code, p]));
+  const parts = [];
+  let cur = byCode.get(code);
+  let guard = 0;
+  while (cur && guard++ < 5) {
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parentCode ? byCode.get(cur.parentCode) : undefined;
+  }
+  return parts.join(" › ");
+}
+// <<< shared calendar
 
 // ---------- who is asking, on which project ----------
 async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone settings { changeOrderApprover }", me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone currency settings { changeOrderApprover }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -1250,7 +1340,7 @@ async function save(db, me, args) {
       await giveBackNumber(db, me, c.projectId, "changeOrder", n, error);
     }
     co = { ...row, ItemId: itemId };
-    await history(db, c, co, "created", `${actor(c)} created ${co.number} · ${co.title} (${signed(co.total)})${co.rfiNumber ? ` from ${co.rfiNumber}` : ""}`, { toStatus: "draft" });
+    await history(db, c, co, "created", `${actor(c)} created ${co.number} · ${co.title} (${signed(co.total, c.project.currency)})${co.rfiNumber ? ` from ${co.rfiNumber}` : ""}`, { toStatus: "draft" });
   }
   if (args.submit === true) return { ...(await submitOrder(db, c, co)), created: !id };
   return { ...(await detail(db, c, co)), created: !id };
@@ -1287,8 +1377,8 @@ async function submitOrder(db, c, co) {
   await recomputeBudget(db, c.me, c.projectId);
   const result = { bell: 0, email: 0, failed: [] };
   await Promise.all([
-    history(db, c, saved, "submitted", `${actor(c)} submitted ${saved.number} (${signed(saved.total)}) to ${approver.displayName || "the approver"}, due ${saved.dueDate}`, { fromStatus: "draft", toStatus: "pending" }),
-    deliver(db, c, [{ m: approver, kind: "submitted", title: `${saved.number} awaits your approval`, body: `${saved.title} · ${signed(saved.total)}${saved.scheduleImpactDays ? ` · +${saved.scheduleImpactDays} days` : ""} · please decide by ${saved.dueDate}`, link: linkTo(c, saved), email: true }], result)
+    history(db, c, saved, "submitted", `${actor(c)} submitted ${saved.number} (${signed(saved.total, c.project.currency)}) to ${approver.displayName || "the approver"}, due ${saved.dueDate}`, { fromStatus: "draft", toStatus: "pending" }),
+    deliver(db, c, [{ m: approver, kind: "submitted", title: `${saved.number} awaits your approval`, body: `${saved.title} · ${signed(saved.total, c.project.currency)}${saved.scheduleImpactDays ? ` · +${saved.scheduleImpactDays} days` : ""} · please decide by ${saved.dueDate}`, link: linkTo(c, saved), email: true }], result)
   ]);
   return { ...(await detail(db, c, saved)), notified: result };
 }
@@ -1331,12 +1421,12 @@ async function decide(db, me, args, approved) {
   let applied = "";
   if (approved) saved = await applyToBudget(db, c, saved);
   else await recomputeBudget(db, c.me, c.projectId);
-  if (approved) applied = saved.budgetState === "applied" ? ` · ${signed(saved.total)} added to the revised budget` : " · the budget could not be updated yet";
+  if (approved) applied = saved.budgetState === "applied" ? ` · ${signed(saved.total, c.project.currency)} added to the revised budget` : " · the budget could not be updated yet";
   const tell = [...new Set([co.createdByUserId, co.submittedByUserId].filter((u) => u && u !== me.userId))].map((u) => memberOf(c, u)).filter(Boolean);
   const result = { bell: 0, email: 0, failed: [] };
   await Promise.all([
     history(db, c, saved, toStatus, `${actor(c)} ${toStatus} ${saved.number}${comment ? ` · “${comment.length > 200 ? `${comment.slice(0, 200)}…` : comment}”` : ""}${applied}`, { fromStatus: "pending", toStatus, reason: comment || undefined }),
-    deliver(db, c, tell.map((m) => ({ m, kind: toStatus, title: `${saved.number} ${toStatus} by ${actor(c)}`, body: `${saved.title} · ${signed(saved.total)}${comment ? ` · “${comment.length > 200 ? `${comment.slice(0, 200)}…` : comment}”` : ""}${applied}`, link: linkTo(c, saved), email: true })), result)
+    deliver(db, c, tell.map((m) => ({ m, kind: toStatus, title: `${saved.number} ${toStatus} by ${actor(c)}`, body: `${saved.title} · ${signed(saved.total, c.project.currency)}${comment ? ` · “${comment.length > 200 ? `${comment.slice(0, 200)}…` : comment}”` : ""}${applied}`, link: linkTo(c, saved), email: true })), result)
   ]);
   return { ...(await detail(db, c, saved)), notified: result };
 }
@@ -1393,7 +1483,7 @@ async function voidOrder(db, me, args) {
   const approver = from === "pending" ? memberOf(c, co.approverUserId) : undefined;
   const result = { bell: 0, email: 0, failed: [] };
   await Promise.all([
-    history(db, c, saved, "voided", `${actor(c)} voided ${saved.number}${reason ? ` · ${reason}` : ""}${from === "approved" ? ` · ${signed(-saved.total)} taken back out of the revised budget` : ""}`, { fromStatus: from, toStatus: "void", reason: reason || undefined }),
+    history(db, c, saved, "voided", `${actor(c)} voided ${saved.number}${reason ? ` · ${reason}` : ""}${from === "approved" ? ` · ${signed(-saved.total, c.project.currency)} taken back out of the revised budget` : ""}`, { fromStatus: from, toStatus: "void", reason: reason || undefined }),
     approver ? deliver(db, c, [{ m: approver, kind: "voided", title: `${saved.number} was voided`, body: `${actor(c)} voided ${saved.title}. Nothing to decide.`, link: linkTo(c, saved), email: false }], result) : Promise.resolve()
   ]);
   return { ...(await detail(db, c, saved)), notified: result };

@@ -1,7 +1,9 @@
-import { Building2, ClipboardCheck, Eye, EyeOff, FileStack, Layers, MessagesSquare } from "lucide-react";
+import { ClipboardCheck, Eye, EyeOff, FileStack, Layers, MessagesSquare } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
+import { BrandMark, BrandWord } from "../../shared/m/Brand";
+import { Sk } from "../../shared/m/Skeleton";
 
 // Shared frame of the signed-out screens (sign in, activate invitation, reset password):
 // Buildnexa brand panel on the left (hidden on phones), the form on the right.
@@ -13,8 +15,8 @@ export function AuthLayout({ children, hero = "default" }: { children: ReactNode
     <div className="login-screen">
       <section className="login-hero" aria-hidden="true">
         <div className="login-hero-brand">
-          <span className="login-logo"><Building2 size={20} /></span>
-          <span>{t("app.name")}</span>
+          <BrandMark size={34} className="login-logo" />
+          <BrandWord />
         </div>
         {hero === "ready" ? (
           <div className="login-hero-copy">
@@ -44,13 +46,41 @@ export function AuthLayout({ children, hero = "default" }: { children: ReactNode
       <main className="login-panel">
         <div className="login-form-wrap">
           <div className="login-mobile-brand">
-            <span className="login-logo"><Building2 size={18} /></span>
-            <span>{t("app.name")}</span>
+            <BrandMark size={28} className="login-logo" />
+            <BrandWord />
           </div>
           {children}
         </div>
       </main>
     </div>
+  );
+}
+
+// The sign-in screen in grey while we check whether someone is already signed in: the real frame
+// (brand panel, tagline, mobile brand) with the form's shapes (title, two fields, button, invite
+// note) as grey blocks, so the page does not jump when the form arrives.
+export function AuthSkeleton() {
+  const { t } = useT();
+  return (
+    <AuthLayout>
+      <div className="login-form" role="status" aria-busy="true">
+        <span className="m-sr">{t("shell.loading")}</span>
+        <div aria-hidden="true" style={{ display: "grid", gap: 8 }}>
+          <Sk w={230} h={26} r={6} />
+          <Sk w="88%" h={14} />
+        </div>
+        <div aria-hidden="true" className="login-field">
+          <Sk w={56} h={14} />
+          <Sk w="100%" h={48} r={8} />
+        </div>
+        <div aria-hidden="true" className="login-field">
+          <div className="login-field-row"><Sk w={72} h={14} /><Sk w={120} h={13} /></div>
+          <Sk w="100%" h={48} r={8} />
+        </div>
+        <Sk w="100%" h={50} r={8} />
+        <Sk w="100%" h={76} r={12} />
+      </div>
+    </AuthLayout>
   );
 }
 

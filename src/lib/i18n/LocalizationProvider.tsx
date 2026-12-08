@@ -1,7 +1,8 @@
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { blocksClient } from "../blocks/client";
+import { setUiLanguage } from "../region";
 import { defaultDictionary } from "./dictionary";
 import type { TranslationKey } from "./dictionary";
 
@@ -41,6 +42,8 @@ export function LocalizationProvider({ children }: { children: ReactNode }) {
   // to resolve, so this is a startup default rather than a guaranteed hit.
   const defaultLanguage = languages.find((entry) => entry.isDefault)?.code ?? languages[0]?.code ?? "en";
   const language = languageOverride || defaultLanguage;
+  // Country and locale names in the pickers are written in the UI language.
+  useEffect(() => { setUiLanguage(language); }, [language]);
 
   function setLanguage(next: string) {
     localStorage.setItem(LANGUAGE_KEY, next);

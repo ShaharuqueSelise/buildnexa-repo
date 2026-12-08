@@ -42,6 +42,8 @@ export function NotificationsMenu({ onNavigate }: { onNavigate: (path: string) =
             <strong>{t("shell.notifications")}</strong>
             {unread ? <button className="m-link m-small" disabled={markAll.isPending} onClick={() => markAll.mutate()}>{t("shell.markAllRead")}</button> : null}
           </div>
+          {/* The list scrolls inside the tray; the title above and "Open inbox" below stay put. */}
+          <div className="m-popover-scroll">
           {items.map((n) => (
             <button
               key={n.id}
@@ -53,7 +55,7 @@ export function NotificationsMenu({ onNavigate }: { onNavigate: (path: string) =
                 if (n.link) onNavigate(n.link);
               }}
             >
-              <span className="m-dot" style={{ marginTop: 6, background: n.read ? "transparent" : "#3b82f6" }} />
+              <span className="m-dot" style={{ marginTop: 6, background: n.read ? "transparent" : "hsl(var(--marker))" }} />
               <span style={{ flex: 1 }}>
                 <b style={{ fontWeight: n.read ? 500 : 700 }}>{n.title}</b>
                 {n.body ? <small>{n.body}</small> : null}
@@ -69,6 +71,7 @@ export function NotificationsMenu({ onNavigate }: { onNavigate: (path: string) =
               <p>{t("shell.noNotificationsText")}</p>
             </div>
           ) : null}
+          </div>
           <hr className="m-sep" style={{ margin: "6px 0" }} />
           <button className="m-popover-item" onClick={() => { setOpen(false); onNavigate("/inbox"); }}><Inbox size={15} /> {t("shell.openInbox")}</button>
         </div>

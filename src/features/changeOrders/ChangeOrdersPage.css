@@ -10,7 +10,7 @@
 .m-co-step { align-items: center; color: hsl(var(--muted-foreground)); display: flex; flex: 1 1 120px; font-size: 13px; font-weight: 600; gap: 8px; min-width: 110px; padding: 8px 0; position: relative; }
 .m-co-step::after { background: hsl(var(--border)); content: ""; flex: 1; height: 2px; margin: 0 10px; }
 .m-co-step:last-child::after { display: none; }
-.m-co-step i { align-items: center; background: hsl(var(--secondary)); border: 2px solid hsl(var(--border)); border-radius: 999px; display: inline-grid; flex: 0 0 28px; font-style: normal; height: 28px; place-items: center; }
+.m-co-step i { align-items: center; background: hsl(var(--secondary)); border: 1px solid hsl(var(--rule)); border-radius: 999px; display: inline-grid; flex: 0 0 28px; font-family: var(--font-mono); font-size: 12px; font-style: normal; height: 28px; place-items: center; }
 .m-co-step-done { color: hsl(var(--foreground)); }
 .m-co-step-done i { background: hsl(var(--m-green-fg)); border-color: hsl(var(--m-green-fg)); color: #fff; }
 .m-co-step-done::after { background: hsl(var(--m-green-fg)); }

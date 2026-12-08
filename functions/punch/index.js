@@ -4,12 +4,12 @@
 // person's role or company on ONE project.
 // Called from the app with the signed-in user's token (blocksClient.logic.functions.call).
 //
-//   { action: "list", projectId }                       -> { items, role, can, companies, trades, suggestions, today }
+//   { action: "list", projectId }                       -> { items, role, can, companies, trades, places, suggestions, today }
 //   { action: "get", projectId, itemId }                -> detail
 //   { action: "create", projectId, clientRequestId, title, description?, assigneeCompanyId,
-//     assigneeUserId?, priority?, dueDate?, location?, trade?, withPhoto?,
+//     assigneeUserId?, priority?, dueDate?, location?, placeCode?, trade?, withPhoto?,
 //     pin?: { sheetId, revisionIndex, x, y } }          -> detail (+ created: true | false)
-//   { action: "edit", projectId, itemId, version?, changes: { title?, description?, location?,
+//   { action: "edit", projectId, itemId, version?, changes: { title?, description?, location?, placeCode?,
 //     priority?, dueDate?, trade? } }                   -> detail
 //   { action: "reassign", projectId, itemId, assigneeCompanyId, assigneeUserId? } -> detail
 //   { action: "start" | "markReady" | "close", projectId, itemId }                -> detail
@@ -829,7 +829,7 @@ const LINKED_IN_LIST = 300; // items whose thumbnails come with the list
 const LINK_MINUTES = 50;
 
 const ITEM_FIELDS =
-  "ItemId projectId number seq version clientRequestId title description status priority trade location dueDate " +
+  "ItemId projectId number seq version clientRequestId title description status priority trade location placeCode dueDate " +
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt readyByUserId closedByUserId " +
   "reopenCount lastRejectReason afterPhotoSince photoExpected sheetId pinId notifyPending notifyPendingSince " +
@@ -848,42 +848,124 @@ const expiry = () => new Date(Date.now() + LINK_MINUTES * 60 * 1000).toISOString
 const actor = (c) => c.mine.displayName || "Someone";
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-// ---------- dates (project timezone, weekends only; public holidays come with the calendar) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
-const weekday = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay();
-const isWeekend = (iso) => weekday(iso) === 0 || weekday(iso) === 6;
+// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
+//
+// Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
+// Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
+
+const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
 function addDays(iso, n) {
-  const d = new Date(`${iso}T12:00:00Z`);
+  const d = dayOf(iso);
   d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  return isoOf(d);
 }
+
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
+}
+
+/** The same day if it is a working day, else the next one that is. */
 function nextWorkingDay(iso) {
-  let d = iso;
-  while (isWeekend(d)) d = addDays(d, 1);
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
   return d;
 }
+
+/** The same day if it is a working day, else the previous one that is. */
+function previousWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
+  return d;
+}
+
+/** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
 function addWorkingDays(iso, n) {
-  let d = iso;
-  let left = n;
-  while (left > 0) {
-    d = addDays(d, 1);
-    if (!isWeekend(d)) left -= 1;
+  let d = String(iso).slice(0, 10);
+  let left = Math.abs(Number(n) || 0);
+  const step = n < 0 ? -1 : 1;
+  let guard = 0;
+  while (left > 0 && guard++ < 5000) {
+    d = addDays(d, step);
+    if (isWorkingDay(d)) left -= 1;
   }
   return d;
 }
+
+/** Working days after `from` up to and including `to` (0 when `to` is not later). */
+function workingDaysBetween(from, to) {
+  let count = 0;
+  let d = String(from).slice(0, 10);
+  const end = String(to).slice(0, 10);
+  let guard = 0;
+  while (d < end && guard++ < 20000) {
+    d = addDays(d, 1);
+    if (isWorkingDay(d)) count += 1;
+  }
+  return count;
+}
+
+// ---------- places (Project settings › Places): the Building › Level › Room tree ----------
+// Punch items, RFIs and crew rows carry a place's code; the name and the path are looked up when shown.
+const PLACES_FIELDS = "places { code name level parentCode sortOrder }";
+const PLACE_CODE = /^[A-Z0-9][A-Z0-9.\-]{0,23}$/;
+const MAX_PLACES = 500;
+
+/** The places a project's settings carry, cleaned and in order. */
+function sitePlacesOf(settings) {
+  const rows = Array.isArray(settings?.places) ? settings.places : [];
+  return rows
+    .filter((p) => p && typeof p.code === "string" && p.code)
+    .map((p) => ({ code: String(p.code), name: String(p.name ?? ""), level: Number(p.level) || 1, parentCode: String(p.parentCode ?? ""), sortOrder: Number(p.sortOrder) || 0 }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+/** A place code someone chose: "" clears it; anything else must be in the project's tree. */
+function placeCodeInput(value, places) {
+  const code = String(value ?? "").trim().toUpperCase().slice(0, 24);
+  if (!code) return "";
+  if (!places.some((p) => p.code === code)) throw new Refused("BAD_PLACE", `"${code}" is not one of this project's places. The project manager keeps the tree in Project settings.`);
+  return code;
+}
+
+/** "Building A › Level 2 › Room 2.04" for a code ("" when unknown). */
+function placePathOf(code, places) {
+  const byCode = new Map(places.map((p) => [p.code, p]));
+  const parts = [];
+  let cur = byCode.get(code);
+  let guard = 0;
+  while (cur && guard++ < 5) {
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parentCode ? byCode.get(cur.parentCode) : undefined;
+  }
+  return parts.join(" › ");
+}
+// <<< shared calendar
 
 // ---------- who is asking, on which project ----------
 async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team, companies] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } }", me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id }),
     // The company records, for their trade tags (company admin > Companies); partner roles may not read them.
     db.list("Company", "ItemId tradeCodes", me.tenantRole).catch(() => [])
@@ -908,6 +990,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     role,
     archived,
     today: todayIn(project.timezone),
+    sitePlaces: sitePlacesOf(project.settings),
     trades: tradesOf(project.settings),
     templates: templatesOf(project.settings),
     companyTrades: new Map(companies.map((co) => [co.ItemId, Array.isArray(co.tradeCodes) ? co.tradeCodes : []])),
@@ -1145,6 +1228,7 @@ function itemInput(args, base, c) {
     description: has("description") ? longText(args.description, 2000) : base.description ?? "",
     priority: has("priority") ? String(args.priority) : base.priority ?? "normal",
     location: has("location") ? text(args.location, 120) : base.location ?? "",
+    placeCode: has("placeCode") ? placeCodeInput(args.placeCode, c.sitePlaces) : base.placeCode ?? "",
     trade: has("trade") ? tradeInput(args.trade, base, c) : base.trade ?? ""
   };
   if (v.title.length < 3) throw new Refused("BAD_TITLE", "Say what's wrong (at least 3 characters).");
@@ -1321,6 +1405,7 @@ async function list(db, me, args) {
     checklistTemplates: c.templates,
     companies: c.creator || c.assigner ? companiesOf(c) : [],
     trades: c.trades,
+    places: c.sitePlaces,
     suggestions: suggestionsOf(visible, c),
     items: visible.map((i) => present(i, c, summaries.get(i.ItemId), links, places.get(i.ItemId)))
   };
@@ -1591,6 +1676,7 @@ async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, p
     description: v.description,
     priority: v.priority,
     location: v.location,
+    placeCode: v.placeCode,
     trade: v.trade || tradeOfCompany,
     dueDate: v.dueDate || defaultDue(c),
     status: "open",
@@ -1688,7 +1774,7 @@ async function edit(db, me, args) {
   }
   const changes = args.changes && typeof args.changes === "object" ? args.changes : {};
   const v = itemInput(changes, item, c);
-  const names = { title: "title", description: "description", priority: "priority", location: "location", trade: "trade", dueDate: "due date" };
+  const names = { title: "title", description: "description", priority: "priority", location: "location", placeCode: "place", trade: "trade", dueDate: "due date" };
   const changed = Object.keys(names).filter((k) => v[k] !== undefined && v[k] !== (item[k] ?? ""));
   if (!changed.length) return detail(db, c, item);
   const patch = Object.fromEntries(changed.map((k) => [k, v[k]]));
@@ -2013,22 +2099,12 @@ const RUN_FIELDS =
 
 function hourIn(timeZone) {
   try {
-    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "UTC", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
   } catch {
     return new Date().getUTCHours();
   }
 }
 
-function workingDaysBetween(from, to) {
-  let count = 0;
-  let d = String(from).slice(0, 10);
-  const end = String(to).slice(0, 10);
-  while (d < end) {
-    d = addDays(d, 1);
-    if (!isWeekend(d)) count += 1;
-  }
-  return count;
-}
 
 // Every company's rows matching `filter` (the service reads all tenants; split per project below).
 async function readAll(db, filter) {
@@ -2140,12 +2216,12 @@ async function runNotices(ctx, options = {}) {
     ]);
     const working = [...open, ...inProgress].filter((i) => !i.isVoided && DATE.test(String(i.dueDate ?? "")));
     if (pending.length || working.length) {
-      const projects = await db.listAll("Project", "ItemId number name status timezone");
+      const projects = await db.listAll("Project", `ItemId number name status timezone`);
       for (const project of projects) {
         if (project.status === "archived") continue;
         const ours = (i) => i.tenantRole === project.tenantRole && i.projectId === project.ItemId;
         const today = todayIn(project.timezone);
-        const digestTime = options.anyTime || (!isWeekend(today) && hourIn(project.timezone) >= NOTICE_HOUR);
+        const digestTime = options.anyTime || (isWorkingDay(today) && hourIn(project.timezone) >= NOTICE_HOUR);
         const p = pending.filter(ours);
         const late = digestTime ? working.filter((i) => ours(i) && i.dueDate < today && i.overdueNoticeLastDate !== today) : [];
         if (!p.length && !late.length) continue;

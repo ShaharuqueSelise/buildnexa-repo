@@ -13,9 +13,14 @@
 //       base: the section as the caller last saw it; a save is refused (CONFLICT) only when someone
 //       changed that same section since, so two people editing different cards never block each other.
 //   { action: "saveCrew", projectId, date, companyId?, manpower, notes, version? }  -> detail
+//   { action: "applyVoice", projectId, date, add: { equipment?, deliveries?, visitors?, delays?, safety?,
+//       notes?, siteConditions?, weatherOverride? }, crews?: [{ companyId, manpower }] }  -> detail (+ voiceSkipped)
+//       Speak your daily log: ADDS the checked rows in one call and writes one "added from voice" line.
 //   { action: "submit", projectId, date }              -> detail (the day's weather is read again)
 //   { action: "refreshWeather", projectId, date }      -> detail (GC, draft only)
-//   { action: "correct", projectId, date, reason, section + value | crewCompanyId + manpower + notes } -> detail
+//   { action: "correct", projectId, date, reason, section + value | crewCompanyId + manpower + notes, notify? } -> detail
+//       notify: false skips the "log corrected" bell + email (the app's correction mode tells the
+//       submitter once, on its first saved change, not on every card).
 //   { action: "remind", projectId, date, companyId }   -> detail + reminded (GC, draft, a sub with no crew yet)
 // detail = { date, today, role, archived, log, crews, companies, missingCrews, remindedAt, can, history, photos }.
 // submit and correct also answer `notified` ({ bell, email, failed }): who was told (part 5).
@@ -739,7 +744,7 @@ const ROW_FIELDS = {
   visitors: ["rowId", "name", "organisation", "purpose", "timeIn", "timeOut"],
   delays: ["rowId", "type", "description", "durationHours"],
   safety: ["rowId", "type", "description", "actionTaken"],
-  manpower: ["rowId", "trade", "headcount", "hours", "workDone", "location"]
+  manpower: ["rowId", "trade", "headcount", "hours", "workDone", "location", "placeCode"]
 };
 const WEATHER_FIELDS = "source place condition summary fetchedAt tempMinC tempMaxC precipitationMm windMaxKph";
 const ROWS = (name, fields) => `${name} { ${fields.join(" ")} }`;
@@ -775,21 +780,117 @@ const bad = (what) => {
   throw new Refused("VALIDATION", what);
 };
 
-// ---------- dates (project timezone; weekends only, public holidays come with the calendar) ----------
+// ---------- dates (project timezone; working days are Monday to Friday) ----------
 function todayIn(timeZone) {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
 }
-const weekday = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay();
-const isWeekend = (iso) => weekday(iso) === 0 || weekday(iso) === 6;
+// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)
+// Working days and places per project. A working day is Monday to Friday: the MVP sells in the US
+// and Germany, where the weekend is Saturday and Sunday, and public holidays are not tracked (the
+// per-project WorkingCalendar with its weekend toggles and holiday presets was removed on 7 Dec
+// 2026; Project.calendar stays in the schema but nothing reads it). Every due-date rule in the
+// Functions goes through these helpers, and web/src/lib/workdays.ts counts the same days.
+//
+// Dates are "YYYY-MM-DD" strings in the project's timezone; the helpers never touch the clock.
+// Copied into each Function's index.js by tools/sync-functions.mjs ("shared calendar" markers).
+
+const dayOf = (iso) => new Date(`${String(iso).slice(0, 10)}T12:00:00Z`);
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
 function addDays(iso, n) {
-  const d = new Date(`${iso}T12:00:00Z`);
+  const d = dayOf(iso);
   d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+  return isoOf(d);
 }
+
+/** Monday to Friday. */
+function isWorkingDay(iso) {
+  const day = dayOf(String(iso).slice(0, 10)).getUTCDay();
+  return day !== 0 && day !== 6;
+}
+
+/** The same day if it is a working day, else the next one that is. */
+function nextWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, 1);
+  return d;
+}
+
+/** The same day if it is a working day, else the previous one that is. */
+function previousWorkingDay(iso) {
+  let d = String(iso).slice(0, 10);
+  let guard = 0;
+  while (!isWorkingDay(d) && guard++ < 400) d = addDays(d, -1);
+  return d;
+}
+
+/** Adds (or, for negative n, subtracts) working days; the result is always a working day. */
+function addWorkingDays(iso, n) {
+  let d = String(iso).slice(0, 10);
+  let left = Math.abs(Number(n) || 0);
+  const step = n < 0 ? -1 : 1;
+  let guard = 0;
+  while (left > 0 && guard++ < 5000) {
+    d = addDays(d, step);
+    if (isWorkingDay(d)) left -= 1;
+  }
+  return d;
+}
+
+/** Working days after `from` up to and including `to` (0 when `to` is not later). */
+function workingDaysBetween(from, to) {
+  let count = 0;
+  let d = String(from).slice(0, 10);
+  const end = String(to).slice(0, 10);
+  let guard = 0;
+  while (d < end && guard++ < 20000) {
+    d = addDays(d, 1);
+    if (isWorkingDay(d)) count += 1;
+  }
+  return count;
+}
+
+// ---------- places (Project settings › Places): the Building › Level › Room tree ----------
+// Punch items, RFIs and crew rows carry a place's code; the name and the path are looked up when shown.
+const PLACES_FIELDS = "places { code name level parentCode sortOrder }";
+const PLACE_CODE = /^[A-Z0-9][A-Z0-9.\-]{0,23}$/;
+const MAX_PLACES = 500;
+
+/** The places a project's settings carry, cleaned and in order. */
+function sitePlacesOf(settings) {
+  const rows = Array.isArray(settings?.places) ? settings.places : [];
+  return rows
+    .filter((p) => p && typeof p.code === "string" && p.code)
+    .map((p) => ({ code: String(p.code), name: String(p.name ?? ""), level: Number(p.level) || 1, parentCode: String(p.parentCode ?? ""), sortOrder: Number(p.sortOrder) || 0 }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+/** A place code someone chose: "" clears it; anything else must be in the project's tree. */
+function placeCodeInput(value, places) {
+  const code = String(value ?? "").trim().toUpperCase().slice(0, 24);
+  if (!code) return "";
+  if (!places.some((p) => p.code === code)) throw new Refused("BAD_PLACE", `"${code}" is not one of this project's places. The project manager keeps the tree in Project settings.`);
+  return code;
+}
+
+/** "Building A › Level 2 › Room 2.04" for a code ("" when unknown). */
+function placePathOf(code, places) {
+  const byCode = new Map(places.map((p) => [p.code, p]));
+  const parts = [];
+  let cur = byCode.get(code);
+  let guard = 0;
+  while (cur && guard++ < 5) {
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parentCode ? byCode.get(cur.parentCode) : undefined;
+  }
+  return parts.join(" › ");
+}
+// <<< shared calendar
 function validDate(v) {
   const d = String(v ?? "");
   if (!DATE.test(d) || new Date(`${d}T12:00:00Z`).toISOString().slice(0, 10) !== d) throw new Refused("BAD_DATE", "Choose a valid date.");
@@ -802,7 +903,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", "ItemId number name status timezone address { city country }", me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone address { city country } settings { ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -822,6 +923,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     role,
     archived,
     today: todayIn(project.timezone),
+    sitePlaces: sitePlacesOf(project.settings),
     seesAll: projectCan(role, "daily_log.view"),
     seesSubmitted: projectCan(role, "daily_log.view_submitted"),
     writer: projectCan(role, "daily_log.create"),
@@ -1132,6 +1234,8 @@ function cleanRow(section, r, i) {
     numOk("hours", num(o.hours, 0, 5000), "hours must be 0 to 5000");
     out.workDone = longText(o.workDone, 1000);
     out.location = text(o.location, 120);
+    // The place from the project's tree, as its code; crew rows are free text, so the code is kept as typed.
+    out.placeCode = text(o.placeCode, 24).toUpperCase();
   }
   return out;
 }
@@ -1232,7 +1336,7 @@ async function ensureLog(db, c, date, ctx) {
     logDate: date,
     status: "draft",
     version: 0,
-    isWorkingDay: !isWeekend(date),
+    isWorkingDay: isWorkingDay(date),
     ...(weather ? { weather } : {}),
     siteConditions: "",
     equipment: [],
@@ -1390,6 +1494,88 @@ async function saveCrew(db, me, args) {
   return detail(db, c, date);
 }
 
+// Speak your daily log (8 Dec 2026). The app turns a spoken report into rows (Blocks speech-to-text and
+// the "Daily log from voice" agent, docs/ai/DAILY_LOG_VOICE_AGENT.md), the superintendent or PM checks
+// them, and this adds everything in ONE call: the Blocks queue makes one call per card far too slow.
+// Rows are ADDED to what the log already has (nothing is replaced), the notes are appended, the site
+// conditions and the weather are set only when sent. One history line says what came from voice, so
+// whoever reads the log later can tell. A crew that can't be written (changed meanwhile three times
+// over) is reported in `voiceSkipped` rather than failing what was already added.
+const VOICE_LABEL = { equipment: "equipment", deliveries: "delivery", visitors: "visitor", delays: "delay", safety: "safety entry" };
+async function applyVoice(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const date = validDate(args.date);
+  if (!c.writer) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager fill in the log.");
+  if (date > addDays(c.today, 1)) throw new Refused("FUTURE_DATE", "A log can be opened up to one day ahead.");
+  const add = args.add && typeof args.add === "object" ? args.add : {};
+  const newRows = {};
+  for (const s of ROW_SECTIONS) {
+    if (add[s] === undefined) continue;
+    const rows = cleanRows(s, add[s]);
+    if (rows.length) newRows[s] = rows;
+  }
+  const notes = longText(add.notes, 8000);
+  const site = add.siteConditions ? cleanSection("siteConditions", add.siteConditions) : "";
+  const weather = add.weatherOverride ? cleanWeather(add.weatherOverride) : null;
+  if (Array.isArray(args.crews) && args.crews.length > 50) bad("At most 50 crews at once.");
+  const byCompany = new Map();
+  for (const [i, x] of (Array.isArray(args.crews) ? args.crews : []).entries()) {
+    const co = crewCompanyFor(c, text(x?.companyId, 64) || bad(`Crew ${i + 1}: choose the company.`));
+    const rows = cleanRows("manpower", x?.manpower ?? []);
+    if (!rows.length) continue;
+    const had = byCompany.get(co.companyId);
+    byCompany.set(co.companyId, { co, manpower: [...(had?.manpower ?? []), ...rows] });
+  }
+  if (!Object.keys(newRows).length && !notes && !site && !weather && !byCompany.size) bad("There is nothing to add.");
+
+  let log;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    log = (await loadLog(db, c, date)) ?? (await ensureLog(db, c, date));
+    if (log.status !== "draft") throw new Refused("LOG_SUBMITTED", `The log for ${niceDate(date)} is submitted. The project manager can correct it with a reason.`);
+    const changes = {};
+    for (const [s, rows] of Object.entries(newRows)) {
+      const merged = [...rowsOf(log[s]), ...rows];
+      if (merged.length > MAX_ROWS) bad(`At most ${MAX_ROWS} rows per section.`);
+      changes[s] = merged;
+    }
+    if (notes) changes.notes = longText(log.notes ? `${log.notes}\n${notes}` : notes, 8000);
+    if (site) changes.siteConditions = site;
+    if (weather) changes.weatherOverride = weather;
+    if (!Object.keys(changes).length) break;
+    try {
+      log = await saveLog(db, c, log, changes, "edited");
+      break;
+    } catch (error) {
+      if (!(error instanceof Refused && error.code === "STATE_CHANGED") || attempt === 3) throw error;
+    }
+  }
+
+  const parts = Object.entries(newRows).map(([s, rows]) => (s === "equipment" || s === "safety" ? `${SECTION_LABEL[s]} (${plural(rows.length, "row")})` : plural(rows.length, VOICE_LABEL[s])));
+  const skipped = [];
+  for (const { co, manpower } of byCompany.values()) {
+    let done = false;
+    for (let attempt = 1; attempt <= 3 && !done; attempt += 1) {
+      const now = (await loadCrews(db, c, log)).find((x) => x.companyId === co.companyId);
+      const merged = [...rowsOf(now?.manpower), ...manpower];
+      if (merged.length > MAX_ROWS) break;
+      try {
+        await writeCrew(db, c, log, co, merged, now?.notes || "", now ? Number(now.version ?? 0) : undefined);
+        done = true;
+      } catch (error) {
+        if (!(error instanceof Refused && error.code === "STATE_CHANGED")) throw error;
+      }
+    }
+    if (done) parts.push(`${co.companyName || "a company"}'s crew (${plural(totalsOf(manpower).headcount, "worker")})`);
+    else skipped.push(co.companyName || co.companyId);
+  }
+  if (notes) parts.push("notes");
+  if (site) parts.push("site conditions");
+  if (weather) parts.push("weather");
+  if (parts.length) await history(db, c, log, "edited", `${actor(c)} added from voice: ${parts.join(", ")}`);
+  const out = await detail(db, c, date);
+  return skipped.length ? { ...out, voiceSkipped: skipped } : out;
+}
+
 // Every company's crew rows in one list, with the company on each row.
 function summaryOf(crews) {
   const rows = [];
@@ -1462,7 +1648,7 @@ async function correct(db, me, args) {
     // A crew added by correction stays locked like the others.
     const added = (await loadCrews(db, c, log)).find((x) => x.companyId === co.companyId && x.status !== "locked");
     if (added) await db.updateWhere("DailyLogCrew", { ItemId: { eq: added.ItemId } }, me.tenantRole, { status: "locked" }).catch(() => 0);
-    const notified = await tellCorrected(db, c, saved, `${co.companyName || "A company"}'s crew corrected`, reason);
+    const notified = args.notify === false ? undefined : await tellCorrected(db, c, saved, `${co.companyName || "A company"}'s crew corrected`, reason);
     return { ...(await detail(db, c, date)), notified };
   }
   const section = String(args.section ?? "");
@@ -1474,7 +1660,7 @@ async function correct(db, me, args) {
     reason, before: clip(log[section]), after: clip(value)
   });
   const label = SECTION_LABEL[section];
-  const notified = await tellCorrected(db, c, saved, `${label.charAt(0).toUpperCase()}${label.slice(1)} corrected`, reason);
+  const notified = args.notify === false ? undefined : await tellCorrected(db, c, saved, `${label.charAt(0).toUpperCase()}${label.slice(1)} corrected`, reason);
   return { ...(await detail(db, c, date, saved)), notified };
 }
 
@@ -1595,7 +1781,7 @@ const MARKER_FIELDS = "ItemId CreatedDate projectId recordType action recordNumb
 
 function hourIn(timeZone) {
   try {
-    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: timeZone || "UTC", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
   } catch {
     return new Date().getUTCHours();
   }
@@ -1653,11 +1839,11 @@ async function runMissing(ctx, options = {}) {
   const out = { ok: true, projects: 0, told: 0, bell: 0, email: 0, leftForNextRun: 0, failed: [], planned: [] };
   try {
     const db = client(ctx, await serviceToken(ctx));
-    const projects = await db.listAll("Project", "ItemId number name status stage timezone");
+    const projects = await db.listAll("Project", `ItemId number name status stage timezone`);
     for (const project of projects) {
       if (project.status === "archived" || project.stage !== "construction") continue;
       const today = todayIn(project.timezone);
-      if (!options.anyTime && (isWeekend(today) || hourIn(project.timezone) < MISSING_HOUR)) continue;
+      if (!options.anyTime && (!isWorkingDay(today) || hourIn(project.timezone) < MISSING_HOUR)) continue;
       if (Date.now() - started > MISSING_BUDGET_MS) {
         out.leftForNextRun += 1;
         continue;
@@ -1692,6 +1878,7 @@ export default async function handler(input, ctx) {
     open: (args, { ctx, db, me }) => open(db, me, args, ctx),
     saveSection: (args, { db, me }) => saveSection(db, me, args),
     saveCrew: (args, { db, me }) => saveCrew(db, me, args),
+    applyVoice: (args, { db, me }) => applyVoice(db, me, args),
     submit: (args, { ctx, db, me }) => submit(db, me, args, ctx),
     refreshWeather: (args, { ctx, db, me }) => refreshWeather(db, me, args, ctx),
     correct: (args, { db, me }) => correct(db, me, args),

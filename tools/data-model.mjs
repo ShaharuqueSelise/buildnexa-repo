@@ -43,6 +43,9 @@ const dtos = {
   ChecklistEntry: [...str("id", "text"), ...bool("done"), ...id("doneByUserId"), ...str("doneByName"), ...date("doneAt")],
   // A checklist template the PM keeps in Project settings; `items` are the line texts.
   ChecklistTemplate: [...str("id", "name"), f("items", "String", true)],
+  // A place on the site (Block E, Part 1): level 1 a building, 2 a level, 3 a room or zone; parentCode
+  // points one level up ("" for a building). Punch items, RFIs and crew rows carry the code.
+  Place: [...str("code", "name", "parentCode"), ...int("level", "sortOrder")],
   ProjectSettings: [
     ...int("rfiDefaultDueWorkingDays", "submittalReviewWorkingDays", "punchDefaultDueDays"),
     ...id("rfiManagerUserId"),
@@ -50,9 +53,12 @@ const dtos = {
     f("disciplines", "Discipline", true),
     f("trades", "TradeCategory", true), // empty = the default list (trades.js DEFAULT_TRADES)
     f("punchChecklists", "ChecklistTemplate", true), // checklist templates for punch items (none by default)
+    f("places", "Place", true), // the Building › Level › Room tree (Project settings › Places)
     ...str("changeOrderApprover") // owner-viewer | project-manager
   ],
-  Holiday: [...date("date"), ...str("name", "source")], // source: preset | custom
+  // Holiday and WorkingCalendar: unused since 7 Dec 2026 (working days are Monday to Friday, no holidays);
+  // kept so rows written before then still load. Nothing reads or writes Project.calendar.
+  Holiday: [...date("date"), ...str("name", "source")],
   WorkingCalendar: [
     ...str("country", "region"),
     f("weekendDays", "Int", true),
@@ -102,7 +108,7 @@ const dtos = {
     ...str("companyName", "trade"),
     ...int("headcount"),
     f("hours", "Float"),
-    ...str("workDone", "location")
+    ...str("workDone", "location", "placeCode")
   ],
   EquipmentEntry: [...str("rowId", "name"), ...int("quantity"), f("hoursUsed", "Float"), ...str("status", "notes")], // status: working | idle | broken
   DeliveryEntry: [...str("rowId", "time", "supplier", "material", "quantity", "deliveryNoteNo")],
@@ -153,7 +159,7 @@ const entities = {
     ...str("stage", "projectType"), // stage: preconstruction | construction | closeout (as on the demo app)
     f("contractValue", "Float"),
     f("settings", "ProjectSettings"),
-    f("calendar", "WorkingCalendar"),
+    f("calendar", "WorkingCalendar"), // unused since 7 Dec 2026, see WorkingCalendar above
     ...str("lastDailyLogDate"),
     ...id("createdByUserId", "logoFileId"),
     ...date("retentionUntil")
@@ -199,7 +205,7 @@ const entities = {
     ...int("seq", "version"), // version: +1 on every update, the compare-and-set guard
     ...str("clientRequestId", "subject", "question", "suggestedAnswer"),
     ...str("status", "priority"), // status: draft | open | answered | closed | void; priority: low | normal | high
-    ...str("discipline", "location", "dueDate"),
+    ...str("discipline", "location", "placeCode", "dueDate"), // placeCode: Project settings › Places
     ...id("managerUserId"),
     f("assigneeUserIds", "ID", true),
     f("distributionUserIds", "ID", true),
@@ -381,7 +387,7 @@ const entities = {
     ...int("seq", "version"), // version: +1 on every update, the compare-and-set guard
     ...str("clientRequestId", "title", "description"),
     ...str("status", "priority"), // status: open | inProgress | readyForReview | closed | void; priority: low | normal | high
-    ...str("trade", "location", "dueDate"), // dueDate: yyyy-MM-dd in the project's timezone
+    ...str("trade", "location", "placeCode", "dueDate"), // placeCode: Project settings › Places; dueDate: yyyy-MM-dd in the project's timezone
     ...id("assigneeCompanyId", "assigneeUserId"),
     ...str("assigneeCompanyName", "assigneeName"),
     ...id("ballInCourtUserId"),

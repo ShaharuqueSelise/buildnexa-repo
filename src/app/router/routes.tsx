@@ -14,6 +14,7 @@ import { ProfilePage } from "../../features/profile/ProfilePage";
 import { DirectoryPage } from "../../features/projects/DirectoryPage";
 import { ProjectsPage } from "../../features/projects/ProjectsPage";
 import { SpikePage } from "../../features/spike/SpikePage";
+import { VoiceSpikePage } from "../../features/spike/VoiceSpikePage";
 import { ComingSoonPage } from "../../features/home/ComingSoonPage";
 import { HomePage } from "../../features/home/HomePage";
 import { PlatformAdminPage } from "../../features/platform/PlatformAdminPage";
@@ -61,6 +62,7 @@ const protectedRoutes: Record<string, ComponentType<PageProps>> = {
   "/company": CompanyAdminPage,
   "/platform": PlatformAdminPage,
   "/spike": SpikePage,
+  "/spike-voice": VoiceSpikePage,
   "/error": ErrorPage
 };
 

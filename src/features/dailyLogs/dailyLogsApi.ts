@@ -20,6 +20,7 @@ import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
 import type { QueueItem } from "../photos/photosApi";
 import { useWorkspace } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
+import { deviceTimeZone } from "../../lib/region";
 
 export type LogStatus = "draft" | "submitted";
 export type DayStatus = LogStatus | "pending";
@@ -47,7 +48,7 @@ export type DeliveryRow = { rowId?: string; time?: string; supplier: string; mat
 export type VisitorRow = { rowId?: string; name: string; organisation?: string; purpose?: string; timeIn?: string; timeOut?: string };
 export type DelayRow = { rowId?: string; type: string; description: string; durationHours?: number };
 export type SafetyRow = { rowId?: string; type: string; description: string; actionTaken?: string };
-export type ManpowerRow = { rowId?: string; trade?: string; headcount: number; hours?: number; workDone?: string; location?: string };
+export type ManpowerRow = { rowId?: string; trade?: string; headcount: number; hours?: number; workDone?: string; location?: string; placeCode?: string };
 
 export type RowSectionKey = "equipment" | "deliveries" | "visitors" | "delays" | "safety";
 export type SectionKey = RowSectionKey | "notes" | "siteConditions" | "weatherOverride";
@@ -136,6 +137,8 @@ export type LogDetail = {
   can: LogCan;
   /** Only in the answer to submit and correct. */
   notified?: Notified;
+  /** Only in the answer to applyVoice: companies whose crew could not be added (changed meanwhile). */
+  voiceSkipped?: string[];
   /** Only in the answer to remind. */
   reminded?: Notified & { companyName: string; people: number };
 };
@@ -153,7 +156,7 @@ const ROW_FIELDS: Record<RowSectionKey | "manpower", string[]> = {
   visitors: ["rowId", "name", "organisation", "purpose", "timeIn", "timeOut"],
   delays: ["rowId", "type", "description", "durationHours"],
   safety: ["rowId", "type", "description", "actionTaken"],
-  manpower: ["rowId", "trade", "headcount", "hours", "workDone", "location"]
+  manpower: ["rowId", "trade", "headcount", "hours", "workDone", "location", "placeCode"]
 };
 const ROW_SECTIONS: RowSectionKey[] = ["equipment", "deliveries", "visitors", "delays", "safety"];
 const ROWS = (name: string, fields: string[]) => `${name} { ${fields.join(" ")} }`;
@@ -225,7 +228,7 @@ async function gateway<T>(operationName: string, query: string, filter: Record<s
 /** Today in the project's timezone, as the Function counts it. */
 function todayIn(timeZone?: string): string {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || deviceTimeZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return todayIso();
   }
@@ -456,9 +459,10 @@ export type LogAction =
   | { action: "open" }
   | { action: "saveSection"; section: SectionKey; value: unknown; base?: unknown }
   | { action: "saveCrew"; companyId?: string; manpower: ManpowerRow[]; notes: string; version?: number }
+  | { action: "applyVoice"; add: Record<string, unknown>; crews: { companyId: string; manpower: ManpowerRow[] }[] }
   | { action: "submit" }
   | { action: "refreshWeather" }
-  | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string }
+  | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string; notify?: boolean }
   | { action: "remind"; companyId: string };
 
 /** Runs one action on the day; the answer (the day's full detail) replaces the cached copy. */
@@ -481,9 +485,12 @@ export function addLogPhotos(projectId: string, logId: string, files: File[]) {
 
 /**
  * This log's photos in the queue: still going up, or failed. When one is saved the day is read
- * again, so its thumbnail shows in the card.
+ * again, so its thumbnail shows in the card. The read right after the save can come back without
+ * the new photos (seen 7 Dec 2026: three photos uploaded, the card went empty until a reload), so
+ * a saved photo the day does not list yet (`listed`) stays on the card as `settling`, with its
+ * local picture, and the day is read again a few times until it is there.
  */
-export function useLogPhotoQueue(projectId: string | undefined, logId: string | undefined, date: string) {
+export function useLogPhotoQueue(projectId: string | undefined, logId: string | undefined, date: string, listed: string[] = []) {
   const queryClient = useQueryClient();
   const { items } = usePhotoQueue();
   const seen = useRef(new Set<string>());
@@ -494,7 +501,21 @@ export function useLogPhotoQueue(projectId: string | undefined, logId: string | 
     for (const x of done) seen.current.add(x.id);
     void queryClient.invalidateQueries({ queryKey: dayKey(projectId, date) });
   }, [mine, projectId, date, queryClient]);
-  return { busy: mine.filter((x) => x.state !== "done" && x.state !== "failed"), failed: mine.filter((x) => x.state === "failed") };
+  const onDay = new Set(listed);
+  const settling = mine.filter((x) => x.state === "done" && x.photo?.ItemId && !onDay.has(x.photo.ItemId));
+  const settlingKey = settling.map((x) => x.id).join(",");
+  const rereads = useRef(0);
+  useEffect(() => {
+    if (!settlingKey || !projectId) { rereads.current = 0; return; }
+    if (rereads.current >= 4) return;
+    const timer = window.setTimeout(() => {
+      rereads.current += 1;
+      void queryClient.invalidateQueries({ queryKey: dayKey(projectId, date) });
+    }, 6000);
+    return () => window.clearTimeout(timer);
+    // `listed` changes with every read of the day, which starts the next wait.
+  }, [settlingKey, listed.join(","), projectId, date, queryClient]);
+  return { busy: mine.filter((x) => x.state !== "done" && x.state !== "failed"), settling, failed: mine.filter((x) => x.state === "failed") };
 }
 
 export const refusalText = (error: unknown, fallback: string) => (error instanceof FunctionRefused ? error.message : fallback);

@@ -31,6 +31,7 @@ import { fileSizeText, keepReport, mayReceive, mayReport, refusalText, reportLin
 import type { Letterhead, ReportKind, ReportRow, SaveInput } from "./reportsApi";
 import { FUNCTIONS } from "../../lib/blocks/functions";
 import "./ReportsPage.css";
+import { uiLocale } from "../../lib/region";
 
 type T = (key: TranslationKey, fallback?: string) => string;
 // `search` is the router's query string, so a bell or email link to ?open=<id> works while the page is already open.
@@ -47,7 +48,7 @@ type SubViewFilter = "open" | "closed" | "all";
 type Made = { spec: Omit<PdfSpec, "letterhead" | "builtLine" | "pageLabel">; input: Omit<SaveInput, "pages">; fileName: string; csv: Record<string, unknown>[] };
 
 const monthOf = (iso: string) => iso.slice(0, 7);
-const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString(uiLocale(), { month: "long", year: "numeric", timeZone: "UTC" });
 const lines = (...parts: (string | undefined)[]) => parts.map((p) => String(p ?? "").trim()).filter(Boolean).join("\n");
 
 export function ReportsPage({ onNavigate, search }: Nav) {
@@ -299,7 +300,7 @@ function Reports({ project, myUserId, myName, search: searchString }: { project:
     const state = (d: DayRow) => (d.status !== "pending" ? t(`dlog.day.${d.status}` as TranslationKey) : d.isWorkingDay ? t("dlog.day.missing") : t("dlog.day.off"));
     const weather = (d: DayRow) => (d.condition ? t(`dlog.cond.${d.condition}` as TranslationKey, d.condition) : "—");
     const rows: PdfRow[] = logDays.map((d) => ({
-      date: `${fmtShortDate(d.date)} · ${new Date(`${d.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })}`,
+      date: `${fmtShortDate(d.date)} · ${new Date(`${d.date}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "short", timeZone: "UTC" })}`,
       status: state(d),
       weather: weather(d),
       workers: d.headcount == null ? "—" : String(d.headcount),
@@ -556,4 +557,4 @@ function SendDialog({ t, report, people, busy, onClose, onSend }: { t: T; report
 // ---------- helpers ----------
 const tradeKey = (trades: readonly TradeCategory[], p: Pick<PunchRow, "trade">) => tradeOf(trades, p.trade)?.code ?? (p.trade ? `~${p.trade}` : "~~");
 const isRfiOverdue = (r: RfiRow, today: string) => (r.status === "open" || r.status === "answered") && Boolean(r.dueDate) && String(r.dueDate) < today;
-const fmtDateTime = (iso: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
+const fmtDateTime = (iso: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");

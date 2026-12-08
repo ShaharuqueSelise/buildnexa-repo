@@ -351,7 +351,9 @@ await test("daily log photos: GC and subs on a draft log; seen as the log is; a 
   ok(await addPhotos("sub", ["Log drywall.jpg"], link("log-draft")), "sub adds their company's photo");
   refused(await addPhotos("dc", ["x.jpg"], link("log-draft")), "NOT_FOUND", "document controller (reads logs only)");
   refused(await addPhotos("design", ["x.jpg"], link("log-draft")), "NOT_FOUND", "designer (no daily logs)");
-  refused(await addPhotos("pm", ["x.jpg"], link("log-done")), "LOG_SUBMITTED", "submitted log");
+  refused(await addPhotos("supt", ["x.jpg"], link("log-done")), "LOG_SUBMITTED", "superintendent on a submitted log");
+  ok(await addPhotos("pm", ["Late photo.jpg"], link("log-done")), "the PM adds to a submitted log, as a correction");
+  expect(rows("ActivityEvent").some((e) => e.recordType === "dailyLog" && e.recordId === "log-done" && e.action === "corrected" && /after the log was submitted/.test(e.summary)), "a correction line on the log");
   refused(await addPhotos("pm", ["x.jpg"], link("log-dup")), "NOT_FOUND", "a duplicate log");
   refused(await addPhotos("pm", ["x.jpg"], link("nope")), "NOT_FOUND", "no such log");
   expect(rows("ActivityEvent").some((e) => e.recordType === "dailyLog" && e.recordId === "log-draft" && e.action === "photoAdded"), "history on the log");

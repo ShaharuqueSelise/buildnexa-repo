@@ -1,0 +1,32 @@
+{
+  "schemaName": "Place",
+  "collectionName": "Places",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "code",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "name",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "parentCode",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "level",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "sortOrder",
+      "type": "Int",
+      "isArray": false
+    }
+  ]
+}

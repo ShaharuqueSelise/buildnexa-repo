@@ -1,6 +1,8 @@
 // What the Submittals register and the submittal page share: the context, the status pill, the due
 // label, and the New / Edit submittal form (SUB-01), built from the demo app's NewSubmittalDialog
 // (mock/src/mock/pages/SubmittalsPage.tsx).
+import { DatePicker } from "../../shared/m/DatePicker";
+import { SuggestInput } from "../../shared/m/SuggestInput";
 import { useState } from "react";
 import { FileStack, Loader2, Pencil, Send } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -212,10 +214,7 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
       {editing && initial!.status !== "draft" ? <div style={{ marginBottom: 12 }}><Note>{t("sub.form.editNote")}</Note></div> : null}
       <div className="m-form">
         <Field label={`${t("sub.form.spec")} *`} hint={hint("specSection", t("sub.form.specHint"))}>
-          <input className="m-input m-mono" list="sub-spec-list" value={v.specSection} maxLength={40} onChange={(e) => onSpec(e.target.value)} placeholder="08 11 13" autoFocus={!editing} />
-          <datalist id="sub-spec-list">
-            {SPEC_SUGGESTIONS.map(([code, title]) => <option key={code} value={code}>{title}</option>)}
-          </datalist>
+          <SuggestInput className="m-mono" value={v.specSection} maxLength={40} suggestions={SPEC_SUGGESTIONS.map(([code, title]) => ({ value: code, label: title }))} limit={12} onChange={onSpec} placeholder="08 11 13" autoFocus={!editing} />
         </Field>
         <Field label={t("sub.form.specTitle")}>
           <input className="m-input" value={v.specSectionTitle} maxLength={120} onChange={(e) => set("specSectionTitle", e.target.value)} placeholder={t("sub.form.specTitlePh")} />
@@ -254,7 +253,7 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
           <Select value={v.gcReviewerUserId ?? ""} onChange={(x) => set("gcReviewerUserId", x)} placeholder={t("sub.form.gcAuto")} options={list.gcReviewers.map((p) => ({ value: p.userId, label: `${p.displayName} · ${roleName(t, p.role)}` }))} />
         </Field>
         <Field label={`${t("sub.form.onSite")} *`} hint={hint("requiredOnSiteDate")}>
-          <input className="m-input" type="date" value={v.requiredOnSiteDate} onChange={(e) => set("requiredOnSiteDate", e.target.value)} />
+          <DatePicker value={v.requiredOnSiteDate} onChange={(iso) => set("requiredOnSiteDate", iso)} />
         </Field>
         <Field label={t("sub.form.lead")} hint={hint("leadTimeDays", t("sub.form.leadHint"))}>
           <input className="m-input" type="number" min={0} max={MAX_LEAD_DAYS} step={1} value={v.leadTimeDays} onChange={(e) => set("leadTimeDays", e.target.value)} />

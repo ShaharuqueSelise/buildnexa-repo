@@ -8,13 +8,13 @@
 .m-doc-node.m-doc-drop-target { box-shadow: inset 0 0 0 2px hsl(var(--primary)); }
 .m-doc-node span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-doc-node em { color: hsl(var(--muted-foreground)); font-size: 11.5px; font-style: normal; }
-.m-doc-ext { border-radius: 5px; color: #fff; display: inline-block; flex-shrink: 0; font-size: 9.5px; font-weight: 600; letter-spacing: .02em; min-width: 34px; padding: 3px 0; text-align: center; }
-.m-doc-ext-pdf { background: #dc2626; }
-.m-doc-ext-docx { background: #2563eb; }
-.m-doc-ext-xlsx { background: #16a34a; }
-.m-doc-ext-dwg { background: #7c3aed; }
-.m-doc-ext-zip { background: #64748b; }
-.m-doc-ext-jpg { background: #d97706; }
+.m-doc-ext { border: 1px solid currentColor; border-radius: 5px; color: hsl(var(--ink)); font-family: var(--font-mono); display: inline-block; flex-shrink: 0; font-size: 9.5px; font-weight: 600; letter-spacing: .02em; min-width: 34px; padding: 3px 0; text-align: center; }
+.m-doc-ext-pdf { color: hsl(var(--m-red-fg)); }
+.m-doc-ext-docx { color: hsl(var(--m-blue-fg)); }
+.m-doc-ext-xlsx { color: hsl(var(--m-green-fg)); }
+.m-doc-ext-dwg { color: hsl(var(--m-purple-fg)); }
+.m-doc-ext-zip { color: hsl(var(--m-gray-fg)); }
+.m-doc-ext-jpg { color: hsl(var(--m-amber-fg)); }
 .m-doc-name { align-items: center; display: flex; gap: 10px; min-width: 0; }
 .m-doc-name b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-doc-acts { display: flex; gap: 2px; justify-content: flex-end; }
@@ -27,17 +27,17 @@
 
 @media (max-width: 880px) {
   .m-doc-layout { grid-template-columns: 1fr; }
-  .m-doc-tree { position: static; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .m-doc-tree { border-radius: 12px; position: static; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .m-doc-tree-title { grid-column: 1 / -1; }
 }
 
 /* Types the real app accepts, beyond the demo's six. */
-.m-doc-ext-doc { background: #2563eb; }
-.m-doc-ext-xls, .m-doc-ext-csv { background: #16a34a; }
-.m-doc-ext-pptx { background: #ea580c; }
-.m-doc-ext-jpeg, .m-doc-ext-png { background: #d97706; }
-.m-doc-ext-msg, .m-doc-ext-eml { background: #0891b2; }
-.m-doc-ext-txt, .m-doc-ext-file { background: #64748b; }
+.m-doc-ext-doc { color: hsl(var(--m-blue-fg)); }
+.m-doc-ext-xls, .m-doc-ext-csv { color: hsl(var(--m-green-fg)); }
+.m-doc-ext-pptx { color: hsl(var(--marker)); }
+.m-doc-ext-jpeg, .m-doc-ext-png { color: hsl(var(--m-amber-fg)); }
+.m-doc-ext-msg, .m-doc-ext-eml { color: hsl(var(--m-teal-fg)); }
+.m-doc-ext-txt, .m-doc-ext-file { color: hsl(var(--m-gray-fg)); }
 
 .m-doc-pending { border: 1px solid hsl(var(--border)); border-radius: 10px; display: grid; gap: 4px; margin-bottom: 12px; padding: 8px 12px; }
 .m-doc-pending-row { align-items: center; display: flex; font-size: 13px; gap: 8px; }

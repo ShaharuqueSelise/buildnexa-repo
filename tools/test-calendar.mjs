@@ -1,0 +1,187 @@
+// Local test of the shared working-day (Monday to Friday) and places helpers (functions/_shared/
+// calendar.js) and the projects Function's General and Places actions, against the same in-memory
+// fake of the Blocks token and Data Gateway as tools/test-punch.mjs. (The Working days action and
+// its tests went on 7 Dec 2026 with the per-project calendar.)
+//   node tools/test-calendar.mjs
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const store = {};
+const rows = (schema) => (store[schema] ??= []);
+
+globalThis.fetch = async (url, init) => {
+  const json = (body) => ({ ok: true, status: 200, json: async () => body });
+  if (String(url).includes("/oidc/token")) return json({ access_token: "test-token" });
+  if (String(url).includes("/logic/v4/")) return json({ isSuccess: true });
+  const { query, variables } = JSON.parse(init.body);
+  let m;
+  if ((m = /\{\s*get(\w+)s\(/.exec(query))) {
+    const filter = JSON.parse(variables.input.filter ?? "{}");
+    const at = query.indexOf("{", query.indexOf("items"));
+    let depth = 0;
+    let end = at;
+    for (; end < query.length; end += 1) {
+      if (query[end] === "{") depth += 1;
+      if (query[end] === "}" && --depth === 0) break;
+    }
+    const wanted = query.slice(at + 1, end).replace(/\{[^{}]*\}/g, " ").replace(/\{[^{}]*\}/g, " ").trim().split(/\s+/);
+    const items = rows(m[1])
+      .filter((r) => Object.entries(filter).every(([k, v]) => r[k] === v))
+      .map((r) => Object.fromEntries(wanted.filter((f) => f in r).map((f) => [f, structuredClone(r[f])])));
+    return json({ data: { [`get${m[1]}s`]: { items } } });
+  }
+  if ((m = /insert(\w+)\(/.exec(query))) {
+    const itemId = randomUUID();
+    rows(m[1]).push({ ...structuredClone(variables.input), ItemId: itemId });
+    return json({ data: { [`insert${m[1]}`]: { acknowledged: true, itemId } } });
+  }
+  if ((m = /update(\w+)\(/.exec(query))) {
+    const hit = rows(m[1]).filter((r) => Object.entries(variables.where).every(([k, cond]) => r[k] === cond.eq));
+    for (const r of hit) Object.assign(r, structuredClone(variables.input));
+    return json({ data: { [`update${m[1]}`]: { acknowledged: hit.length > 0, totalImpactedData: hit.length } } });
+  }
+  throw new Error(`fake gateway: unknown query ${query.slice(0, 60)}`);
+};
+
+// The shared helpers refer to Refused (defined by blocks.js inside a Function); here the test provides it.
+globalThis.Refused = class Refused extends Error { constructor(code, message) { super(message); this.code = code; } };
+const cal = await import(pathToFileURL(join(here, "..", "functions", "_shared", "calendar.js")).href);
+const { default: handler } = await import(pathToFileURL(join(here, "..", "functions", "projects", "index.js")).href);
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  ok   ${name}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`  FAIL ${name}\n       ${error.message}`);
+  }
+}
+const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
+const eq = (a, b, what) => expect(JSON.stringify(a) === JSON.stringify(b), `${what}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+const ok = (r, what) => expect(r.ok === true, `${what}: expected ok, got ${r.code} ${r.error}`);
+const refused = (r, code, what) => expect(r.ok === false && r.code === code, `${what}: expected ${code}, got ${r.ok ? "ok" : `${r.code} ${r.error}`}`);
+
+console.log("shared calendar: Monday to Friday");
+await test("weekends are skipped, nothing else", () => {
+  expect(cal.isWorkingDay("2026-04-03"), "Good Friday is an ordinary working day (no holidays)");
+  expect(!cal.isWorkingDay("2026-04-11"), "Saturday is off"); // 2026-04-11 is a Saturday
+  expect(!cal.isWorkingDay("2026-04-12"), "Sunday is off");
+  eq(cal.nextWorkingDay("2026-04-11"), "2026-04-13", "Saturday → Monday");
+  eq(cal.previousWorkingDay("2026-04-12"), "2026-04-10", "Sunday → Friday");
+  eq(cal.addWorkingDays("2026-04-10", 1), "2026-04-13", "Friday + 1 = Monday");
+  eq(cal.addWorkingDays("2026-04-13", -1), "2026-04-10", "Monday - 1 = Friday");
+  eq(cal.addWorkingDays("2026-12-18", 7), "2026-12-29", "7 working days across Christmas (no shutdown)");
+  eq(cal.workingDaysBetween("2026-04-10", "2026-04-13"), 1, "Fri → Mon is one working day");
+  eq(cal.workingDaysBetween("2026-04-13", "2026-04-10"), 0, "backwards is 0");
+});
+await test("places: the path, the cleaned list and a chosen code", () => {
+  const places = cal.sitePlacesOf({ places: [{ code: "A.2.04", name: "Room 2.04", level: 3, parentCode: "A.2", sortOrder: 2 }, { code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 }, { code: "A.2", name: "Level 2", level: 2, parentCode: "A", sortOrder: 1 }, { code: "", name: "junk" }] });
+  eq(places.map((p) => p.code), ["A", "A.2", "A.2.04"], "sorted, junk dropped");
+  eq(cal.placePathOf("A.2.04", places), "Building A › Level 2 › Room 2.04", "path");
+  eq(cal.placeCodeInput(" a.2 ", places), "A.2", "upper-cased and trimmed");
+  eq(cal.placeCodeInput("", places), "", "empty clears");
+  let code = "";
+  try { cal.placeCodeInput("B.1", places); } catch (e) { code = e.code; }
+  eq(code, "BAD_PLACE", "unknown code refused");
+});
+
+console.log("projects Function: General, Places");
+const T = "company-west";
+const P = "p1";
+rows("Project").push({
+  ItemId: P, tenantRole: T, number: "PRJ-001", name: "Tank Farm", status: "active", timezone: "Europe/Berlin", currency: "EUR", locale: "de-DE",
+  clientName: "Owner AG", projectType: "Industrial", stage: "construction", address: { street: "Hafenstr. 1", city: "Hamburg", country: "DE" },
+  startDate: "2026-01-05T00:00:00Z", endDate: "2026-12-18T00:00:00Z", settings: { trades: [{ code: "EL", name: "Electrical", colour: "#f59e0b", isActive: true }] }
+});
+for (const [userId, role] of [["pm", "project-manager"], ["supt", "superintendent"]]) {
+  rows("OrgMember").push({ ItemId: `om-${userId}`, tenantRole: T, userId, email: `${userId}@test.example`, displayName: userId.toUpperCase(), companyId: "gc", companyName: "West Build", companyRelation: "self", orgRole: "staff", status: "active" });
+  rows("ProjectMember").push({ ItemId: `${P}-${userId}`, tenantRole: T, projectId: P, userId, orgMemberId: `om-${userId}`, displayName: userId.toUpperCase(), companyRelation: "self", role, status: "active" });
+}
+const call = (user, body) =>
+  handler({ method: "POST", body: { projectId: P, ...body } }, {
+    context: { tenantId: "TEN", userId: user, organizationId: "ORG", roles: [T, "staff"] },
+    env: { CLIENT_ID: "id", CLIENT_SECRET: "secret" },
+    log: { error: (...a) => console.error("  [function error]", ...a), warn() {}, info() {} }
+  });
+const project = () => rows("Project").find((r) => r.ItemId === P);
+const audits = (action) => rows("ActivityEvent").filter((r) => r.action === action);
+
+await test("settings: the facts and the (empty) places come with the settings", async () => {
+  const r = await call("pm", { action: "settings" });
+  ok(r, "settings");
+  expect(r.canEdit === true, "PM may edit");
+  eq(r.general.currency, "EUR", "currency");
+  eq(r.general.startDate, "2026-01-05", "start as yyyy-MM-dd");
+  eq(r.general.street, "Hafenstr. 1", "street");
+  expect(r.calendar === undefined, "no calendar in the answer");
+  eq(r.settings.places, [], "no places yet");
+  const s = await call("supt", { action: "settings" });
+  ok(s, "supt reads");
+  expect(s.canEdit === false, "supt may not edit");
+});
+await test("General: the superintendent is refused; bad name and dates are refused", async () => {
+  refused(await call("supt", { action: "saveGeneral", general: { name: "New name" } }), "NOT_ALLOWED", "supt");
+  refused(await call("pm", { action: "saveGeneral", general: { name: "X" } }), "BAD_NAME", "short name");
+  refused(await call("pm", { action: "saveGeneral", general: { endDate: "2026-01-01" } }), "BAD_DATES", "end before start");
+  refused(await call("pm", { action: "saveGeneral", general: { timezone: "Mars/Olympus" } }), "BAD_TIMEZONE", "timezone");
+  refused(await call("pm", { action: "saveGeneral", general: { currency: "Euro" } }), "BAD_CURRENCY", "currency");
+  refused(await call("pm", { action: "saveGeneral", general: { currency: "CHF" } }), "BAD_CURRENCY", "only USD and EUR");
+  refused(await call("pm", { action: "saveGeneral", general: { country: "FR" } }), "BAD_ADDRESS", "only US and DE");
+  refused(await call("pm", { action: "saveGeneral", general: { locale: "en-GB" } }), "BAD_LOCALE", "only en-US and de-DE");
+  refused(await call("pm", { action: "saveCalendar", calendar: { weekendDays: [0] } }), "BAD_ACTION", "the calendar action is gone");
+});
+await test("General: the currency is fixed while the budget is locked; a draft budget follows it", async () => {
+  rows("Budget").push({ ItemId: "b1", tenantRole: T, projectId: P, status: "locked", currency: "EUR", lockedAt: "2026-03-01T00:00:00Z" });
+  refused(await call("pm", { action: "saveGeneral", general: { currency: "USD" } }), "BUDGET_LOCKED", "locked");
+  rows("Budget")[0].status = "draft";
+  const r = await call("pm", { action: "saveGeneral", general: { currency: "USD", clientName: "Owner GmbH", endDate: "2027-01-29" } });
+  ok(r, "save");
+  eq(r.changed.sort(), ["clientName", "currency", "endDate"], "changed");
+  eq(project().currency, "USD", "project currency");
+  eq(project().endDate, "2027-01-29T00:00:00Z", "end stored as a DateTime");
+  eq(project().address.street, "Hafenstr. 1", "address kept");
+  eq(rows("Budget")[0].currency, "USD", "draft budget follows");
+  eq(audits("generalChanged").length, 1, "one history entry");
+  eq(JSON.parse(audits("generalChanged")[0].beforeJson).currency, "EUR", "before");
+  const same = await call("pm", { action: "saveGeneral", general: { currency: "USD" } });
+  ok(same, "no change");
+  eq(same.changed, [], "nothing changed");
+});
+const tree = [
+  { code: "A", name: "Building A", level: 1, parentCode: "", sortOrder: 0 },
+  { code: "A.2", name: "Level 2", level: 2, parentCode: "A", sortOrder: 1 },
+  { code: "A.2.04", name: "Room 2.04", level: 3, parentCode: "A.2", sortOrder: 2 }
+];
+await test("Places: codes, levels and parents are checked", async () => {
+  refused(await call("pm", { action: "savePlaces", places: [{ code: "A 1", name: "x", level: 1 }] }), "BAD_PLACE_CODE", "space in code");
+  refused(await call("pm", { action: "savePlaces", places: [{ code: "A", name: "", level: 1 }] }), "BAD_PLACE_NAME", "no name");
+  refused(await call("pm", { action: "savePlaces", places: [{ code: "A", name: "A", level: 4 }] }), "BAD_PLACE_LEVEL", "level 4");
+  refused(await call("pm", { action: "savePlaces", places: [{ code: "A.2", name: "Level 2", level: 2, parentCode: "A" }] }), "BAD_PLACE_PARENT", "parent missing");
+  refused(await call("pm", { action: "savePlaces", places: [tree[0], { ...tree[0] }] }), "DUPLICATE_PLACE", "duplicate");
+  refused(await call("pm", { action: "savePlaces", places: [tree[0], { code: "A.2.04", name: "Room", level: 3, parentCode: "A" }] }), "BAD_PLACE_PARENT", "room under a building");
+  refused(await call("supt", { action: "savePlaces", places: tree }), "NOT_ALLOWED", "supt");
+});
+await test("Places: saved, read back, and a code in use can be renamed but not removed", async () => {
+  const r = await call("pm", { action: "savePlaces", places: tree.map((p) => ({ ...p, code: p.code.toLowerCase() })) });
+  ok(r, "save");
+  eq(r.places.map((p) => p.code), ["A", "A.2", "A.2.04"], "upper-cased");
+  const s = await call("pm", { action: "settings" });
+  eq(s.settings.places.length, 3, "read back");
+  eq(s.settings.trades[0].code, "EL", "other settings kept");
+  rows("PunchItem").push({ ItemId: "pi1", tenantRole: T, projectId: P, number: "PI-001", placeCode: "A.2.04" });
+  refused(await call("pm", { action: "savePlaces", places: tree.slice(0, 2) }), "PLACE_IN_USE", "room in use");
+  const renamed = await call("pm", { action: "savePlaces", places: [tree[0], tree[1], { ...tree[2], name: "Group room 4" }] });
+  ok(renamed, "rename");
+  eq(renamed.places[2].name, "Group room 4", "renamed");
+  eq(audits("placesChanged").length, 2, "history twice");
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

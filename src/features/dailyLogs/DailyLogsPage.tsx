@@ -15,8 +15,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import {
-  AlertTriangle, CalendarDays, Camera, CheckCircle2, ChevronLeft, ChevronRight, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSun, Copy, Snowflake, Sun, BellRing, Download, FileText, HardHat, History, ImageOff, List, Loader2,
-  Lock, MapPin, Pencil, Plus, RefreshCw, Send, ShieldCheck, StickyNote, Trash2, Truck, UserCheck, Users, Wifi, Wind, Wrench
+  AlertTriangle, CalendarDays, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSun, Copy, Snowflake, Sun, BellRing, Download, FileText, HardHat, History, ImageOff, List, Loader2,
+  Lock, MapPin, Mic, Pencil, Plus, RefreshCw, Send, ShieldCheck, StickyNote, Trash2, Truck, UserCheck, Users, Wifi, Wind, Wrench
 } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -28,7 +28,8 @@ import {
   colorFor, cx, downloadCsv, fmt, useToasts
 } from "../../shared/m/ui";
 import type { Tone, ToastTone } from "../../shared/m/ui";
-import { useProjects } from "../projects/projectsApi";
+import { placesOfProject, useProjects } from "../projects/projectsApi";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import {
   CONDITIONS, DELAY_TYPES, EQUIPMENT_STATUS, SAFETY_TYPES, SITE_CONDITIONS, addLogPhotos, refusalText, totalsOf, useLogAction, useLogDay, useLogMonth, useLogPhotoQueue
 } from "./dailyLogsApi";
@@ -38,7 +39,9 @@ import { projectCan } from "../../lib/permissions";
 import { usePhotoPins } from "../drawings/drawingsApi";
 import { PinPhotoDialog, PinnedChip } from "../drawings/PhotoPin";
 import "./DailyLogsPage.css";
+import { VoiceLogDialog } from "./VoiceLogDialog";
 import { Sk, SkPanel, SkStatus, SkeletonPage } from "../../shared/m/Skeleton";
+import { uiLocale } from "../../lib/region";
 
 type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type T = (key: TranslationKey) => string;
@@ -46,13 +49,15 @@ type Ctx = { t: T; projectId: string; startDate: string; city: string; toast: (t
 type DayState = "submitted" | "draft" | "missing" | "pending" | "future" | "off";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const fmtShort = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const weekdayName = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
-const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const fmtShort = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { day: "numeric", month: "short", timeZone: "UTC" });
+const weekdayName = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "long", timeZone: "UTC" });
+const monthLabel = (ym: string) => new Date(`${ym}-01T12:00:00Z`).toLocaleDateString(uiLocale(), { month: "long", year: "numeric", timeZone: "UTC" });
 const fmtDateTime = (iso?: string) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const nowTime = () => new Date().toTimeString().slice(0, 5);
+// A time today shows as the time only; another day with its date.
+const fmtWhen = (iso: string) => (new Date(iso).toDateString() === new Date().toDateString() ? new Date(iso).toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit" }) : fmtDateTime(iso));
 const workersText = (t: T, n: number) => fmt(t(n === 1 ? "dlog.worker1" : "dlog.workersN"), { count: n });
 const totalsText = (t: T, x: { headcount: number; hours: number }) => fmt(t("dlog.totals"), { workers: workersText(t, x.headcount), hours: fmt(t(x.hours === 1 ? "dlog.hour1" : "dlog.hoursN"), { count: x.hours }) });
 
@@ -115,6 +120,8 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
   useEffect(() => {
     if (date) setYm(date.slice(0, 7));
   }, [date]);
+  const [side, setSide] = useState<HTMLDivElement | null>(null);
+  const stick = useStickIfFits(side);
 
   const month = useLogMonth(projectId, ym);
   const today = month.data?.today ?? todayIso();
@@ -188,7 +195,7 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
       ) : null}
 
       <div className="m-dlog-layout">
-        <div className="m-dlog-side">
+        <div ref={setSide} className={cx("m-dlog-side", stick && "m-dlog-stick")}>
           <Panel
             title={<><CalendarDays size={16} /> {monthLabel(ym)}</>}
             actions={<Segmented options={[{ key: "calendar", label: <CalendarDays size={14} /> }, { key: "list", label: <List size={14} /> }]} value={view} onChange={setView} />}
@@ -252,6 +259,32 @@ function LogsView({ ctx, projectName, wanted }: { ctx: Ctx; projectName: string;
       </div>
     </>
   );
+}
+
+// The calendar column stays in view while the log scrolls, but only when the whole column fits in the
+// scrolling area. On a short window (or with a long Contributors list) it scrolls with the page
+// instead, so nothing is cut off and there is no second scrollbar (8 Dec 2026).
+function useStickIfFits(el: HTMLElement | null): boolean {
+  const [fits, setFits] = useState(false);
+  useEffect(() => {
+    if (!el) return;
+    let scroller: HTMLElement | null = el.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const check = () => {
+      const room = scroller ? scroller.clientHeight : window.innerHeight;
+      setFits(el.offsetHeight + 24 <= room);
+    };
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el);
+    if (scroller) watch.observe(scroller);
+    window.addEventListener("resize", check);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("resize", check);
+    };
+  }, [el]);
+  return fits;
 }
 
 function DayBadge({ s, t }: { s: DayState; t: T }) {
@@ -450,7 +483,7 @@ function MonthCalendar({ t, ym, setYm, today, selected, days, byDate, stateOf, o
 
 // ---------- contributors ----------
 // "Remind" sends the company's people on the project a bell + email (the server allows one an hour).
-const REMIND_EVERY_MS = 60 * 60 * 1000;
+export const REMIND_EVERY_MS = 60 * 60 * 1000;
 function Contributors({ ctx, detail }: { ctx: Ctx; detail: LogDetail }) {
   const { t } = ctx;
   const action = useLogAction(ctx.projectId, detail.date);
@@ -498,10 +531,17 @@ function Contributors({ ctx, detail }: { ctx: Ctx; detail: LogDetail }) {
 // ---------- one day's log ----------
 function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log: LogView }) {
   const { t, projectId } = ctx;
+  const { project } = useProjects();
+  const places = placesOfProject(project);
   const action = useLogAction(projectId, detail.date);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [correctOpen, setCorrectOpen] = useState(false);
+  // Correction mode (PM, submitted log): after one reason, every card edits as in a draft and each
+  // save is an audited correction with that reason. The submitter is told once, on the first save.
+  const [fixReason, setFixReason] = useState<string | null>(null);
+  const [fixTold, setFixTold] = useState(false);
   const [crewFor, setCrewFor] = useState<{ company: CrewCompany; crew?: Crew } | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const draft = log.status === "draft";
   const can = detail.can;
   const full = log.equipment !== undefined;
@@ -515,9 +555,16 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
       },
       onError: (e) => ctx.toast(refusalText(e, t("common.error")), "warn")
     });
-  const saveSection = (section: SectionKey, value: unknown, base: unknown, done?: string, after?: () => void) => run({ action: "saveSection", section, value, base }, done, after);
+  const fix = Boolean(fixReason) && Boolean(can.correct);
+  const correctBody = { action: "correct" as const, reason: fixReason ?? "", notify: !fixTold };
+  const corrected = (after?: () => void) => () => { setFixTold(true); after?.(); };
+  const saveSection = (section: SectionKey, value: unknown, base: unknown, done?: string, after?: () => void) => fix
+    ? run({ ...correctBody, section, value }, t("dlog.correctionSaved"), corrected(after))
+    : run({ action: "saveSection", section, value, base }, done, after);
+  const edit = can.editSections || fix;
 
-  const readOnly = !draft
+  const readOnly = fix ? ""
+    : !draft
     ? can.correct ? t("dlog.roSubmittedPm") : t("dlog.roSubmitted")
     : role === "field-user" ? t("dlog.roSub")
     : role === "document-controller" ? t("dlog.roDc")
@@ -541,22 +588,30 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
               <Badge tone={draft ? "amber" : "green"}>{draft ? t("dlog.day.draft") : t("dlog.day.submitted")}</Badge>
               {log.submittedByName ? <span className="m-small m-muted">{fmt(t("dlog.submittedBy"), { name: log.submittedByName, when: fmtDateTime(log.submittedAt) })}</span> : <span className="m-small m-muted">{t("dlog.notSubmitted")}</span>}
               {log.correctionCount ? <Badge tone="purple"><Pencil size={11} />{fmt(t(log.correctionCount === 1 ? "dlog.correction1" : "dlog.correctionN"), { count: log.correctionCount })}</Badge> : null}
-              {!draft ? <Badge><Lock size={11} />{t("dlog.readOnly")}</Badge> : null}
+              {fix ? <Badge tone="purple"><Pencil size={11} />{t("dlog.fixing")}</Badge> : !draft ? <Badge><Lock size={11} />{t("dlog.readOnly")}</Badge> : null}
               {!log.isWorkingDay ? <Badge>{t("dlog.weekend")}</Badge> : null}
               {busy ? <span className="m-small m-muted"><Loader2 className="spin" size={12} /> {t("dlog.saving")}</span> : null}
             </div>
           </div>
           <div className="m-actions">
             {can.editSections ? <Button variant="secondary" icon={<Copy size={16} />} disabled title={t("dlog.copyLater")}>{t("dlog.copy")} <ReleaseTag release="R2" /></Button> : null}
+            {draft && can.editSections && !fix ? <Button variant="secondary" icon={<Mic size={16} />} onClick={() => setVoiceOpen(true)} disabled={busy} title={t("dlog.voiceHint")}>{t("dlog.voice")}</Button> : null}
             {can.submit ? <Button icon={<Send size={16} />} onClick={() => setSubmitOpen(true)} disabled={busy || log.date > detail.today} title={log.date > detail.today ? t("dlog.submitFuture") : t("dlog.submitHint")}>{t("dlog.submit")}</Button> : null}
-            {role === "project-manager" && !draft ? <Button variant="secondary" icon={<Pencil size={16} />} onClick={() => setCorrectOpen(true)} disabled={!can.correct || busy} title={t("dlog.correctHint")}>{t("dlog.correct")}</Button> : null}
+            {fix ? <Button icon={<Check size={16} />} disabled={busy} onClick={() => { setFixReason(null); setFixTold(false); }}>{t("dlog.fixDone")}</Button>
+              : role === "project-manager" && !draft ? <Button variant="secondary" icon={<Pencil size={16} />} onClick={() => setCorrectOpen(true)} disabled={!can.correct || busy} title={t("dlog.correctHint")}>{t("dlog.correct")}</Button> : null}
           </div>
         </div>
         {readOnly ? <Note tone={draft ? "info" : "warn"}>{readOnly}</Note> : null}
+        {fix ? (
+          <Note tone="info">
+            {fmt(t("dlog.fixingNote"), { reason: fixReason ?? "", name: log.submittedByName || t("dlog.theSubmitter") })}{" "}
+            <button type="button" className="m-link" onClick={() => setCorrectOpen(true)}>{t("dlog.fixChangeReason")}</button>
+          </Note>
+        ) : null}
       </Panel>
 
       <div className="m-dlog-sections">
-        <WeatherCard ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} onRefresh={() => run({ action: "refreshWeather" }, t("dlog.wxRefreshed"))} />
+        <WeatherCard ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} onRefresh={fix ? undefined : () => run({ action: "refreshWeather" }, t("dlog.wxRefreshed"))} />
 
         <Panel
           className="m-dlog-wide m-panel-flush"
@@ -569,15 +624,15 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
                 <thead><tr><th>{t("dlog.company")}</th><th>{t("dlog.trade")}</th><th className="m-num">{t("dlog.workers")}</th><th className="m-num">{t("dlog.hours")}</th><th>{t("dlog.workDone")}</th><th /></tr></thead>
                 <tbody>
                   {crews.map((c) => {
-                    const editable = can.editAnyCrew || (can.editOwnCrew && c.companyId === detail.ownCompanyId);
+                    const editable = fix || can.editAnyCrew || (can.editOwnCrew && c.companyId === detail.ownCompanyId);
                     const rows = c.manpower.length ? c.manpower : [{ headcount: 0 } as ManpowerRow];
                     return rows.map((r, i) => (
                       <tr key={`${c.id}-${r.rowId ?? i}`} className={cx(c.companyId === detail.ownCompanyId && role === "field-user" && "m-selected")}>
-                        <td>{i === 0 ? <><CompanyChip name={c.companyName} color={colorFor(c.companyId)} />{c.notes ? <div className="m-small m-muted m-dlog-crew-note">{c.notes}</div> : null}</> : null}</td>
+                        <td>{i === 0 ? <><CompanyChip name={c.companyName} color={colorFor(c.companyId)} />{c.notes ? <div className="m-small m-muted m-dlog-crew-note">{c.notes}</div> : null}{c.lastEditedByName && c.lastEditedAt ? <div className="m-small m-muted m-dlog-crew-by" title={fmtDateTime(c.lastEditedAt)}>{fmt(t("dlog.changedBy"), { name: c.lastEditedByName, when: fmtWhen(c.lastEditedAt) })}</div> : null}</> : null}</td>
                         <td>{r.trade || <span className="m-muted">—</span>}</td>
                         <td className="m-num">{r.headcount}</td>
                         <td className="m-num">{r.hours ?? "—"}</td>
-                        <td>{r.workDone || <span className="m-muted">—</span>}{r.location ? <span className="m-small m-muted"> · {r.location}</span> : null}</td>
+                        <td>{r.workDone || <span className="m-muted">—</span>}{placeLabel(r.placeCode, r.location, places) ? <span className="m-small m-muted"> · {placeLabel(r.placeCode, r.location, places)}</span> : null}</td>
                         <td className="m-right">
                           {i === 0 && editable ? (
                             <button className="m-icon-btn" aria-label={fmt(t("dlog.editCrewOf"), { company: c.companyName })} title={t("dlog.editCrew")} disabled={busy} onClick={() => setCrewFor({ company: { companyId: c.companyId, companyName: c.companyName, own: false }, crew: c })}><Pencil size={15} /></button>
@@ -591,32 +646,32 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
               </table>
             </div>
           ) : <p className="m-muted" style={{ margin: 12 }}>{t("dlog.noCrew")}</p>}
-          {can.editOwnCrew || can.editAnyCrew ? (
+          {can.editOwnCrew || can.editAnyCrew || fix ? (
             <div style={{ padding: 12 }} className="m-row m-row-wrap">
               {!can.editAnyCrew && can.editOwnCrew && !ownCrew && ownCompany ? (
                 <Button icon={<HardHat size={16} />} disabled={busy} onClick={() => setCrewFor({ company: ownCompany })}>{fmt(t("dlog.addMyCrew"), { company: ownCompany.companyName })}</Button>
               ) : null}
-              {can.editAnyCrew && addable.length ? <AddCompanyRow t={t} options={addable} onAdd={(company) => setCrewFor({ company })} /> : null}
+              {(can.editAnyCrew || fix) && addable.length ? <AddCompanyRow t={t} options={addable} onAdd={(company) => setCrewFor({ company })} /> : null}
             </div>
           ) : null}
         </Panel>
 
         {full ? (
           <>
-            <RowCard section="equipment" ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} icon={<Wrench size={16} />} />
-            <RowCard section="deliveries" ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} icon={<Truck size={16} />} />
-            <RowCard section="visitors" ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} icon={<UserCheck size={16} />} />
+            <RowCard section="equipment" ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} icon={<Wrench size={16} />} />
+            <RowCard section="deliveries" ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} icon={<Truck size={16} />} />
+            <RowCard section="visitors" ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} icon={<UserCheck size={16} />} />
             <RowCard
-              section="delays" ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} icon={<AlertTriangle size={16} />}
+              section="delays" ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} icon={<AlertTriangle size={16} />}
               badge={log.delays?.length ? <Badge tone="red">{fmt(t("dlog.hoursLost"), { hours: log.delays.reduce((s, x) => s + (Number(x.durationHours) || 0), 0) })}</Badge> : null}
             />
             <RowCard
-              section="safety" ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} icon={<ShieldCheck size={16} />}
+              section="safety" ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} icon={<ShieldCheck size={16} />}
               badge={log.safety?.some((s) => s.type === "incident") ? <Badge tone="red">{t("dlog.safety.incident")}</Badge> : log.safety?.some((s) => s.type === "nearMiss") ? <Badge tone="amber">{t("dlog.safety.nearMiss")}</Badge> : <Badge tone="green">{t("dlog.noIncidents")}</Badge>}
             />
-            <NotesCard ctx={ctx} log={log} editable={can.editSections} busy={busy} onSave={saveSection} />
+            <NotesCard ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} />
 
-            <PhotosCard ctx={ctx} logId={log.id} date={log.date} photos={detail.photos ?? []} canAdd={Boolean(can.addPhotos)} canPin={projectCan(detail.role, "drawing.pin") && !detail.archived} own={false} />
+            <PhotosCard ctx={ctx} logId={log.id} date={log.date} photos={detail.photos ?? []} canAdd={Boolean(can.addPhotos) || fix} canPin={projectCan(detail.role, "drawing.pin") && !detail.archived} own={false} />
 
             <Panel className="m-dlog-wide" title={<><Pencil size={16} /> {t("dlog.corrections")}</>} actions={<Badge tone="purple">{t("dlog.audited")}</Badge>}>
               {corrections.length ? (
@@ -651,9 +706,22 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
         </Dialog>
       ) : null}
 
-      {correctOpen ? <CorrectionDialog ctx={ctx} detail={detail} log={log} busy={busy} onRun={run} onClose={() => setCorrectOpen(false)} /> : null}
+      {voiceOpen ? <VoiceLogDialog t={t} date={log.date} companies={detail.companies} places={places} busy={busy}
+        renderRow={(section, row) => rowLine(t, section, row)} onClose={() => setVoiceOpen(false)}
+        onApply={({ add, crews: voiceCrews, count }) => action.mutate({ action: "applyVoice", add, crews: voiceCrews }, {
+          onSuccess: (d) => {
+            ctx.toast(fmt(t("dlog.voiceAdded"), { count }));
+            if (d.voiceSkipped?.length) ctx.toast(fmt(t("dlog.voiceSkipped"), { companies: d.voiceSkipped.join(", ") }), "warn");
+            setVoiceOpen(false);
+          },
+          onError: (e) => ctx.toast(refusalText(e, t("common.error")), "warn")
+        })} /> : null}
+      {correctOpen ? <StartCorrectionDialog t={t} initial={fixReason ?? ""} onClose={() => setCorrectOpen(false)}
+        onStart={(reason) => { if (reason !== fixReason) setFixTold(false); setFixReason(reason); setCorrectOpen(false); }} /> : null}
       {crewFor ? <CrewDialog t={t} company={crewFor.company} crew={crewFor.crew} busy={busy} onClose={() => setCrewFor(null)}
-        onSave={(manpower, notes) => run({ action: "saveCrew", companyId: crewFor.company.companyId, manpower, notes, version: crewFor.crew?.version }, fmt(t("dlog.crewSaved"), { company: crewFor.company.companyName }), () => setCrewFor(null))} /> : null}
+        onSave={(manpower, notes) => fix
+          ? run({ ...correctBody, crewCompanyId: crewFor.company.companyId, manpower, notes }, t("dlog.correctionSaved"), corrected(() => setCrewFor(null)))
+          : run({ action: "saveCrew", companyId: crewFor.company.companyId, manpower, notes, version: crewFor.crew?.version }, fmt(t("dlog.crewSaved"), { company: crewFor.company.companyName }), () => setCrewFor(null))} /> : null}
     </>
   );
 }
@@ -661,7 +729,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
 type SaveFn = (section: SectionKey, value: unknown, base: unknown, done?: string, after?: () => void) => void;
 
 // ---------- weather and site conditions ----------
-function WeatherCard({ ctx, log, editable, busy, onSave, onRefresh }: { ctx: Ctx; log: LogView; editable: boolean; busy: boolean; onSave: SaveFn; onRefresh: () => void }) {
+function WeatherCard({ ctx, log, editable, busy, onSave, onRefresh }: { ctx: Ctx; log: LogView; editable: boolean; busy: boolean; onSave: SaveFn; onRefresh?: () => void }) {
   const { t } = ctx;
   const [editing, setEditing] = useState(false);
   const w = log.weather;
@@ -674,7 +742,7 @@ function WeatherCard({ ctx, log, editable, busy, onSave, onRefresh }: { ctx: Ctx
       title={<><CloudSun size={16} /> {t("dlog.weather")}</>}
       actions={<>
         {w ? <Badge tone={manual ? "blue" : "teal"}>{manual ? t("dlog.wxManual") : fmt(t("dlog.wxAuto"), { place: w.place || ctx.city })}</Badge> : null}
-        {editable && !manual && !editing && ctx.city ? <Button small variant="ghost" icon={<RefreshCw size={14} />} disabled={busy} onClick={onRefresh}>{t("dlog.wxRefresh")}</Button> : null}
+        {editable && onRefresh && !manual && !editing && ctx.city ? <Button small variant="ghost" icon={<RefreshCw size={14} />} disabled={busy} onClick={onRefresh}>{t("dlog.wxRefresh")}</Button> : null}
         {editable && !editing ? <Button small variant="secondary" icon={<Pencil size={14} />} disabled={busy} onClick={() => setEditing(true)}>{manual ? t("dlog.wxEdit") : t("dlog.wxEnter")}</Button> : null}
         {editable && manual && !editing ? <Button small variant="ghost" disabled={busy} onClick={() => onSave("weatherOverride", null, log.weatherOverride ?? null, t("dlog.wxCleared"))}>{t("dlog.wxClear")}</Button> : null}
       </>}
@@ -693,7 +761,7 @@ function WeatherCard({ ctx, log, editable, busy, onSave, onRefresh }: { ctx: Ctx
           </div>
           {w.source === "open-meteo" ? (
             <p className="m-small m-muted" style={{ margin: "8px 0 0" }}>
-              {w.fetchedAt ? `${fmt(t("dlog.wxFetched"), { when: new Date(w.fetchedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })} · ` : ""}
+              {w.fetchedAt ? `${fmt(t("dlog.wxFetched"), { when: new Date(w.fetchedAt).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })} · ` : ""}
               <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">{t("dlog.wxCredit")}</a>
             </p>
           ) : null}
@@ -765,7 +833,7 @@ function PhotosCard({ ctx, logId, date, photos, canAdd, canPin, own }: { ctx: Ct
   const input = useRef<HTMLInputElement>(null);
   const pins = usePhotoPins(projectId, photos.map((p) => p.ItemId));
   const [pinning, setPinning] = useState<string>();
-  const queue = useLogPhotoQueue(projectId, logId, date);
+  const queue = useLogPhotoQueue(projectId, logId, date, photos.map((p) => p.ItemId));
   const add = (files: FileList | null) => {
     const list = [...(files ?? [])];
     const good = list.filter((f) => !photoRefusal(f));
@@ -774,17 +842,19 @@ function PhotosCard({ ctx, logId, date, photos, canAdd, canPin, own }: { ctx: Ct
     addLogPhotos(projectId, logId, good);
     ctx.toast(fmt(t(good.length === 1 ? "dlog.photoUploading1" : "dlog.photosUploading"), { count: good.length }));
   };
-  const count = photos.length + queue.busy.length;
+  // Saved but not yet in the day's read: shown with their local picture until the read has them.
+  const waiting = [...queue.busy, ...queue.settling];
+  const count = photos.length + waiting.length;
   return (
     <Panel className="m-dlog-wide" title={<><Camera size={16} /> {t("dlog.photos")} {count ? <Badge>{count}</Badge> : null}</>}
       actions={canAdd ? <Button small variant="secondary" icon={<Camera size={14} />} onClick={() => input.current?.click()}>{t("dlog.addPhotos")}</Button> : null}>
       <input ref={input} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
-      {photos.length || queue.busy.length ? (
+      {photos.length || waiting.length ? (
         <div className="m-dlog-photos">
-          {queue.busy.map((x) => (
+          {waiting.map((x) => (
             <div key={x.id} className="m-dlog-photo m-dlog-photo-busy">
               {x.localUrl ? <img src={x.localUrl} alt="" /> : <span className="m-dlog-nophoto"><Camera size={20} /></span>}
-              <small><Loader2 className="spin" size={11} /> {t("dlog.photoSending")}</small>
+              <small><Loader2 className="spin" size={11} />{x.state === "done" ? null : ` ${t("dlog.photoSending")}`}</small>
             </div>
           ))}
           {photos.map((ph) => {
@@ -889,7 +959,7 @@ const CARD: Record<RowSectionKey, { title: TranslationKey; fields: FieldDef[] }>
 
 type AnyRow = Record<string, unknown>;
 
-function rowLine(t: T, section: RowSectionKey, r: AnyRow): ReactNode {
+export function rowLine(t: T, section: RowSectionKey, r: AnyRow): ReactNode {
   const s = (k: string) => (r[k] === undefined || r[k] === null || r[k] === "" ? "" : String(r[k]));
   switch (section) {
     case "equipment":
@@ -983,11 +1053,13 @@ function AddCompanyRow({ t, options, onAdd }: { t: T; options: CrewCompany[]; on
 }
 
 // ---------- one company's crew ----------
-type CrewDraft = { rowId?: string; trade: string; headcount: string; hours: string; workDone: string; location: string };
-const toDraft = (r: ManpowerRow): CrewDraft => ({ rowId: r.rowId, trade: r.trade ?? "", headcount: String(r.headcount ?? 0), hours: r.hours === undefined ? "" : String(r.hours), workDone: r.workDone ?? "", location: r.location ?? "" });
-const fromDraft = (d: CrewDraft): ManpowerRow => ({ rowId: d.rowId, trade: d.trade.trim(), headcount: Math.max(0, Math.round(Number(d.headcount) || 0)), hours: d.hours.trim() === "" ? undefined : Number(d.hours), workDone: d.workDone.trim(), location: d.location.trim() });
+type CrewDraft = { rowId?: string; trade: string; headcount: string; hours: string; workDone: string; location: string; placeCode: string };
+const toDraft = (r: ManpowerRow): CrewDraft => ({ rowId: r.rowId, trade: r.trade ?? "", headcount: String(r.headcount ?? 0), hours: r.hours === undefined ? "" : String(r.hours), workDone: r.workDone ?? "", location: r.location ?? "", placeCode: r.placeCode ?? "" });
+const fromDraft = (d: CrewDraft): ManpowerRow => ({ rowId: d.rowId, trade: d.trade.trim(), headcount: Math.max(0, Math.round(Number(d.headcount) || 0)), hours: d.hours.trim() === "" ? undefined : Number(d.hours), workDone: d.workDone.trim(), location: d.location.trim(), placeCode: d.placeCode || undefined });
 
 function CrewEditor({ t, rows, setRows }: { t: T; rows: CrewDraft[]; setRows: (r: CrewDraft[]) => void }) {
+  const { project } = useProjects();
+  const places = placesOfProject(project);
   const put = (i: number, k: keyof CrewDraft, v: string) => setRows(rows.map((r, n) => (n === i ? { ...r, [k]: v } : r)));
   return (
     <div className="m-dlog-crew">
@@ -997,17 +1069,18 @@ function CrewEditor({ t, rows, setRows }: { t: T; rows: CrewDraft[]; setRows: (r
           <Field label={t("dlog.workers")}><input className="m-input m-dlog-num" type="number" min={0} max={500} value={r.headcount} onChange={(e) => put(i, "headcount", e.target.value)} /></Field>
           <Field label={t("dlog.hoursTotal")}><input className="m-input m-dlog-num" type="number" min={0} step="0.5" value={r.hours} onChange={(e) => put(i, "hours", e.target.value)} /></Field>
           <Field label={t("dlog.workDone")}><input className="m-input" value={r.workDone} maxLength={1000} onChange={(e) => put(i, "workDone", e.target.value)} /></Field>
+          {places.length ? <Field label={t("dlog.place")}><PlacePicker places={places} value={r.placeCode} onChange={(code) => put(i, "placeCode", code)} placeholder={t("common.placePh")} /></Field> : null}
           <Field label={t("dlog.location")}><input className="m-input" value={r.location} maxLength={120} onChange={(e) => put(i, "location", e.target.value)} /></Field>
           <button type="button" className="m-icon-btn" aria-label={t("dlog.removeRow")} onClick={() => setRows(rows.filter((_, n) => n !== i))}><Trash2 size={15} /></button>
         </div>
       ))}
-      <div><Button small variant="ghost" icon={<Plus size={14} />} onClick={() => setRows([...rows, { trade: "", headcount: "1", hours: "8", workDone: "", location: "" }])}>{t("dlog.addRow")}</Button></div>
+      <div><Button small variant="ghost" icon={<Plus size={14} />} onClick={() => setRows([...rows, { trade: "", headcount: "1", hours: "8", workDone: "", location: "", placeCode: "" }])}>{t("dlog.addRow")}</Button></div>
     </div>
   );
 }
 
 function CrewDialog({ t, company, crew, busy, onSave, onClose }: { t: T; company: CrewCompany; crew?: Crew; busy: boolean; onSave: (manpower: ManpowerRow[], notes: string) => void; onClose: () => void }) {
-  const [rows, setRows] = useState<CrewDraft[]>(() => (crew?.manpower.length ? crew.manpower.map(toDraft) : [{ trade: "", headcount: "1", hours: "8", workDone: "", location: "" }]));
+  const [rows, setRows] = useState<CrewDraft[]>(() => (crew?.manpower.length ? crew.manpower.map(toDraft) : [{ trade: "", headcount: "1", hours: "8", workDone: "", location: "", placeCode: "" }]));
   const [notes, setNotes] = useState(crew?.notes ?? "");
   const total = totalsOf(rows.map(fromDraft));
   return (
@@ -1027,60 +1100,21 @@ function CrewDialog({ t, company, crew, busy, onSave, onClose }: { t: T; company
 }
 
 // ---------- audited correction (PM, submitted logs) ----------
-function CorrectionDialog({ ctx, detail, log, busy, onRun, onClose }: { ctx: Ctx; detail: LogDetail; log: LogView; busy: boolean; onRun: (body: LogAction, done?: string, after?: () => void) => void; onClose: () => void }) {
-  const { t } = ctx;
-  const crewTargets = detail.companies.map((c) => ({ company: c, crew: detail.crews.find((x) => x.companyId === c.companyId) }));
-  const [target, setTarget] = useState(crewTargets[0] ? `crew:${crewTargets[0].company.companyId}` : "notes");
-  const chosen = target.startsWith("crew:") ? crewTargets.find((c) => `crew:${c.company.companyId}` === target) : undefined;
-  const startRows = (c?: Crew) => (c?.manpower.length ? c.manpower.map(toDraft) : [{ trade: "", headcount: "0", hours: "", workDone: "", location: "" }]);
-  const [rows, setRows] = useState<CrewDraft[]>(() => startRows(chosen?.crew));
-  const [crewNotes, setCrewNotes] = useState(chosen?.crew?.notes ?? "");
-  const [notes, setNotes] = useState(log.notes ?? "");
-  const [site, setSite] = useState(log.siteConditions);
-  const [reason, setReason] = useState("");
-  const choose = (v: string) => {
-    setTarget(v);
-    const c = crewTargets.find((x) => `crew:${x.company.companyId}` === v);
-    setRows(startRows(c?.crew));
-    setCrewNotes(c?.crew?.notes ?? "");
-  };
+// One reason starts correction mode: every card then edits as in a draft and each saved change is
+// written to the history as a correction with this reason (functions/daily-logs `correct`).
+function StartCorrectionDialog({ t, initial, onStart, onClose }: { t: T; initial: string; onStart: (reason: string) => void; onClose: () => void }) {
+  const [reason, setReason] = useState(initial);
   const tooShort = reason.trim().length < 5;
-  const save = () => {
-    const body: LogAction = chosen
-      ? { action: "correct", reason: reason.trim(), crewCompanyId: chosen.company.companyId, manpower: rows.map(fromDraft), notes: crewNotes.trim() }
-      : target === "notes"
-        ? { action: "correct", reason: reason.trim(), section: "notes", value: notes }
-        : { action: "correct", reason: reason.trim(), section: "siteConditions", value: site };
-    onRun(body, t("dlog.correctionSaved"), onClose);
-  };
   return (
-    <Dialog size="lg" title={<><Pencil size={18} /> {t("dlog.correct")}</>} onClose={onClose}
+    <Dialog size="md" title={<><Pencil size={18} /> {t("dlog.correct")}</>} onClose={onClose}
       footer={<>
         <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
-        <Button disabled={tooShort || busy} title={tooShort ? t("dlog.reasonNeeded") : undefined} onClick={save}>{t("dlog.saveCorrection")}</Button>
+        <Button disabled={tooShort} title={tooShort ? t("dlog.reasonNeeded") : undefined} onClick={() => onStart(reason.trim())}>{initial ? t("dlog.fixSaveReason") : t("dlog.fixStart")}</Button>
       </>}>
       <div className="m-form">
-        <Field label={t("dlog.correctWhat")} wide>
-          <Select value={target} onChange={choose} options={[
-            ...crewTargets.map((c) => ({ value: `crew:${c.company.companyId}`, label: fmt(t("dlog.correctCrew"), { company: c.company.companyName }) })),
-            { value: "notes", label: t("dlog.notes") },
-            { value: "siteConditions", label: t("dlog.siteConditions") }
-          ]} />
-        </Field>
-        {chosen ? (
-          <div className="m-dlog-wide-field">
-            <CrewEditor t={t} rows={rows} setRows={setRows} />
-            <div style={{ marginTop: 8 }}><Field label={t("dlog.crewNotes")} wide><textarea className="m-input" value={crewNotes} onChange={(e) => setCrewNotes(e.target.value)} /></Field></div>
-          </div>
-        ) : target === "notes" ? (
-          <Field label={t("dlog.notes")} wide><textarea className="m-input" value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
-        ) : (
-          <Field label={t("dlog.siteConditions")} wide>
-            <Select value={site} onChange={setSite} placeholder={t("dlog.siteChoose")} options={SITE_CONDITIONS.map((s) => ({ value: s, label: t(`dlog.site.${s}` as TranslationKey) }))} />
-          </Field>
-        )}
+        <p className="m-small m-muted" style={{ margin: 0, gridColumn: "1 / -1" }}>{t("dlog.fixIntro")}</p>
         <Field label={t("dlog.reasonLabel")} wide hint={tooShort ? t("dlog.reasonMin") : undefined}>
-          <textarea className="m-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("dlog.reasonHint")} />
+          <textarea className="m-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("dlog.reasonHint")} autoFocus />
         </Field>
       </div>
     </Dialog>

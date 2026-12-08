@@ -44,6 +44,11 @@
       "isArray": true
     },
     {
+      "name": "places",
+      "type": "Place",
+      "isArray": true
+    },
+    {
       "name": "changeOrderApprover",
       "type": "String",
       "isArray": false

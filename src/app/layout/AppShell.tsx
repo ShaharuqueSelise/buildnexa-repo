@@ -1,11 +1,13 @@
 // The app shell, as in the demo app (mock/src/mock/MockApp.tsx): grouped sidebar filtered by the
 // person's role on the current project, top bar with the project switcher, search (R2), the bell
 // and the user menu. Hiding a menu item is never the only control: pages and Functions check too.
-import { ClipboardList, Eye, Menu, PanelLeft, RefreshCw } from "lucide-react";
+import { Eye, Menu, PanelLeft, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 import { SkNav } from "./ShellSkeleton";
+import { BrandMark, BrandWord } from "../../shared/m/Brand";
 import { NAV_GROUPS, navItemFor, navItems, visibleModules } from "./navItems";
 import { NotificationsMenu } from "./NotificationsMenu";
 import { UserMenu } from "./UserMenu";
@@ -19,6 +21,7 @@ import { punchOnMe, usePunchList } from "../../features/punch/punchApi";
 import { todayIso } from "../../lib/workdays";
 import { useQueryClient } from "@tanstack/react-query";
 import { cx } from "../../shared/m/ui";
+import { setProjectLocale } from "../../lib/region";
 
 const COLLAPSED_KEY = "buildnexa:sidebar-collapsed";
 
@@ -58,6 +61,9 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
   const { roles, myRole, isAdmin, isPlatformAdmin, platformOnly, query, project, myUserId } = useProjects();
+  // Dates and money everywhere follow the project's number/date format (Project settings › General).
+  useEffect(() => { setProjectLocale(project?.locale); }, [project?.locale]);
+  // Due labels on every page count the project's working days (Project settings › Working days).
   const unread = useNotifications().data?.unread ?? 0;
   // RFIs waiting on me in the current project (the same list the RFI page uses, so one call).
   const rfiList = useRfiList(myRole ? project?.ItemId : undefined);
@@ -108,8 +114,8 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
       {phone && menuOpen ? <div className="m-side-scrim" onClick={() => setMenuOpen(false)} aria-hidden="true" /> : null}
       <aside className={cx("m-side", !phone && collapsed && "m-side-collapsed", phone && menuOpen && "m-side-open")} aria-hidden={phone && !menuOpen ? true : undefined}>
         <a className="m-side-brand" href={startPath} onClick={(e) => { e.preventDefault(); onNavigate(startPath); }} style={{ textDecoration: "none" }}>
-          <span className="m-logo"><ClipboardList size={18} /></span>
-          <div>{t("app.name")}<small>{t("app.tagline")}</small></div>
+          <BrandMark size={26} className="m-logo" />
+          <div><BrandWord /><small>{t("app.tagline")}</small></div>
         </a>
         <nav>
           {/* Until roles are known the menu would grow item by item, so show grey rows instead. */}
@@ -129,7 +135,7 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
                   >
                     <item.icon size={17} />
                     <span>{t(item.labelKey)}</span>
-                    {counts[item.href] ? <em className="m-side-count">{counts[item.href]}</em> : item.phase ? <em className="m-side-phase">P{item.phase}</em> : null}
+                    {counts[item.href] ? <em className="m-side-count">{counts[item.href]}</em> : item.phase ? <em className="m-side-phase">R{item.phase}</em> : null}
                   </a>
                 ))}
               </div>
@@ -155,6 +161,7 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
           )}
           <div className="m-top-spacer" />
           <LanguageSwitcher />
+          <ThemeSwitcher />
           <NotificationsMenu onNavigate={onNavigate} />
           <UserMenu onNavigate={onNavigate} />
         </header>

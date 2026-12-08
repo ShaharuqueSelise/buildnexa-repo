@@ -1,6 +1,6 @@
 // Every page in the sidebar, grouped as in the demo app (mock/src/mock/MockApp.tsx ROUTES), and
 // who may open it (mock/src/mock/data.ts ROLE_MODULES, from the PRD permissions matrix).
-// Modules that are not built yet stay listed with the phase that builds them
+// Modules that are not built yet stay listed with the release that builds them
 // (docs/PROJECT_PHASES.md); their page says so.
 import {
   Building2, CalendarDays, ClipboardCheck, FileQuestion, FileStack, FolderOpen, Home, Images, Inbox, LayoutGrid, LineChart,
@@ -22,7 +22,7 @@ export type NavItem = {
   icon: LucideIcon;
   module: ModuleKey;
   group: NavGroup;
-  /** The phase that builds it; absent when the page is real. */
+  /** The release that builds it (shown as R2, R3...); absent when the page is real. */
   phase?: 2 | 3 | 4 | 5;
 };
 

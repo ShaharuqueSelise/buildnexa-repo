@@ -22,11 +22,13 @@ import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/funct
 import { projectCan } from "../../lib/permissions";
 import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
-import { tradesOfProject, useWorkspace } from "../projects/projectsApi";
+import { placesOfProject, tradesOfProject, useWorkspace } from "../projects/projectsApi";
 import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
 import { tradeCodeOf } from "../../lib/trades";
 import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
 import type { TradeCategory } from "../../lib/trades";
+import type { Place } from "../../lib/places";
+import { deviceTimeZone } from "../../lib/region";
 
 export type PunchStatus = "open" | "inProgress" | "readyForReview" | "closed" | "void";
 export type PunchPriority = "low" | "normal" | "high";
@@ -49,6 +51,8 @@ export type PunchRow = {
   priority: PunchPriority;
   trade?: string;
   location?: string;
+  /** A place code from Project settings › Places (Block E, Part 1); the name is looked up when shown. */
+  placeCode?: string;
   dueDate?: string;
   /** The handover checklist (Block A, Part 2); unset or empty = none. */
   checklist?: ChecklistEntry[] | null;
@@ -103,6 +107,8 @@ export type PunchList = {
   trades: TradeCategory[];
   /** Checklist templates from Project settings (the GC applies one to an item). */
   checklistTemplates: ChecklistTemplate[];
+  /** The project's Building › Level › Room tree (Project settings › Places); empty = none. */
+  places?: Place[];
   suggestions: { titles: string[]; locations: string[]; lastCompanyId: string };
   items: PunchRow[];
 };
@@ -156,6 +162,7 @@ export type PunchInput = {
   description?: string;
   priority: PunchPriority;
   location?: string;
+  placeCode?: string;
   dueDate?: string;
   /** A trade code from the project's list (PunchList.trades); empty = the company's trade, if it maps. */
   trade?: string;
@@ -183,7 +190,7 @@ const rowsKey = (projectId?: string) => [...listKey(projectId), "rows"];
 
 // The stored fields (functions/punch ITEM_FIELDS without the tag, request id and notice flags).
 const ROW_FIELDS =
-  "ItemId projectId number seq version title description status priority trade location dueDate " +
+  "ItemId projectId number seq version title description status priority trade location placeCode dueDate " +
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt " +
   "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason checklist { id text done doneByUserId doneByName doneAt }";
@@ -206,7 +213,7 @@ async function loadRows(projectId: string): Promise<StoredRow[]> {
 /** Today in the project's timezone, as the Function counts it. */
 function todayIn(timeZone?: string): string {
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return new Intl.DateTimeFormat("en-CA", { timeZone: timeZone || deviceTimeZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   } catch {
     return todayIso();
   }
@@ -292,6 +299,8 @@ function mergeList(rows: StoredRow[], c: StaffContext, fn: PunchList | undefined
     companies: fn?.companies ?? companiesOf(c.team.filter((m) => m.projectId === c.project.ItemId && m.status === "active"), c.companies, trades),
     trades,
     checklistTemplates: fn?.checklistTemplates ?? (c.project.settings?.punchChecklists ?? []).filter((tp) => tp && tp.id && tp.items?.length),
+    // The place tree is in the workspace read too, so the staff path has it before the Function answers.
+    places: fn?.places ?? placesOfProject(c.project),
     suggestions: suggestionsOf(items, c.myUserId),
     items
   };
@@ -560,15 +569,20 @@ export function usePunchPhotoQueue(projectId?: string) {
       );
     }
   }, [mine, projectId, queryClient]);
-  const byItem = new Map<string, { uploading: number; failed: string[]; before: number; after: number }>();
+  // previews: the photo on this device while it travels (the server copy shows after the re-read),
+  // so an after photo isn't an empty "uploading" box for the ~60 s a queued Function run takes.
+  const byItem = new Map<string, { uploading: number; failed: string[]; before: number; after: number; previews: { before: string[]; after: string[] } }>();
   for (const x of mine) {
     if (x.state === "done" && !settling.has(x.id)) continue;
     const id = x.options.link!.id;
     const link = x.options.link!;
     const role = link.type === "punchItem" ? link.role : "before";
-    const s = byItem.get(id) ?? { uploading: 0, failed: [], before: 0, after: 0 };
+    const s = byItem.get(id) ?? { uploading: 0, failed: [], before: 0, after: 0, previews: { before: [], after: [] } };
     if (x.state === "failed") s.failed.push(x.id);
-    else s.uploading += 1;
+    else {
+      s.uploading += 1;
+      if (x.localUrl) s.previews[role].push(x.localUrl);
+    }
     s[role] += 1;
     byItem.set(id, s);
   }

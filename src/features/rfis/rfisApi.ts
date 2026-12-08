@@ -32,6 +32,8 @@ export type RfiRow = {
   priority?: "low" | "normal" | "high";
   discipline?: string;
   location?: string;
+  /** A place code from Project settings › Places (Block E, Part 1). */
+  placeCode?: string;
   dueDate?: string;
   managerUserId?: string;
   assigneeUserIds?: string[];
@@ -118,6 +120,7 @@ export type RfiInput = {
   priority: "low" | "normal" | "high";
   discipline: string;
   location: string;
+  placeCode?: string;
   dueDate: string;
   assigneeUserIds: string[];
   distributionUserIds: string[];
@@ -138,7 +141,7 @@ const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.rf
 // The same fields the Function's list returns (functions/rfis RFI_FIELDS, without the tag and the
 // request id), so both paths give the screens the same rows.
 const RFI_LIST_FIELDS =
-  "ItemId projectId number seq version subject question suggestedAnswer status priority discipline location dueDate " +
+  "ItemId projectId number seq version subject question suggestedAnswer status priority discipline location placeCode dueDate " +
   "managerUserId assigneeUserIds distributionUserIds ballInCourtUserId ballInCourtCompanyId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt openedDate answeredDate closedDate closedByUserId " +
   "officialResponseId officialAnswerText costImpact scheduleImpact costImpactAmount scheduleImpactDays internalNote " +

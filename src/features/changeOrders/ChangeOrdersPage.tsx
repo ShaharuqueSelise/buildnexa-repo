@@ -22,6 +22,7 @@ import { money, signed } from "../budget/budgetApi";
 import { CO_ORIGINS, CO_STATUSES, coTotal, coUploadLinks, mayViewChangeOrders, refusalText, useChangeOrder, useChangeOrderAction, useChangeOrderList } from "./changeOrdersApi";
 import type { ChangeOrderRow, CoDetail, CoList, CoOrigin, CoStatus, CoType, SaveInput } from "./changeOrdersApi";
 import "./ChangeOrdersPage.css";
+import { uiLocale } from "../../lib/region";
 
 type T = (key: TranslationKey, fallback?: string) => string;
 type Nav = { onNavigate: (path: string) => void; params?: string[]; search?: string };
@@ -29,7 +30,7 @@ type Toast = (text: string, tone?: ToastTone) => void;
 
 const typeKey = (type: CoType): TranslationKey => (type === "owner" ? "co.type.owner" : "co.type.internal");
 const originKey = (o: CoOrigin): TranslationKey => `co.origin.${o}` as TranslationKey;
-const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
+const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
 export function ChangeOrdersPage({ onNavigate, params = [], search }: Nav) {
   const { t } = useT();
@@ -76,7 +77,7 @@ function CoLogPage({ project, onNavigate, search }: { project: ProjectRow } & Na
   if (list.isLoading) return <SkeletonPage kind="table" label={t("common.loading")} />;
   if (list.error || !list.data) return <div><PageTitle title={t("co.title")} /><Note tone="danger">{refusalText(list.error, t("common.error"))}</Note></div>;
   const data = list.data;
-  const currency = data.budget?.currency ?? "EUR";
+  const currency = data.budget?.currency || project.currency || "EUR";
   const cos = data.changeOrders;
   const isOwner = data.ownerOnly;
   const statuses = CO_STATUSES.filter((s) => !isOwner || s !== "draft");
@@ -197,7 +198,7 @@ function CoDialog({ project, list, existing, onClose, onDone, toast }: { project
   const { t } = useT();
   const act = useChangeOrderAction(project.ItemId);
   const rfis = useRfiList(project.ItemId);
-  const currency = list.budget?.currency ?? "EUR";
+  const currency = list.budget?.currency || project.currency || "EUR";
   const codes = list.costCodes;
   const [title, setTitle] = useState(existing?.title ?? "");
   const [type, setType] = useState<CoType>(existing?.type ?? "owner");
@@ -376,7 +377,7 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
   }
   const d: CoDetail = detail.data;
   const co = d.changeOrder;
-  const currency = d.budget?.currency ?? "EUR";
+  const currency = d.budget?.currency || project.currency || "EUR";
   const can = co.can;
   const run = (body: Parameters<typeof act.mutate>[0], done?: (d: CoDetail) => void) =>
     act.mutate(body, { onSuccess: (x) => done?.(x), onError: (e) => toast(refusalText(e, t("common.error")), "warn") });

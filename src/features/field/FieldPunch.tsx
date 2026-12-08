@@ -23,8 +23,12 @@ import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
 import type { MentionPerson } from "../punch/Mentions";
 import { DueLabel } from "../rfis/RfisPage";
 import { fmtShortDate } from "../projects/ProjectsPage";
+import { placeTexts, placesOf } from "../../lib/places";
+import { SuggestInput } from "../../shared/m/SuggestInput";
+import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
+import { refreshDrawings } from "../drawings/drawingsApi";
 import { AppBar, PunchLine, fmtWhen, live, sortByDue, toVerify } from "./fieldUi";
-import type { Ctx } from "./fieldUi";
+import type { Ctx, FieldPin } from "./fieldUi";
 import { SkCardList, SkRows } from "../../shared/m/Skeleton";
 
 // ---------- the list ----------
@@ -91,7 +95,9 @@ export function PunchTab({ ctx }: { ctx: Ctx }) {
 
 // ---------- 3-tap capture ----------
 
-export function CaptureScreen({ ctx }: { ctx: Ctx }) {
+/** The 3-tap capture. Started from a spot on a sheet (`pin`), the item is pinned there and the
+ *  photo is optional, as on the desktop; it goes back to the sheet after saving. */
+export function CaptureScreen({ ctx, pin }: { ctx: Ctx; pin?: FieldPin }) {
   const { t, project } = ctx;
   const queryClient = useQueryClient();
   const list = usePunchList(project.ItemId);
@@ -101,7 +107,12 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
   const [title, setTitle] = useState("");
   const [typed, setTyped] = useState("");
   const [location, setLocation] = useState<string | null>(null);
+  // The place from the project's tree; the last one chosen on this phone is suggested again.
+  const placeKey = `bnx.fld.place.${project.ItemId}`;
+  const [placeCode, setPlaceCodeState] = useState<string>(() => localStorage.getItem(placeKey) ?? "");
+  const setPlaceCode = (code: string) => { setPlaceCodeState(code); try { localStorage.setItem(placeKey, code); } catch { /* private mode */ } };
   const [editLocation, setEditLocation] = useState(false);
+  const [noPhoto, setNoPhoto] = useState(false);
   const [taps, setTaps] = useState(0);
   const [startedAt] = useState(() => Date.now());
   const data = list.data;
@@ -112,8 +123,11 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
   }
   if (!data.can.create) return <>{bar()}<div className="fld-body"><Note tone="warn">{t("punch.createWhy")}</Note></div></>;
 
-  const step = !file ? 0 : !title ? 1 : 2;
+  const step = !file && !(pin && noPhoto) ? 0 : !title ? 1 : 2;
   const place = location ?? data.suggestions.locations[0] ?? "";
+  const places = placesOf(data.places);
+  const chosenPlace = places.some((p) => p.code === placeCode) ? placeCode : "";
+  const whereText = places.length ? placeLabel(chosenPlace, place, places) : place;
   const companies: PunchCompany[] = [...data.companies].sort((a, b) => Number(b.companyId === data.suggestions.lastCompanyId) - Number(a.companyId === data.suggestions.lastCompanyId));
 
   const pick = (f?: File) => {
@@ -131,13 +145,18 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
     setTaps((n) => n + 1);
   };
   const save = (c: PunchCompany) => {
-    if (!file || !title) return;
+    if ((!file && !pin) || !title) return;
     const secs = Math.round((Date.now() - startedAt) / 1000);
-    createPunch(queryClient, project.ItemId, { title, priority: "normal", location: place.trim() || undefined, dueDate: data.defaultDueDate || undefined, assigneeCompanyId: c.companyId }, c.companyName, file)
-      .then((d) => ctx.toast(fmt(t("punch.savedToast"), { number: d.item.number, company: d.item.assigneeCompanyName ?? c.companyName })))
+    createPunch(queryClient, project.ItemId, { title, priority: "normal", location: place.trim() || undefined, placeCode: chosenPlace || undefined, dueDate: data.defaultDueDate || undefined, assigneeCompanyId: c.companyId, pin: pin ? { sheetId: pin.sheetId, revisionIndex: pin.revisionIndex, x: pin.x, y: pin.y } : undefined }, c.companyName, file ?? undefined)
+      .then((d) => {
+        if (pin) refreshDrawings(queryClient, project.ItemId, [pin.sheetId]);
+        ctx.toast(fmt(t("punch.savedToast"), { number: d.item.number, company: d.item.assigneeCompanyName ?? c.companyName }));
+      })
       .catch((e) => ctx.toast(refusalText(e, t("punch.sendFailed")), "warn"));
     ctx.toast(fmt(t("fld.savingIn"), { taps: taps + 1, secs }));
-    ctx.leaveTo("punch");
+    // From a sheet: back to it, where the new pin shows once the item is saved.
+    if (pin) ctx.back();
+    else ctx.leaveTo("punch");
   };
 
   return (
@@ -147,18 +166,24 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
         <input ref={input} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
         <div className="fld-steps" aria-hidden="true">{[0, 1, 2].map((i) => <i key={i} className={cx(i <= step && "fld-step-on")} />)}</div>
 
+        {pin ? <div className="fld-pinned"><MapPin size={16} /> {fmt(t("fld.pinnedOn"), { label: pin.label })}</div> : null}
         {step === 0 ? (
-          <button type="button" className="fld-viewfinder" onClick={() => input.current?.click()}>
-            <Camera size={34} />
-            <b>{t("punch.takePhoto")}</b>
-            <span>{t("punch.takePhotoHint")}</span>
-            <i className="fld-shutter" />
-          </button>
-        ) : (
+          <>
+            <button type="button" className="fld-viewfinder" onClick={() => input.current?.click()}>
+              <Camera size={34} />
+              <b>{t("punch.takePhoto")}</b>
+              <span>{t("punch.takePhotoHint")}</span>
+              <i className="fld-shutter" />
+            </button>
+            {pin ? <button type="button" className="fld-link fld-skip" onClick={() => { setNoPhoto(true); setTaps((n) => n + 1); }}>{t("fld.skipPhoto")}</button> : null}
+          </>
+        ) : file ? (
           <div className="fld-shot">
             {preview ? <img src={preview} alt="" /> : <span className="fld-shot-none"><Camera size={22} />{file?.name}</span>}
             <button type="button" className="fld-shot-retake" onClick={() => input.current?.click()}><RotateCcw size={14} /> {t("punch.retake")}</button>
           </div>
+        ) : (
+          <button type="button" className="fld-link" onClick={() => input.current?.click()}><Camera size={14} /> {t("fld.addPhotoAnyway")}</button>
         )}
 
         {step === 1 ? (
@@ -176,14 +201,16 @@ export function CaptureScreen({ ctx }: { ctx: Ctx }) {
           <div className="fld-step">
             <button type="button" className="fld-card fld-summary" onClick={() => { setTitle(""); setTyped(title); }}>
               <b>{title}</b>
-              <span className="fld-muted">{[place || t("fld.noLocation"), fmt(t("fld.dueOn"), { date: data.defaultDueDate ? fmtShortDate(data.defaultDueDate) : "—" }), t("punch.priority.normal")].join(" · ")}</span>
+              <span className="fld-muted">{[whereText || t("fld.noLocation"), fmt(t("fld.dueOn"), { date: data.defaultDueDate ? fmtShortDate(data.defaultDueDate) : "—" }), t("punch.priority.normal")].join(" · ")}</span>
             </button>
             {editLocation ? (
-              <input className="m-input fld-input" autoFocus value={place} onChange={(e) => setLocation(e.target.value)} placeholder={t("punch.locationPh")} list="fld-locations" maxLength={120} onBlur={() => setEditLocation(false)} />
+              <>
+                {places.length ? <PlacePicker places={places} value={chosenPlace} onChange={setPlaceCode} placeholder={t("common.placePh")} className="fld-input" autoFocus /> : null}
+                <SuggestInput className="fld-input" autoFocus={!places.length} value={place} onChange={setLocation} suggestions={data.suggestions.locations} exclude={placeTexts(places)} placeholder={t("punch.locationPh")} maxLength={120} onBlur={() => setEditLocation(false)} />
+              </>
             ) : (
-              <button type="button" className="fld-link" onClick={() => setEditLocation(true)}><MapPin size={14} /> {t("fld.changeLocation")}</button>
+              <button type="button" className="fld-link" onClick={() => setEditLocation(true)}><MapPin size={14} /> {t(places.length ? "fld.changePlace" : "fld.changeLocation")}</button>
             )}
-            <datalist id="fld-locations">{data.suggestions.locations.map((x) => <option key={x} value={x} />)}</datalist>
             <h3>{t("fld.assignTo")}</h3>
             {companies.length ? (
               <div className="fld-chips">
@@ -290,7 +317,7 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
 
         <h2 className="fld-item-title">{p.title}</h2>
         <div className="fld-muted fld-item-meta">
-          {[p.location, p.assigneeCompanyName].filter(Boolean).join(" · ")}{p.location || p.assigneeCompanyName ? " · " : ""}
+          {[placeLabel(p.placeCode, p.location, placesOf(list.data?.places)), p.assigneeCompanyName].filter(Boolean).join(" · ")}{p.placeCode || p.location || p.assigneeCompanyName ? " · " : ""}
           <DueLabel due={p.dueDate} done={!PUNCH_ACTIVE.includes(p.status)} today={d.today} t={t} />
         </div>
         {p.status === "inProgress" && p.lastRejectReason ? <Note tone="warn"><b>{t("punch.sentBackBecause")}</b> {p.lastRejectReason}</Note> : null}
@@ -302,7 +329,7 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
         {q?.failed.length ? <button type="button" className="fld-big fld-secondary fld-big-sm" onClick={() => q.failed.forEach(retryPhoto)}><RefreshCw size={16} /> {t("punch.retryPhoto")}</button> : null}
 
         {d.pin ? (
-          <button type="button" className="fld-row fld-row-card" onClick={() => onNavigate(`/drawings/${encodeURIComponent(d.pin!.sheetId)}?pin=${encodeURIComponent(d.pin!.pinId)}`)}>
+          <button type="button" className="fld-row fld-row-card" onClick={() => ctx.open({ kind: "sheet", id: d.pin!.sheetId, pin: d.pin!.pinId })}>
             <MapPin size={20} />
             <span className="fld-row-main"><b>{d.pin.sheetNumber}{d.pin.sheetTitle ? ` · ${d.pin.sheetTitle}` : ""}</b><small>{t("punch.openSheet")}</small></span>
           </button>

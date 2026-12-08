@@ -421,6 +421,8 @@ photo("ph-done", { linkedRecordId: "log-done", linkedRecordNumber: "2026-11-25" 
 photo("ph-void", { isVoided: true });
 photo("ph-rfi", { linkedRecordType: "rfi", linkedRecordId: "rfi-gc" });
 photo("ph-orphan", { linkedRecordId: "log-dup" });
+photo("ph-punch", { linkedRecordType: "punchItem", linkedRecordId: "pi-sub", linkedRecordNumber: "PI-001" });
+photo("ph-rfi-void", { linkedRecordType: "rfi", linkedRecordId: "rfi-void", linkedRecordNumber: "RFI-003" });
 let photoPin;
 
 await test("log photo pins: who may pin which photo; one live pin per photo; also on a submitted log", async () => {
@@ -432,7 +434,7 @@ await test("log photo pins: who may pin which photo; one live pin per photo; als
   expect(r.pin.type === "photo" && r.pin.recordId === "ph-gc" && r.pin.title === "Cracked slab" && r.pin.logDate === "2026-11-26" && r.pin.logId === "log-draft", JSON.stringify(r.pin));
   expect(r.pin.thumbUrl && r.pin.previewUrl && r.pin.closed === false && r.pin.canMove, "thumbnail links and own pin");
   refused(await call("pm", { action: "pin", ...at, x: 0.1, y: 0.1, recordId: "ph-gc" }), "ALREADY_PINNED", "one live pin per photo");
-  for (const [id, why] of [["ph-void", "removed photo"], ["ph-rfi", "not a log photo"], ["ph-orphan", "duplicate log"], ["nope", "unknown"]]) {
+  for (const [id, why] of [["ph-void", "removed photo"], ["ph-orphan", "duplicate log"], ["ph-rfi-void", "photo of a voided RFI"], ["nope", "unknown"]]) {
     refused(await call("supt", { action: "pin", ...at, x: 0.1, y: 0.1, recordId: id }), "NOT_FOUND", why);
   }
   refused(await call("owner", { action: "pin", ...at, x: 0.1, y: 0.1, recordId: "ph-done" }), "NOT_ALLOWED", "owner");
@@ -472,6 +474,26 @@ await test("log photo pins follow the photo's visibility and aren't counted as o
   ph.isVoided = true;
   expect(photosOf(await call("pm", { action: "sheet", sheetId: a.ItemId })) === "ph-gc,ph-sub", "removed photo's pin is gone");
   ph.isVoided = false;
+});
+
+await test("RFI and punch item photos are pinned too, seen as the photo is, with history on the record", async () => {
+  const b = sheetBy("A-102");
+  const at = { sheetId: b.ItemId, revisionIndex: b.currentRevisionIndex, recordType: "photo" };
+  const r = await call("supt", { action: "pin", ...at, x: 0.2, y: 0.3, recordId: "ph-rfi" });
+  ok(r, "supt pins an RFI photo");
+  expect(r.pin.type === "photo" && r.pin.linkType === "rfi" && r.pin.linkNumber === "RFI-002" && r.pin.linkTitle === "Pump spec" && r.pin.logDate === "" && r.pin.linkId === "rfi-gc", JSON.stringify(r.pin));
+  ok(await call("supt", { action: "pin", ...at, x: 0.6, y: 0.6, recordId: "ph-punch" }), "supt pins a punch item photo");
+  refused(await call("pm", { action: "pin", ...at, x: 0.1, y: 0.1, recordId: "ph-rfi" }), "ALREADY_PINNED", "one live pin per RFI photo");
+  expect(mine("ActivityEvent").some((e) => e.recordType === "rfi" && e.recordId === "rfi-gc" && e.action === "photoPinned" && e.summary === "SUPT pinned a photo on A-102"), "history on the RFI");
+  expect(mine("ActivityEvent").some((e) => e.recordType === "punchItem" && e.recordId === "pi-sub" && e.action === "photoPinned"), "history on the punch item");
+  expect(mine("ActivityEvent").some((e) => e.recordType === "sheet" && e.summary === `SUPT pinned a photo (RFI-002) on A-102 rev ${b.currentRevisionLabel}`), "sheet history names the RFI");
+  const photosOf = (x) => x.pins.filter((p) => p.type === "photo").map((p) => p.recordId).sort().join(",");
+  const view = (u) => call(u, { action: "sheet", sheetId: b.ItemId });
+  expect(photosOf(await view("pm")) === "ph-punch,ph-rfi", "pm sees both");
+  expect(photosOf(await view("design")) === "ph-punch,ph-rfi", "designer sees RFI and punch photos (photo.view)");
+  expect(photosOf(await view("sub")) === "ph-punch", "sub sees the photo of their punch item, not the RFI they can't open");
+  const chips = await call("sub", { action: "photoPins", photoIds: ["ph-rfi", "ph-punch"] });
+  expect(Object.keys(chips.pins).join(",") === "ph-punch", JSON.stringify(chips));
 });
 
 await test("log photo pins: move and remove with history on the log; a new revision tells nobody", async () => {
