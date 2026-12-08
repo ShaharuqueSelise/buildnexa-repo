@@ -37,19 +37,19 @@ import type { T, Toast } from "./DrawingsPage";
 import { SkeletonPage } from "../../shared/m/Skeleton";
 import { uiLocale } from "../../lib/region";
 
-const PAPER_W = 1200; // the page's width on the stage at 100 %; its height follows the page size
+export const PAPER_W = 1200; // the page's width on the stage at 100 %; its height follows the page size
 const RFI_TONE: Record<string, Tone> = { draft: "gray", open: "blue", answered: "amber", closed: "green" };
 const PUNCH_TONE: Record<string, Tone> = { open: "blue", inProgress: "amber", readyForReview: "purple", closed: "green" };
 const PIN_COLOR = { rfi: "#2563eb", punchItem: "#ea580c", photo: "#0d9488" } as const;
-const isPunch = (p: SheetPin) => p.type === "punchItem";
-const isPhoto = (p: SheetPin) => p.type === "photo";
-const toneOf = (p: SheetPin): Tone => (isPhoto(p) ? "teal" : (isPunch(p) ? PUNCH_TONE : RFI_TONE)[p.status] ?? "gray");
-const statusOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.badge") : t((isPunch(p) ? `punch.status.${p.status}` : `rfi.status.${p.status}`) as never) || p.status);
+export const isPunch = (p: SheetPin) => p.type === "punchItem";
+export const isPhoto = (p: SheetPin) => p.type === "photo";
+export const toneOf = (p: SheetPin): Tone => (isPhoto(p) ? "teal" : (isPunch(p) ? PUNCH_TONE : RFI_TONE)[p.status] ?? "gray");
+export const statusOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.badge") : t((isPunch(p) ? `punch.status.${p.status}` : `rfi.status.${p.status}`) as never) || p.status);
 const labelOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.label") : p.number || t(isPunch(p) ? "drw.v.newPunch" : "drw.v.draftRfi"));
 /** "a site photo" for photo pins in toasts, the record number for the rest. */
 const nameOf = (t: T, p: SheetPin) => (isPhoto(p) ? t("drw.photo.aPhoto") : p.number);
 /** Where a photo pin's photo belongs: "Log Mon 24 Nov", or "On RFI-002" for an RFI or punch item photo. */
-const photoWhere = (t: T, p: SheetPin) => (p.logDate ? fmt(t("drw.photo.logOf"), { date: dayOf(p.logDate) }) : p.linkNumber ? fmt(t("drw.photo.onRecord"), { number: p.linkNumber }) : "");
+export const photoWhere = (t: T, p: SheetPin) => (p.logDate ? fmt(t("drw.photo.logOf"), { date: dayOf(p.logDate) }) : p.linkNumber ? fmt(t("drw.photo.onRecord"), { number: p.linkNumber }) : "");
 const dayOf = (iso?: string) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString(uiLocale(), { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
 const whenOf = (iso?: string) => (iso ? new Date(iso).toLocaleString(uiLocale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
@@ -57,12 +57,12 @@ type View = { s: number; tx: number; ty: number };
 type SideTab = "revisions" | "changes" | "pins" | "info";
 
 const query = () => new URLSearchParams(window.location.search);
-const aspect = (r?: Revision) => (r && r.pageWidthPt > 0 ? r.pageHeightPt / r.pageWidthPt : 0);
-const onRevision = (p: SheetPin, index: number) => p.fromRevisionIndex <= index && (!p.toRevisionIndex || index <= p.toRevisionIndex);
+export const aspect = (r?: Revision) => (r && r.pageWidthPt > 0 ? r.pageHeightPt / r.pageWidthPt : 0);
+export const onRevision = (p: SheetPin, index: number) => p.fromRevisionIndex <= index && (!p.toRevisionIndex || index <= p.toRevisionIndex);
 const digitsOf = (number: string) => number.replace(/^\D+-0*/, "") || "?";
 
 // ---------- the PDF on a canvas ----------
-function PdfSheet({ url, paperW, paperH, scale, t }: { url: string; paperW: number; paperH: number; scale: number; t: T }) {
+export function PdfSheet({ url, paperW, paperH, scale, t }: { url: string; paperW: number; paperH: number; scale: number; t: T }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy>();
   const [pct, setPct] = useState(0);
@@ -150,7 +150,7 @@ function PdfSheet({ url, paperW, paperH, scale, t }: { url: string; paperW: numb
   );
 }
 
-function PinMarker({ pin, selected, scale, paperW, paperH, warn, onSelect }: {
+export function PinMarker({ pin, selected, scale, paperW, paperH, warn, onSelect }: {
   pin: SheetPin; selected: boolean; scale: number; paperW: number; paperH: number; warn: boolean; onSelect: () => void;
 }) {
   return (

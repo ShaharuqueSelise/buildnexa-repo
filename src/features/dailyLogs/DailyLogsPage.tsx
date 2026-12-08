@@ -483,7 +483,7 @@ function MonthCalendar({ t, ym, setYm, today, selected, days, byDate, stateOf, o
 
 // ---------- contributors ----------
 // "Remind" sends the company's people on the project a bell + email (the server allows one an hour).
-const REMIND_EVERY_MS = 60 * 60 * 1000;
+export const REMIND_EVERY_MS = 60 * 60 * 1000;
 function Contributors({ ctx, detail }: { ctx: Ctx; detail: LogDetail }) {
   const { t } = ctx;
   const action = useLogAction(ctx.projectId, detail.date);
@@ -959,7 +959,7 @@ const CARD: Record<RowSectionKey, { title: TranslationKey; fields: FieldDef[] }>
 
 type AnyRow = Record<string, unknown>;
 
-function rowLine(t: T, section: RowSectionKey, r: AnyRow): ReactNode {
+export function rowLine(t: T, section: RowSectionKey, r: AnyRow): ReactNode {
   const s = (k: string) => (r[k] === undefined || r[k] === null || r[k] === "" ? "" : String(r[k]));
   switch (section) {
     case "equipment":
