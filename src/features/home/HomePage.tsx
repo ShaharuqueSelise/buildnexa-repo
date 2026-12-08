@@ -34,6 +34,8 @@ import { ViewPill } from "../submittals/submittalsUi";
 import { mayViewBudget, money as budgetMoney, useBudget } from "../budget/budgetApi";
 import { mayViewChangeOrders, useChangeOrderList } from "../changeOrders/changeOrdersApi";
 import "./Home.css";
+import { NoProjectStart, StartSteps } from "./GetStarted";
+import type { StartStep } from "./GetStarted";
 import { Sk, SkRows, SkeletonPage } from "../../shared/m/Skeleton";
 import { fmtMoney, uiLocale } from "../../lib/region";
 
@@ -70,7 +72,7 @@ const ACTIVITY_SHOWN = 2;
 export function HomePage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { t } = useT();
   const me = useCurrentUser();
-  const { project, myRole, isAdmin, seesCost, ws, query, myUserId } = useProjects();
+  const { project, myRole, isAdmin, seesCost, ws, query, myUserId, canEditTeam } = useProjects();
   const rfiList = useRfiList(myRole ? project?.ItemId : undefined);
   const seesPunch = Boolean(myRole) && myRole !== "design-reviewer";
   const punchList = usePunchList(seesPunch ? project?.ItemId : undefined);
@@ -91,14 +93,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   const [actScroll, setActScroll] = useState({ top: false, end: false });
 
   if (query.isLoading) return <SkeletonPage kind="home" label={t("shell.loading")} />;
-  if (!project) {
-    return (
-      <Panel>
-        <Empty icon={<HardHat size={28} />} title={t("prj.noneTitle")}>{isAdmin ? t("prj.noneCreate") : t("prj.noneAsk")}</Empty>
-        <div style={{ textAlign: "center" }}><Button variant="secondary" onClick={() => onNavigate("/projects")}>{t("nav.projects")}</Button></div>
-      </Panel>
-    );
-  }
+  if (!project) return <NoProjectStart onNavigate={onNavigate} />;
 
   const isOwner = myRole === "owner-viewer";
   const isSub = myRole === "field-user";
@@ -135,6 +130,12 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   const punch = punchList.data?.items ?? [];
   const punchLoading = punchList.isLoading && seesPunch;
   const subs = subList.data?.submittals ?? [];
+  // A project with nothing in it yet: the steps this person can take to get it going.
+  const startSteps: StartStep[] = [
+    ...(canEditTeam ? [{ title: t("start.p1.title"), text: t("start.p1.text"), done: team.length > 1, action: { label: t("dir.invite"), icon: <Users size={14} />, onClick: () => onNavigate("/directory") } }] : []),
+    ...(projectCan(myRole, "drawing.upload") ? [{ title: t("start.p2.title"), text: t("start.p2.text"), action: { label: t("nav.drawings"), icon: <FileStack size={14} />, onClick: () => onNavigate("/drawings") } }] : []),
+    ...(canCreateRfi ? [{ title: t("start.p3.title"), text: t("start.p3.text"), action: { label: t("home.newRfi"), icon: <Plus size={14} />, onClick: () => onNavigate("/rfis") } }] : [])
+  ];
   const subsLoading = subList.isLoading && Boolean(myRole);
   const mine: MineRow[] = [
     ...rfisOnMe(rfis, myUserId, today).map((r): MineRow => ({
@@ -207,9 +208,16 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
       ) : null}
 
       {!mineLoading && !rfiList.isError && rfis.length === 0 && punch.length === 0 && subs.length === 0 ? (
-        <Panel>
-          <Empty icon={<HardHat size={28} />} title={t("home.emptyTitle")}>{t("home.emptyText")}</Empty>
-        </Panel>
+        startSteps.length ? (
+          <Panel title={t("home.emptyTitle")}>
+            <p className="m-muted" style={{ margin: "-8px 0 8px" }}>{t("home.emptyText")}</p>
+            <StartSteps steps={startSteps} />
+          </Panel>
+        ) : (
+          <Panel>
+            <Empty icon={<HardHat size={28} />} title={t("home.emptyTitle")}>{t("home.emptyText")}</Empty>
+          </Panel>
+        )
       ) : null}
 
       <div className="m-grid m-grid-main">

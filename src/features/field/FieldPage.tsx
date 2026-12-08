@@ -5,10 +5,10 @@
 // apart. Not here, unlike the demo: the simulated network and upload queue panels (the real
 // connection is used), offline sheets and offline entry (R3) and installing as an app (R2).
 //
-// The tab and an open screen live in the address (?tab=punch, ?item=<id>, ?new=1), so a reload
-// keeps them and the phone's back button closes a screen.
-// Built: part 1 (the shell, Today), part 2 (Punch: list, 3-tap capture, item; FieldPunch.tsx).
-// Drawings, Log and More come in parts 3-5; until then each opens the module on the full site.
+// The tab and an open screen live in the address (?tab=punch, ?item=<id>, ?new=1, ?crew=<company>,
+// ?sheet=<id>), so a reload keeps them and the phone's back button closes a screen.
+// Parts: 1 the shell and Today; 2 Punch (FieldPunch.tsx); 3 Drawings (FieldDrawings.tsx); 4 the
+// daily log with "Speak your log" (FieldLog.tsx); 5 More (FieldMore.tsx).
 import { Bell, Camera, ChevronRight, ClipboardCheck, HardHat, Home, Map as MapIcon, Menu, Monitor, Smartphone } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
@@ -25,8 +25,11 @@ import { useLogDay } from "../dailyLogs/dailyLogsApi";
 import type { LogDetail } from "../dailyLogs/dailyLogsApi";
 import { COND_ICON } from "../dailyLogs/DailyLogsPage";
 import { AppBar, PunchLine, TAB_KEYS, myPunch } from "./fieldUi";
-import type { Ctx, Screen, Tab } from "./fieldUi";
+import type { Ctx, FieldPin, Screen, Tab } from "./fieldUi";
 import { CaptureScreen, ItemScreen, PunchTab } from "./FieldPunch";
+import { CrewScreen, LogTab } from "./FieldLog";
+import { DrawingsTab, SheetScreen } from "./FieldDrawings";
+import { MoreTab } from "./FieldMore";
 import "./Field.css";
 import { Sk, SkCardList } from "../../shared/m/Skeleton";
 
@@ -43,13 +46,45 @@ function readUrl(): { tab: Tab; screen: Screen } {
   const q = new URLSearchParams(window.location.search);
   const tab = TAB_KEYS.find((k) => k === q.get("tab")) ?? "today";
   const item = q.get("item");
-  return { tab, screen: item ? { kind: "item", id: item } : q.get("new") ? { kind: "capture" } : null };
+  const crew = q.get("crew");
+  const sheet = q.get("sheet");
+  return {
+    tab,
+    screen: item ? { kind: "item", id: item }
+      : q.get("new") ? { kind: "capture", pin: pinOf(q) }
+      : crew ? { kind: "crew", companyId: crew }
+      : sheet ? { kind: "sheet", id: sheet, pin: q.get("pin") ?? undefined }
+      : null
+  };
+}
+/** A capture started on a sheet keeps its spot in the address (psheet, prev, px, py, pl). */
+function pinOf(q: URLSearchParams): FieldPin | undefined {
+  const sheetId = q.get("psheet");
+  const revisionIndex = Number(q.get("prev"));
+  const x = Number(q.get("px"));
+  const y = Number(q.get("py"));
+  if (!sheetId || !Number.isFinite(revisionIndex) || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return undefined;
+  return { sheetId, revisionIndex, x, y, label: q.get("pl") ?? "" };
 }
 function urlOf(tab: Tab, screen: Screen) {
   const q = new URLSearchParams();
   if (tab !== "today") q.set("tab", tab);
   if (screen?.kind === "item") q.set("item", screen.id);
-  if (screen?.kind === "capture") q.set("new", "1");
+  if (screen?.kind === "capture") {
+    q.set("new", "1");
+    if (screen.pin) {
+      q.set("psheet", screen.pin.sheetId);
+      q.set("prev", String(screen.pin.revisionIndex));
+      q.set("px", screen.pin.x.toFixed(5));
+      q.set("py", screen.pin.y.toFixed(5));
+      q.set("pl", screen.pin.label);
+    }
+  }
+  if (screen?.kind === "crew") q.set("crew", screen.companyId);
+  if (screen?.kind === "sheet") {
+    q.set("sheet", screen.id);
+    if (screen.pin) q.set("pin", screen.pin);
+  }
   const s = q.toString();
   return `/field${s ? `?${s}` : ""}`;
 }
@@ -115,10 +150,14 @@ export function FieldPage({ onNavigate }: { onNavigate: (path: string) => void }
   } else {
     const ctx: Ctx = { t, project, myRole, myUserId, myCompanyName, today: todayIso(), isSub, isGc, seesPunch, photoQueue, setTab, open, back, leaveTo, toast, onNavigate };
     content = screen?.kind === "item" && seesPunch ? <ItemScreen key={screen.id} ctx={ctx} id={screen.id} />
-      : screen?.kind === "capture" && seesPunch ? <CaptureScreen ctx={ctx} />
+      : screen?.kind === "capture" && seesPunch ? <CaptureScreen ctx={ctx} pin={screen.pin} />
+      : screen?.kind === "crew" && seesPunch ? <CrewScreen key={screen.companyId} ctx={ctx} companyId={screen.companyId} />
+      : screen?.kind === "sheet" ? <SheetScreen key={screen.id} ctx={ctx} id={screen.id} pin={screen.pin} />
       : shownTab === "today" ? <TodayTab ctx={ctx} firstName={firstName} />
       : shownTab === "punch" ? <PunchTab ctx={ctx} />
-      : <LaterTab ctx={ctx} tab={shownTab} />;
+      : shownTab === "drawings" ? <DrawingsTab ctx={ctx} />
+      : shownTab === "log" ? <LogTab ctx={ctx} />
+      : <MoreTab ctx={ctx} />;
   }
 
   return (
@@ -251,30 +290,5 @@ function LogCard({ ctx, day, loading, failed }: { ctx: Ctx; day?: LogDetail; loa
       ) : null}
       {line}
     </button>
-  );
-}
-
-// ---------- tabs still to build ----------
-
-const LATER: Record<"drawings" | "log" | "more", { title: TranslationKey; path: string; open: TranslationKey }> = {
-  drawings: { title: "fld.tab.drawings", path: "/drawings", open: "fld.openDrawings" },
-  log: { title: "fld.tab.log", path: "/daily-logs", open: "fld.openLogPage" },
-  more: { title: "fld.tab.more", path: "/", open: "fld.fullSite" }
-};
-
-function LaterTab({ ctx, tab }: { ctx: Ctx; tab: Tab }) {
-  const { t, onNavigate, today } = ctx;
-  const x = LATER[tab as keyof typeof LATER] ?? LATER.more;
-  const path = tab === "log" ? `${x.path}/${today}` : x.path;
-  return (
-    <>
-      <AppBar title={t(x.title)} />
-      <div className="fld-body">
-        <Empty icon={<Smartphone size={28} />} title={t("fld.laterTitle")}>{t("fld.laterBody")}</Empty>
-        <div className="fld-actions">
-          <button type="button" className="fld-big fld-secondary" onClick={() => onNavigate(path)}><Monitor size={20} /> {t(x.open)}</button>
-        </div>
-      </div>
-    </>
   );
 }

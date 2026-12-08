@@ -51,6 +51,9 @@
 //   company's; the owner once the log is submitted; designers none). Pins the caller can't see are
 //   left out without a count, and photo pins are not counted as open pins (they are not issues)
 //   and never trigger "sheet revised" notices.
+// - RFI and punch item photos (2026-12-07): pinned the same way. Seen by whoever sees the photo
+//   (functions/photos seesPhoto: photo.view roles all; others their own company's photos and
+//   photos on RFIs / punch items they can open). The RFI's or punch item's history gets the line.
 // - Every sheet change matches the row's `version` (compare-and-set); revisions are never
 //   overwritten, nothing is deleted.
 // - Revision impact (2026-11-27): after a new revision is published, the uploader's browser renders
@@ -989,7 +992,8 @@ async function loadPunch(db, c) {
 }
 const punchPinnable = (i, c) => i && !i.isVoided && PUNCH_ACTIVE.includes(i.status) && i.number && canSeePunch(i, c);
 
-// ---------- daily log photos the caller can see (same rules as functions/photos seesLogPhoto) ----------
+// ---------- photos the caller can see and pin (same rules as functions/photos seesPhoto) ----------
+const PIN_PHOTO_LINKS = ["dailyLog", "rfi", "punchItem"];
 function canSeeLogPhoto(ph, c) {
   if (!ph || ph.isVoided || ph.linkedRecordType !== "dailyLog") return false;
   const log = c.logById?.get(ph.linkedRecordId);
@@ -999,20 +1003,42 @@ function canSeeLogPhoto(ph, c) {
   if (projectCan(c.role, "daily_log.view_submitted")) return log.status === "submitted";
   return false;
 }
-async function loadLogPhotos(db, c) {
+/** The RFI or punch item an RFI / punch photo is on (needs loadRfis + loadPunch). */
+const photoRecordOf = (ph, c) => (ph?.linkedRecordType === "rfi" ? c.rfiById : ph?.linkedRecordType === "punchItem" ? c.punchById : null)?.get(ph.linkedRecordId);
+function canSeePinPhoto(ph, c) {
+  if (!ph || ph.isVoided) return false;
+  if (ph.linkedRecordType === "dailyLog") return canSeeLogPhoto(ph, c);
+  const rec = photoRecordOf(ph, c);
+  if (!rec) return false;
+  if (projectCan(c.role, "photo.view")) return true;
+  if (ph.uploaderCompanyId && ph.uploaderCompanyId === c.mine.companyId) return true;
+  return ph.linkedRecordType === "rfi" ? canSeeRfi(rec, c) : canSeePunch(rec, c);
+}
+async function loadPinPhotos(db, c) {
   if (c.photoById) return;
-  const [photos, logs] = await Promise.all([
-    db.list("Photo", PHOTO_FIELDS, c.me.tenantRole, { projectId: c.projectId, linkedRecordType: "dailyLog" }).catch(() => []),
-    db.list("DailyLog", LOG_FIELDS, c.me.tenantRole, { projectId: c.projectId }).catch(() => [])
+  const [logPhotos, rfiPhotos, punchPhotos, logs] = await Promise.all([
+    ...PIN_PHOTO_LINKS.map((type) => db.list("Photo", PHOTO_FIELDS, c.me.tenantRole, { projectId: c.projectId, linkedRecordType: type }).catch(() => [])),
+    db.list("DailyLog", LOG_FIELDS, c.me.tenantRole, { projectId: c.projectId }).catch(() => []),
+    loadRfis(db, c),
+    loadPunch(db, c)
   ]);
-  c.photoById = new Map(photos.map((p) => [p.ItemId, p]));
+  c.photoById = new Map([...logPhotos, ...rfiPhotos, ...punchPhotos].map((p) => [p.ItemId, p]));
   c.logById = new Map(logs.filter((l) => !l.duplicateOf).map((l) => [l.ItemId, l]));
 }
 const shortDay = (iso) => (isDay(iso) ? new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) : "");
-/** How a pin's record is named in history lines: "RFI-002", or "a photo (log 26 Nov)". */
-const pinLabel = (p) => (p.linkedRecordType === "photo" ? `a photo (log ${shortDay(p.linkedRecordNumber)})` : p.linkedRecordNumber);
-/** The log a photo pin belongs to, for the log's own history. */
-const photoLogOf = (p, c) => c.logById?.get(c.photoById?.get(p.linkedRecordId)?.linkedRecordId);
+/** How a pin's record is named in history lines: "RFI-002", "a photo (log 26 Nov)" or "a photo (PI-004)". */
+const pinLabel = (p) => (p.linkedRecordType !== "photo" ? p.linkedRecordNumber
+  : isDay(p.linkedRecordNumber) ? `a photo (log ${shortDay(p.linkedRecordNumber)})` : `a photo (${p.linkedRecordNumber || "site"})`);
+/** A history line on the record a photo pin belongs to: its daily log, RFI or punch item. */
+function photoHistory(db, c, p, action, summary) {
+  const ph = c.photoById?.get(p.linkedRecordId);
+  if (ph?.linkedRecordType === "dailyLog") {
+    const log = c.logById?.get(ph.linkedRecordId);
+    return log ? history(db, c, "dailyLog", log.ItemId, log.logDate, action, summary) : null;
+  }
+  const rec = photoRecordOf(ph, c);
+  return rec ? history(db, c, ph.linkedRecordType, rec.ItemId, rec.number, action, summary) : null;
+}
 // The pin that shows an item on the current revision of its sheet (at most one per item).
 const livePin = (p) => !p.isVoided && !Number(p.toRevisionIndex);
 
@@ -1129,8 +1155,9 @@ function punchPinView(p, c) {
 // A photo pin: null (left out, no count) when the caller can't see the photo or the photos weren't loaded.
 function photoPinView(p, c) {
   const ph = c.photoById?.get(p.linkedRecordId);
-  if (!canSeeLogPhoto(ph, c)) return null;
-  const log = c.logById.get(ph.linkedRecordId);
+  if (!canSeePinPhoto(ph, c)) return null;
+  const log = ph.linkedRecordType === "dailyLog" ? c.logById.get(ph.linkedRecordId) : null;
+  const rec = log ? null : photoRecordOf(ph, c);
   const mineToo = p.createdByUserId === c.me.userId;
   return {
     ItemId: p.ItemId,
@@ -1145,8 +1172,12 @@ function photoPinView(p, c) {
     recordId: ph.ItemId,
     number: "",
     title: ph.caption || ph.fileName || "",
-    logId: log.ItemId,
-    logDate: log.logDate,
+    logId: log?.ItemId ?? "",
+    logDate: log?.logDate ?? "",
+    linkType: ph.linkedRecordType,
+    linkId: ph.linkedRecordId,
+    linkNumber: log ? log.logDate : rec?.number || ph.linkedRecordNumber || "",
+    linkTitle: log ? "" : rec?.subject || rec?.title || "",
     takenAt: ph.takenAt || ph.uploadedAt,
     takenByName: ph.uploadedByName ?? "",
     closed: false,
@@ -1444,7 +1475,7 @@ async function sheetDetail(db, c, sheetId, { markOpened = false } = {}) {
     loadAcks(db, c, { sheetId: s.ItemId }),
     loadRfis(db, c),
     loadPunch(db, c),
-    loadLogPhotos(db, c)
+    loadPinPhotos(db, c)
   ]);
   const pinnedPunch = new Set(punchPins.filter(livePin).map((p) => p.linkedRecordId));
   const visibleRevs = revisions.filter((r) => !r.isVoided || c.manager).sort((a, b) => b.revisionIndex - a.revisionIndex);
@@ -1902,7 +1933,7 @@ function point(v) {
 async function loadPin(db, c, pinId) {
   const [p] = await loadPins(db, c, { ItemId: String(pinId ?? "") });
   if (!p || p.isVoided) throw new Refused("NOT_FOUND", "This pin doesn't exist any more.");
-  await Promise.all([loadRfis(db, c), loadPunch(db, c), p.linkedRecordType === "photo" ? loadLogPhotos(db, c) : null]);
+  await Promise.all([loadRfis(db, c), loadPunch(db, c), p.linkedRecordType === "photo" ? loadPinPhotos(db, c) : null]);
   const v = pinView(p, c);
   if (!v || v === "hidden") throw new Refused("NOT_FOUND", "This pin doesn't exist any more.");
   return { p, v };
@@ -1922,7 +1953,7 @@ async function pin(db, me, args) {
   onCurrent(s, args.revisionIndex);
   if (args.recordType === "punchItem") return pinPunch(db, me, c, s, args);
   if (args.recordType === "photo") return pinPhoto(db, me, c, s, args);
-  if (args.recordType !== "rfi") throw new Refused("BAD_LINK", "A pin links to an RFI, a punch item or a daily log photo.");
+  if (args.recordType !== "rfi") throw new Refused("BAD_LINK", "A pin links to an RFI, a punch item or a site photo.");
   await loadRfis(db, c);
   const r = c.rfiById.get(String(args.recordId ?? ""));
   if (!pinnable(r, c)) throw new Refused("NOT_FOUND", "That RFI doesn't exist, or you can't open it.");
@@ -1994,12 +2025,15 @@ async function pinPunch(db, me, c, s, args) {
   return { ok: true, pin: pinView({ ...row, ItemId: itemId }, c) };
 }
 
-// Pins a daily log photo where it was taken (one live pin per photo; also on a submitted log).
+// Pins a daily log, RFI or punch item photo where it was taken (one live pin per photo; also on a
+// submitted log or a closed RFI / punch item: the pin says where, the record doesn't change).
 async function pinPhoto(db, me, c, s, args) {
-  await loadLogPhotos(db, c);
+  await loadPinPhotos(db, c);
   const ph = c.photoById.get(String(args.recordId ?? ""));
-  if (!canSeeLogPhoto(ph, c)) throw new Refused("NOT_FOUND", "That photo doesn't exist, isn't on a daily log, or you can't open it.");
-  const log = c.logById.get(ph.linkedRecordId);
+  if (!canSeePinPhoto(ph, c)) throw new Refused("NOT_FOUND", "That photo doesn't exist, isn't on a daily log, RFI or punch item, or you can't open it.");
+  const log = ph.linkedRecordType === "dailyLog" ? c.logById.get(ph.linkedRecordId) : null;
+  const rec = log ? null : photoRecordOf(ph, c);
+  if (rec?.isVoided) throw new Refused("NOT_FOUND", `${rec.number || "That record"} was voided, so its photos aren't pinned.`);
   const x = point(args.x);
   const y = point(args.y);
   const already = (await loadPins(db, c, { linkedRecordId: ph.ItemId })).find((p) => p.linkedRecordType === "photo" && livePin(p));
@@ -2018,7 +2052,7 @@ async function pinPhoto(db, me, c, s, args) {
     y,
     linkedRecordType: "photo",
     linkedRecordId: ph.ItemId,
-    linkedRecordNumber: log.logDate,
+    linkedRecordNumber: log ? log.logDate : rec?.number || "",
     createdByUserId: me.userId,
     createdByCompanyId: c.mine.companyId ?? "",
     createdByName: actorName(c),
@@ -2029,7 +2063,7 @@ async function pinPhoto(db, me, c, s, args) {
   const itemId = await db.insert("Pin", row);
   await Promise.all([
     history(db, c, "sheet", s.ItemId, s.sheetNumber, "pinned", `${actorName(c)} pinned ${pinLabel(row)} on ${s.sheetNumber} rev ${s.currentRevisionLabel}`),
-    history(db, c, "dailyLog", log.ItemId, log.logDate, "photoPinned", `${actorName(c)} pinned a photo on ${s.sheetNumber}`)
+    photoHistory(db, c, row, "photoPinned", `${actorName(c)} pinned a photo on ${s.sheetNumber}`)
   ]);
   const pin = pinView({ ...row, ItemId: itemId }, c);
   await photoLinks(db, c, [pin]);
@@ -2043,12 +2077,12 @@ async function photoPins(db, me, args) {
   const ids = Array.isArray(args.photoIds) ? [...new Set(args.photoIds.map(String))].slice(0, LINKS_PER_CALL) : [];
   if (!ids.length) return { ok: true, pins: {} };
   const wanted = new Set(ids);
-  const [pins, sheets] = await Promise.all([loadPins(db, c, { linkedRecordType: "photo" }), loadSheets(db, c), loadLogPhotos(db, c)]);
+  const [pins, sheets] = await Promise.all([loadPins(db, c, { linkedRecordType: "photo" }), loadSheets(db, c), loadPinPhotos(db, c)]);
   const sheetById = new Map(sheets.filter((s) => !s.isVoided).map((s) => [s.ItemId, s]));
   const out = {};
   for (const p of pins) {
     if (!wanted.has(p.linkedRecordId) || !livePin(p) || !sheetById.has(p.sheetId)) continue;
-    if (!canSeeLogPhoto(c.photoById.get(p.linkedRecordId), c)) continue;
+    if (!canSeePinPhoto(c.photoById.get(p.linkedRecordId), c)) continue;
     out[p.linkedRecordId] = { pinId: p.ItemId, sheetId: p.sheetId, sheetNumber: sheetById.get(p.sheetId).sheetNumber };
   }
   return { ok: true, pins: out };
@@ -2104,8 +2138,7 @@ async function movePin(db, me, args) {
   }
   await history(db, c, "sheet", s.ItemId, s.sheetNumber, "pinMoved", `${actorName(c)} moved the pin of ${pinLabel(p)} on ${s.sheetNumber}`);
   if (p.linkedRecordType === "punchItem") await punchHistory(db, c, p.linkedRecordId, p.linkedRecordNumber, "pinMoved", `${actorName(c)} moved its pin on ${s.sheetNumber}`);
-  const log = p.linkedRecordType === "photo" ? photoLogOf(p, c) : null;
-  if (log) await history(db, c, "dailyLog", log.ItemId, log.logDate, "photoPinMoved", `${actorName(c)} moved a photo's pin on ${s.sheetNumber}`);
+  if (p.linkedRecordType === "photo") await photoHistory(db, c, p, "photoPinMoved", `${actorName(c)} moved a photo's pin on ${s.sheetNumber}`);
   const view = pinView(saved, c);
   await photoLinks(db, c, [view]);
   return { ok: true, pin: view, replacedPinId: saved.ItemId !== p.ItemId ? p.ItemId : undefined };
@@ -2126,8 +2159,7 @@ async function removePin(db, me, args) {
   if (n !== 1) throw new Refused("STATE_CHANGED", "Someone else just changed this pin. The sheet has been reloaded.");
   await history(db, c, "sheet", s.ItemId, s.sheetNumber, "unpinned", `${actorName(c)} removed the pin of ${pinLabel(p)} from ${s.sheetNumber}`);
   if (p.linkedRecordType === "punchItem") await punchHistory(db, c, p.linkedRecordId, p.linkedRecordNumber, "unpinned", `${actorName(c)} removed its pin from ${s.sheetNumber}`);
-  const log = p.linkedRecordType === "photo" ? photoLogOf(p, c) : null;
-  if (log) await history(db, c, "dailyLog", log.ItemId, log.logDate, "photoUnpinned", `${actorName(c)} removed a photo's pin from ${s.sheetNumber}`);
+  if (p.linkedRecordType === "photo") await photoHistory(db, c, p, "photoUnpinned", `${actorName(c)} removed a photo's pin from ${s.sheetNumber}`);
   return { ok: true, pinId: p.ItemId };
 }
 

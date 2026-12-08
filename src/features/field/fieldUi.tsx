@@ -16,8 +16,15 @@ import { uiLocale } from "../../lib/region";
 export type T = (key: TranslationKey) => string;
 export type Tab = "today" | "punch" | "drawings" | "log" | "more";
 export const TAB_KEYS: Tab[] = ["today", "punch", "drawings", "log", "more"];
-/** A screen over the tabs (no tab bar): a punch item, or the 3-tap capture. */
-export type Screen = null | { kind: "item"; id: string } | { kind: "capture" };
+/** A spot on a sheet's current revision, as fractions of the page; `label` is "A-101 · rev B". */
+export type FieldPin = { sheetId: string; revisionIndex: number; x: number; y: number; label: string };
+/** A screen over the tabs (no tab bar): a punch item, the 3-tap capture (pinned when started on a
+ *  sheet), one company's crew in today's log, or a drawing sheet (opened on a pin). */
+export type Screen = null
+  | { kind: "item"; id: string }
+  | { kind: "capture"; pin?: FieldPin }
+  | { kind: "crew"; companyId: string }
+  | { kind: "sheet"; id: string; pin?: string };
 
 export type Ctx = {
   t: T;

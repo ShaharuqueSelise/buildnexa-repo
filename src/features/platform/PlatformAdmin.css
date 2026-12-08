@@ -1,6 +1,7 @@
 /* Platform admin page. Prefixed m-plat-. */
 .m-plat-grow { flex: 1; }
 .m-plat-mt { margin-top: 12px; }
+.m-plat-note { margin: 16px 0; }
 .m-plat-h4 { font-size: 13px; margin: 14px 0 8px; }
 .m-plat-span { grid-column: 1 / -1; }
 .m-plat-flat { border: 0; border-radius: 0; }

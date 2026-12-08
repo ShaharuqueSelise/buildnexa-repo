@@ -66,7 +66,7 @@ export function PlatformAdminPage(_props: { onNavigate: (path: string) => void }
           <Empty icon={<Construction size={28} />} title={fmt(t("shell.phaseTitle"), { phase: 5 })}>{fmt(t("plat.later"), { module: label })}</Empty>
         </Panel>
       )}
-      <Note>{t("plat.note")}</Note>
+      <div className="m-plat-note"><Note>{t("plat.note")}</Note></div>
       <Toasts items={toasts} />
     </div>
   );
@@ -136,7 +136,6 @@ function CompaniesTab({ rows, loading, toast }: { rows: PlatformCompany[]; loadi
           <Empty icon={<Building2 size={26} />} title={rows.length ? t("plat.noMatch") : t("plat.noneTitle")}>{rows.length ? null : t("plat.noneText")}</Empty>
         ) : null}
       </div>
-      <p className="m-small m-muted">{t("plat.companyExplain")}</p>
 
       {open ? (
         <CreateCompanyDialog

@@ -476,8 +476,9 @@ function Lightbox({ projectId, photo, previewUrl, index, total, myCompanyId, can
   onChanged: (p: Photo) => void;
 }) {
   const action = usePhotoAction(projectId);
-  const logPhoto = photo.link?.type === "dailyLog" && !photo.removed;
-  const pins = usePhotoPins(projectId, logPhoto ? [photo.ItemId] : []);
+  // Daily log, RFI and punch item photos can be pinned where they were taken (functions/drawings).
+  const pinnable = Boolean(photo.link && ["dailyLog", "rfi", "punchItem"].includes(photo.link.type)) && !photo.removed;
+  const pins = usePhotoPins(projectId, pinnable ? [photo.ItemId] : []);
   const place = pins.data?.[photo.ItemId];
   const [pinning, setPinning] = useState(false);
   const [newTag, setNewTag] = useState("");
@@ -587,7 +588,7 @@ function Lightbox({ projectId, photo, previewUrl, index, total, myCompanyId, can
                 {photo.link.number} · {photo.link.label}{photo.link.role === "before" || photo.link.role === "after" ? ` · ${t(photo.link.role === "before" ? "photo.roleBefore" : "photo.roleAfter")}` : ""}
               </button>
             ) : <span className="m-muted">{t("photo.notLinked")}</span>],
-            [t("photo.sheet"), !logPhoto ? <span className="m-muted">{t("photo.sheetLogOnly")}</span>
+            [t("photo.sheet"), !pinnable ? <span className="m-muted">{t("photo.sheetLinkedOnly")}</span>
               : place ? <PinnedChip place={place} onNavigate={onNavigate} t={t} />
               : !pins.data ? <Sk w={160} h={12} />
               : canPin ? <button type="button" className="m-link m-pin-chip" onClick={() => setPinning(true)}><MapPin size={13} /> {t("drw.photo.pinOnDrawing")}</button>

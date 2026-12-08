@@ -1,8 +1,9 @@
 /* Daily logs page (from mock/src/mock/pages/DailyLogsPage.css). Class names prefixed m-dlog-. */
 .m-dlog-layout { align-items: start; display: grid; gap: 16px; grid-template-columns: 340px minmax(0, 1fr); }
-/* Sticky, but never taller than the window: on a short screen the column scrolls on its own, so the
-   Contributors panel (Remind) under the calendar stays reachable (7 Dec 2026, 550 px window). */
-.m-dlog-side { align-self: start; max-height: calc(100dvh - 60px); overflow-y: auto; overscroll-behavior: contain; position: sticky; top: 0; }
+/* Stays in view while the log scrolls, but only when the whole column fits (useStickIfFits adds
+   .m-dlog-stick); otherwise it scrolls with the page. No scrollbar of its own (8 Dec 2026). */
+.m-dlog-side { align-self: start; }
+.m-dlog-side.m-dlog-stick { position: sticky; top: 0; }
 .m-dlog-cal-head { align-items: center; display: flex; gap: 6px; justify-content: space-between; margin-bottom: 10px; }
 .m-dlog-cal-head strong { font-size: 15px; }
 .m-dlog-cal { display: grid; gap: 6px; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 4px 2px 6px; }
@@ -102,7 +103,7 @@
   .m-dlog-layout { grid-template-columns: minmax(0, 1fr); }
   /* One column: the calendar spans the page, so tiles keep a fixed height instead of squares. */
   .m-dlog-day { border-radius: 10px; aspect-ratio: auto; height: 56px; }
-  .m-dlog-side { max-height: none; overflow-y: visible; position: static; }
+  .m-dlog-side.m-dlog-stick { position: static; }
 }
 @media (max-width: 760px) {
   .m-dlog-sections { grid-template-columns: 1fr; }
@@ -117,6 +118,7 @@
 .m-dlog-crew { display: grid; gap: 10px; }
 .m-dlog-crew-row { align-items: end; display: grid; gap: 8px; grid-template-columns: 1.2fr 90px 90px 2fr 1.2fr auto; }
 .m-dlog-crew-note { margin-top: 4px; max-width: 220px; white-space: normal; }
+.m-dlog-crew-by { font-size: 11.5px; margin-top: 3px; max-width: 220px; white-space: normal; }
 .m-dlog-wide-field { grid-column: 1 / -1; }
 @media (max-width: 760px) {
   .m-dlog-crew-row { border-bottom: 1px solid hsl(var(--border)); grid-template-columns: 1fr 1fr; padding-bottom: 10px; }
@@ -138,3 +140,19 @@
   .m-dlog-layout .m-panel-head > .m-actions { gap: 6px; }
 }
 .m-dlog-photo-cell { display: grid; gap: 4px; align-content: start; }
+/* Speak your daily log (VoiceLogDialog.tsx) */
+.m-voice-mic { align-items: center; display: grid; gap: 8px; justify-items: center; padding: 18px 0 8px; text-align: center; }
+.m-voice-btn { align-items: center; background: hsl(var(--primary)); border: 0; border-radius: 999px; box-shadow: 0 6px 18px hsl(var(--primary) / .28); color: hsl(var(--primary-foreground)); cursor: pointer; display: grid; height: 84px; place-items: center; transition: transform .12s ease; width: 84px; }
+.m-voice-btn:hover { transform: scale(1.04); }
+.m-voice-btn:focus-visible { outline: 3px solid hsl(var(--primary) / .45); outline-offset: 3px; }
+.m-voice-live { animation: m-voice-pulse 1.4s ease-in-out infinite; background: hsl(var(--m-red-fg)); box-shadow: 0 0 0 0 hsl(var(--m-red-fg) / .45); }
+@keyframes m-voice-pulse { 0% { box-shadow: 0 0 0 0 hsl(var(--m-red-fg) / .45); } 70% { box-shadow: 0 0 0 16px hsl(var(--m-red-fg) / 0); } 100% { box-shadow: 0 0 0 0 hsl(var(--m-red-fg) / 0); } }
+@media (prefers-reduced-motion: reduce) { .m-voice-live { animation: none; } }
+.m-voice-review { display: grid; gap: 14px; }
+.m-voice-review section { display: grid; gap: 6px; }
+.m-voice-review h4 { align-items: center; color: hsl(var(--ink-2)); display: flex; font-size: 13px; font-weight: 600; gap: 6px; margin: 0; }
+.m-voice-item { align-items: center; border: 1px solid hsl(var(--rule)); border-radius: 10px; display: grid; gap: 10px; grid-template-columns: 22px minmax(0, 1fr); padding: 8px 10px; }
+.m-voice-gap { display: block; width: 18px; }
+.m-voice-unclear { margin: 6px 0 0; padding-left: 18px; }
+.m-voice-said summary { color: hsl(var(--ink-2)); cursor: pointer; font-size: 13px; }
+.m-voice-said p { color: hsl(var(--ink-2)); font-size: 13px; margin: 8px 0 0; white-space: pre-wrap; }

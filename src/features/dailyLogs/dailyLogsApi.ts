@@ -137,6 +137,8 @@ export type LogDetail = {
   can: LogCan;
   /** Only in the answer to submit and correct. */
   notified?: Notified;
+  /** Only in the answer to applyVoice: companies whose crew could not be added (changed meanwhile). */
+  voiceSkipped?: string[];
   /** Only in the answer to remind. */
   reminded?: Notified & { companyName: string; people: number };
 };
@@ -457,9 +459,10 @@ export type LogAction =
   | { action: "open" }
   | { action: "saveSection"; section: SectionKey; value: unknown; base?: unknown }
   | { action: "saveCrew"; companyId?: string; manpower: ManpowerRow[]; notes: string; version?: number }
+  | { action: "applyVoice"; add: Record<string, unknown>; crews: { companyId: string; manpower: ManpowerRow[] }[] }
   | { action: "submit" }
   | { action: "refreshWeather" }
-  | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string }
+  | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string; notify?: boolean }
   | { action: "remind"; companyId: string };
 
 /** Runs one action on the day; the answer (the day's full detail) replaces the cached copy. */

@@ -1,0 +1,49 @@
+/* Getting-started empty states (GetStarted.tsx): Project home without a project, an empty project,
+   and a Directory with nobody but me. */
+.m-start-wrap { display: grid; gap: 20px; max-width: 980px; }
+.m-start { margin-bottom: 0; padding: 24px; }
+.m-start-head { align-items: flex-start; display: grid; gap: 16px; grid-template-columns: auto minmax(0, 1fr) auto; margin-bottom: 20px; }
+.m-start-head h2 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; margin: 4px 0 6px; }
+.m-start-head p { color: hsl(var(--ink-2)); margin: 0; max-width: 560px; }
+.m-start-icon { align-items: center; background: hsl(var(--m-blue-bg)); border-radius: 12px; color: hsl(var(--m-blue-fg)); display: grid; height: 44px; place-items: center; width: 44px; }
+.m-start-kicker, .m-start-label { color: hsl(var(--ink-3)); font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; }
+.m-start-label { display: block; margin-bottom: 10px; }
+
+.m-start-steps { display: grid; list-style: none; margin: 0; padding: 0; }
+.m-start-step { align-items: center; border-top: 1px solid hsl(var(--rule)); display: grid; gap: 14px; grid-template-columns: 30px minmax(0, 1fr) auto; padding: 14px 0; }
+.m-start-step:first-child { border-top: 0; padding-top: 4px; }
+.m-start-num { align-items: center; border: 1.5px solid hsl(var(--ink)); border-radius: 999px; display: grid; font-family: var(--font-mono); font-size: 12px; font-weight: 600; height: 28px; place-items: center; width: 28px; }
+.m-start-text { display: grid; gap: 2px; min-width: 0; }
+.m-start-text span { color: hsl(var(--ink-2)); font-size: 13px; }
+.m-start-act { justify-self: end; text-align: right; }
+.m-start-done .m-start-num { background: hsl(var(--m-green-bg)); border-color: hsl(var(--m-green-fg)); color: hsl(var(--m-green-fg)); }
+.m-start-done .m-start-text strong { color: hsl(var(--ink-3)); text-decoration: line-through; text-decoration-color: hsl(var(--ink-3) / .6); }
+.m-start-badge { background: hsl(var(--m-green-bg)); border-radius: 999px; color: hsl(var(--m-green-fg)); font-size: 12px; font-weight: 600; padding: 3px 10px; }
+
+.m-start-mod-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.m-start-mod { background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 12px; display: grid; gap: 4px; padding: 14px 16px; }
+.m-start-mod span:last-child { color: hsl(var(--ink-2)); font-size: 13px; }
+.m-start-mod-icon { color: hsl(var(--marker)); margin-bottom: 4px; }
+
+.m-start-admins { border-top: 1px solid hsl(var(--rule)); display: grid; gap: 6px; padding-top: 16px; }
+.m-start-admin { align-items: center; border-radius: 8px; color: inherit; display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 8px; text-decoration: none; }
+.m-start-admin:hover { background: hsl(var(--secondary)); }
+.m-start-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+
+.m-start-roles { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 880px) { .m-start-roles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .m-start-roles { grid-template-columns: 1fr; } }
+.m-start-role { border: 1px solid hsl(var(--rule)); border-radius: 10px; display: grid; gap: 3px; padding: 12px 14px; }
+.m-start-role span { color: hsl(var(--ink-2)); font-size: 13px; }
+.m-start-note { margin: 14px 0 0; }
+.m-dir-start { margin-bottom: 20px; }
+
+@media (max-width: 640px) {
+  .m-start { padding: 18px; }
+  .m-start-head { grid-template-columns: auto minmax(0, 1fr); }
+  .m-start-head > .m-btn { grid-column: 1 / -1; justify-self: start; }
+  .m-start-step { grid-template-columns: 30px minmax(0, 1fr); }
+  .m-start-act { grid-column: 2; justify-self: start; text-align: left; }
+}
+.m-start-head-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+@media (max-width: 640px) { .m-start-head-acts { grid-column: 1 / -1; justify-content: flex-start; } }
