@@ -1169,14 +1169,19 @@ async function removeMember(db, me, args) {
 // What a person from a partner company may see: only the projects they are on, those projects'
 // teams, the people on them and the companies involved. Company staff read these records directly
 // (Data Gateway rules allow staff and admins only), so this is the partners' only way in.
-const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } }";
+// Since 9 Dec 2026 the Blocks gateway answers 403 when a read returns a nested object with an `id`
+// next to other fields (web/docs/BLOCKS_GATEWAY_NESTED_ID_403.md). Nested ids are therefore read under
+// another name (`templateId: id`, `entryId: id`) and renamed back here, so the rest of the code is unchanged.
+const renameId = (list, alias) => (Array.isArray(list) ? list.map((x) => { if (!x || typeof x !== "object") return x; const { [alias]: aliased, ...rest } = x; return { ...rest, id: rest.id ?? aliased }; }) : list);
+const withTemplateIds = (p) => (p?.settings && Array.isArray(p.settings.punchChecklists) ? { ...p, settings: { ...p.settings, punchChecklists: renameId(p.settings.punchChecklists, "templateId") } } : p);
+const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } punchChecklists { templateId: id name items } }";
 const W_TEAM = "ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt";
 const W_PEOPLE = "ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole status joinedAt";
 const W_COMPANY = "ItemId name relation brandColor isVoided address { city } tradeCodes";
 
 async function workspace(db, me) {
   const [projects, team, people, companies] = await Promise.all([
-    db.list("Project", W_PROJECT, me.tenantRole),
+    db.list("Project", W_PROJECT, me.tenantRole).then((rows) => rows.map(withTemplateIds)),
     db.list("ProjectMember", W_TEAM, me.tenantRole),
     db.list("OrgMember", W_PEOPLE, me.tenantRole),
     db.list("Company", W_COMPANY, me.tenantRole)
@@ -1212,7 +1217,7 @@ async function workspace(db, me) {
 // The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
 // read-only), changed by the project's own Project Manager (project.update). The rest of
 // ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
-const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { id name items } changeOrderApprover ${PLACES_FIELDS} }`;
+const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { templateId: id name items } changeOrderApprover ${PLACES_FIELDS} }`;
 const fieldText = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 // The MVP's two markets (web/src/lib/region.ts carries the same lists): adding a market is adding here.
 const COUNTRIES = ["US", "DE"];
@@ -1233,7 +1238,7 @@ async function settingsContext(db, me, args, { write = false } = {}) {
   const projectId = String(args.projectId ?? "");
   if (!projectId) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team, orgMembers] = await Promise.all([
-    db.list("Project", SETTINGS_FIELDS, me.tenantRole, { ItemId: projectId }),
+    db.list("Project", SETTINGS_FIELDS, me.tenantRole, { ItemId: projectId }).then((rows) => rows.map(withTemplateIds)),
     db.list("ProjectMember", PM_FIELDS, me.tenantRole, { projectId }),
     db.list("OrgMember", ORG_FIELDS, me.tenantRole)
   ]);
