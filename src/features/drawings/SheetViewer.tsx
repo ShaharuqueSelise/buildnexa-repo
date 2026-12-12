@@ -556,17 +556,23 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
             <span>{fmt(t(current ? "drw.p.viewing" : "drw.p.viewingNew"), { name: proposal.uploadedByName || t("drw.p.aDesigner"), label: proposal.revisionLabel, current: current?.revisionLabel ?? "" })}</span>
             <span className="m-small" style={{ fontWeight: 500 }}>
               {proposal.outOfDate ? t("drw.p.outOfDate")
-                : proposal.rfiIds.length ? t("drw.p.onRfi")
+                : proposal.decideOn ? fmt(t("drw.p.onRfiNumber"), { number: proposal.decideOn.number || "RFI" })
                 : proposal.state === "compared" ? fmt(t(proposal.areas.length === 1 ? "drw.p.changesOne" : "drw.p.changes"), { count: proposal.areas.length, label: proposal.previousLabel })
                 : comparingProposal || proposal.state === "pending" ? t("drw.p.comparing")
                 : proposal.state === "first" ? t("drw.p.first")
                 : proposal.state === "redrawn" ? fmt(t("drw.p.redrawn"), { label: proposal.previousLabel })
                 : proposal.state === "notComparable" ? t("drw.p.otherSize")
                 : t("drw.p.notCompared")}
-              {proposal.canDecide ? "" : ` ${t("drw.p.whoDecides")}`}
+              {proposal.canDecide || proposal.decideOn ? "" : ` ${t("drw.p.whoDecides")}`}
             </span>
           </span>
-          {proposal.canDecide && !proposal.rfiIds.length ? (
+          {proposal.decideOn ? (
+            <span className="m-row" style={{ marginLeft: "auto" }}>
+              <button type="button" className="m-drw-proposal-yes" onClick={() => onNavigate(`/rfis/${encodeURIComponent(proposal.decideOn!.ItemId)}`)}>
+                {fmt(t("drw.p.openRfi"), { number: proposal.decideOn.number || "RFI" })}
+              </button>
+            </span>
+          ) : proposal.canDecide ? (
             <span className="m-row" style={{ marginLeft: "auto" }}>
               <button type="button" onClick={() => setDeciding("reject")}>{t("drw.p.reject")}</button>
               <button type="button" className="m-drw-proposal-yes" onClick={() => setDeciding("approve")} disabled={proposal.outOfDate}>{t("drw.p.approve")}</button>

@@ -76,6 +76,10 @@ export type Proposal = {
   /** A newer revision was issued since: it can only be rejected. */
   outOfDate: boolean;
   rfiIds: string[];
+  /** The RFIs it was uploaded for (number blank if the caller can't open them). */
+  rfis?: { ItemId: string; number: string }[];
+  /** Set while that RFI is open: the revision is approved or rejected there, not here. */
+  decideOn?: { ItemId: string; number: string };
   canDecide: boolean;
 };
 
@@ -230,6 +234,11 @@ export function useDrawings(projectId?: string) {
   });
   useRefreshAt(query.data?.linksExpireAt, listKey(projectId));
   return query;
+}
+
+/** The register when it's needed once (uploading for an RFI): from the cache if read in the last minute. */
+export function fetchRegister(queryClient: ReturnType<typeof useQueryClient>, projectId: string) {
+  return queryClient.fetchQuery({ queryKey: listKey(projectId), queryFn: () => call<Register>({ action: "list", projectId }), staleTime: 60_000 });
 }
 
 export function useSheet(projectId?: string, sheetId?: string) {
@@ -468,6 +477,8 @@ export type PublishRow = {
   revisionLabel: string;
   issuedDate: string;
   note: string;
+  /** Uploaded as the answer to this RFI (pinned on the sheet); a designer's upload is decided on the RFI. */
+  rfiId?: string;
 };
 
 /** `revisionId` + `previous`: a new revision of an existing sheet, to compare with the one before. */
@@ -521,6 +532,7 @@ export async function publishSheets(projectId: string, rows: PublishRow[], onPro
           revisionLabel: r.revisionLabel,
           issuedDate: r.issuedDate,
           note: r.note,
+          ...(r.rfiId ? { rfiId: r.rfiId } : {}),
           pageWidthPt: r.facts.widthPt,
           pageHeightPt: r.facts.heightPt
         };

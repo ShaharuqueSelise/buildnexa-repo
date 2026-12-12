@@ -649,6 +649,103 @@ await test("a pinned RFI lists its drawings: the pin on the current revision, sh
   expect(g.drawings?.length === 0, `voided sheet: ${JSON.stringify(g.drawings)}`);
 });
 
+// ---------- a drawing revision as the answer (docs/RFI_ANSWER_WITH_REVISION_PLAN.md, Part 4) ----------
+// The drawings Function saves the designer's pending revision with rfiIds (publish with rfiId); here
+// those rows are seeded directly.
+const revRow = (id, idx, label, extra = {}) => ({ ItemId: id, tenantRole: T, projectId: P, sheetId: "sheet-s301", sheetNumber: "S-301", revisionIndex: idx, revisionLabel: label, issuedDate: "2026-12-01", isVoided: false, fileId: `f-${id}`, thumbFileId: "", ...extra });
+const revBy = (id) => rows("SheetRevision").find((x) => x.ItemId === id);
+const s301 = () => rows("Sheet").find((x) => x.ItemId === "sheet-s301");
+const proposedFor = (rfiId, id, idx, extra = {}) =>
+  rows("SheetRevision").push(revRow(id, idx, "1", { status: "pending", basedOnRevisionIndex: 1, rfiIds: [rfiId], uploadedByUserId: "design", uploadedByName: "DESIGN", changesStatus: "compared", ...extra }));
+
+await test("answer with a revision: saved on the answer, the RFI waits, Close is blocked, only approvers decide", async () => {
+  rows("Sheet").push({ ItemId: "sheet-s301", tenantRole: T, projectId: P, sheetNumber: "S-301", title: "Steel frame", version: 0, currentRevisionIndex: 1, currentRevisionId: "rev-s301-1", currentRevisionLabel: "0", isVoided: false });
+  rows("SheetRevision").push(revRow("rev-s301-1", 1, "0", { status: "current", uploadedByUserId: "pm", uploadedByName: "PM" }));
+  const r = await create("supt", { pin: { sheetId: "sheet-s301", revisionIndex: 1, x: 0.5, y: 0.5 } });
+  ok(r, "pinned RFI");
+  const id = (ids.revRfi = r.rfi.ItemId);
+  proposedFor(id, "rev-s301-2", 2);
+  rows("SheetRevision").push(revRow("rev-other", 9, "Z", { status: "pending", rfiIds: ["another-rfi"], uploadedByUserId: "design" }));
+  refused(await call("design", { action: "respond", rfiId: id, body: "x", revisionIds: ["rev-other"] }), "REVISION_NOT_FOR_RFI", "another RFI's revision");
+  refused(await call("design", { action: "respond", rfiId: id, body: "x", revisionIds: ["a", "b", "c", "d"] }), "TOO_MANY_REVISIONS", "four revisions");
+  const a = await call("design", { action: "respond", rfiId: id, body: "Beam changed to HEB 300, see rev 1.", asOfficial: true, revisionIds: ["rev-s301-2"] });
+  ok(a, "designer answers with rev 1");
+  expect(a.rfi.status === "answered" && a.rfi.waitingRevisionId === "rev-s301-2", `rfi ${a.rfi.status} waits ${a.rfi.waitingRevisionId}`);
+  expect(a.responses.at(-1).revisionIds?.[0] === "rev-s301-2", "the revision is on the answer");
+  expect(a.history.some((h) => /with S-301 rev 1 \(waiting for approval\)/.test(h.summary)), "history names the revision");
+  const mine = a.drawings[0]?.revisions ?? [];
+  expect(mine.length === 1 && mine[0].status === "pending" && !mine[0].canDecide, `designer sees it, can't decide: ${JSON.stringify(mine)}`);
+  const pm = await call("pm", { action: "get", rfiId: id });
+  expect(pm.drawings[0].revisions[0].canDecide && !pm.can.close, "PM may decide, not close");
+  refused(await call("pm", { action: "close", rfiId: id }), "DRAWING_WAITING", "close while it waits");
+  // Owners and subcontractors never see a revision waiting for approval.
+  const ow = await call("owner", { action: "get", rfiId: id });
+  expect(ow.drawings[0].revisions.length === 0, `owner: ${JSON.stringify(ow.drawings[0].revisions)}`);
+  refused(await call("design", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-2", decision: "approve" }), "NOT_ALLOWED", "designer approves own");
+  refused(await call("pm", { action: "reviewRevision", rfiId: id, revisionId: "rev-other", decision: "approve" }), "NOT_FOUND", "a revision for another RFI");
+});
+
+await test("reject on the RFI: kept with the reason, the answer isn't official any more, Open with the designer", async () => {
+  const id = ids.revRfi;
+  refused(await call("pm", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-2", decision: "reject" }), "NO_REASON", "no reason");
+  sent.length = 0;
+  const x = await call("pm", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-2", decision: "reject", reason: "Wrong beam size" });
+  ok(x, "PM rejects");
+  expect(revBy("rev-s301-2").status === "rejected" && revBy("rev-s301-2").rejectReason === "Wrong beam size", "rejected with the reason");
+  expect(x.rfi.status === "open" && !x.rfi.officialResponseId && x.rfi.ballInCourtUserId === "design" && x.rfi.ballInCourtRole === "assignee", `rfi ${x.rfi.status} ball ${x.rfi.ballInCourtUserId}`);
+  expect(x.rfi.waitingRevisionId === "rev-s301-2", "still waits (can't close on a rejected drawing)");
+  expect(!rows("RfiResponse").find((y) => (y.revisionIds ?? []).includes("rev-s301-2")).isOfficial, "answer not official");
+  expect(s301().currentRevisionIndex === 1, "the sheet stays on rev 0");
+  const bells = sent.filter((s) => s.type === "bell");
+  expect(bells.length === 1 && bells[0].payload.kind === "drawing.revision_rejected" && bells[0].userIds.join() === "design"
+    && bells[0].payload.link.startsWith(`/rfis/${id}`) && /Wrong beam size/.test(bells[0].payload.body) && /back with you/.test(bells[0].payload.body), JSON.stringify(bells));
+  expect(sent.filter((s) => s.type === "mail").map((m) => m.to[0]).join() === "design@test.local", "the designer's email");
+  expect(x.history.some((h) => h.action === "revisionRejected" && h.reason === "Wrong beam size"), "RFI history");
+  expect(rows("ActivityEvent").some((e) => e.recordType === "sheet" && e.recordId === "sheet-s301" && e.action === "revisionRejected"), "sheet history");
+  ok(await call("pm", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-2", decision: "reject", reason: "again" }), "rejecting twice is fine");
+  refused(await call("pm", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-2", decision: "approve" }), "ALREADY_DECIDED", "approve after reject");
+  refused(await call("design", { action: "respond", rfiId: id, body: "again", revisionIds: ["rev-s301-2"] }), "REVISION_REJECTED", "answer with the rejected one");
+});
+
+await test("approve on the RFI: the revision is current, the team hears, the RFI can close", async () => {
+  const id = ids.revRfi;
+  proposedFor(id, "rev-s301-3", 3, { changesStatus: "redrawn" });
+  const a = await call("design", { action: "respond", rfiId: id, body: "Corrected: HEB 320.", asOfficial: true, revisionIds: ["rev-s301-3"] });
+  ok(a, "corrected answer");
+  expect(a.rfi.waitingRevisionId === "rev-s301-3" && a.rfi.status === "answered", "waits for the new one");
+  sent.length = 0;
+  const y = await call("supt", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-3", decision: "approve" });
+  ok(y, "superintendent approves");
+  expect(revBy("rev-s301-3").status === "current" && revBy("rev-s301-1").status === "superseded" && revBy("rev-s301-3").reviewedByName === "SUPT", "current, rev 0 superseded");
+  expect(s301().currentRevisionId === "rev-s301-3" && s301().currentRevisionLabel === "1", "the sheet points at it");
+  expect(y.rfi.waitingRevisionId === "" && y.rfi.status === "answered" && y.can.close, "no longer waits; Close allowed");
+  expect(y.impactRevisionId === "rev-s301-3", "compared already: the screen asks drawings to tell ball holders");
+  const pub = sent.filter((s) => s.type === "bell" && s.payload.kind === "drawing.revision_published");
+  expect(pub.length === 1 && /by DESIGN, approved by SUPT/.test(pub[0].payload.body) && !pub[0].userIds.includes("supt") && pub[0].userIds.includes("sub"), JSON.stringify(pub));
+  ok(await call("supt", { action: "reviewRevision", rfiId: id, revisionId: "rev-s301-3", decision: "approve" }), "approving twice is fine");
+  const done = await call("pm", { action: "close", rfiId: id });
+  ok(done, "PM closes");
+  expect(done.rfi.status === "closed", done.rfi.status);
+});
+
+await test("a plain answer marked official lets the RFI close although its drawing waits", async () => {
+  const r = await create("supt", { pin: { sheetId: "sheet-s301", revisionIndex: 3, x: 0.2, y: 0.2 } });
+  ok(r, "pinned RFI");
+  const id = r.rfi.ItemId;
+  proposedFor(id, "rev-s301-4", 4, { basedOnRevisionIndex: 3, revisionLabel: "2" });
+  const w = await call("design", { action: "respond", rfiId: id, body: "", revisionIds: ["rev-s301-4"] });
+  ok(w, "a revision alone is a response");
+  expect(w.rfi.waitingRevisionId === "rev-s301-4" && w.rfi.status === "open", "waits");
+  const plain = await call("pm", { action: "respond", rfiId: id, body: "No change needed: keep rev 1.", asOfficial: true });
+  ok(plain, "PM answers in words");
+  expect(plain.rfi.waitingRevisionId === "" && plain.can.close, `official plain answer: waits ${plain.rfi.waitingRevisionId}`);
+  // Marking the designer's answer official again makes the RFI wait for its drawing.
+  const resp = plain.responses.find((x) => (x.revisionIds ?? []).includes("rev-s301-4"));
+  const m = await call("pm", { action: "markOfficial", rfiId: id, responseId: resp.ItemId });
+  ok(m, "mark the revision answer official");
+  expect(m.rfi.waitingRevisionId === "rev-s301-4" && !m.can.close, "waits again");
+});
+
 // ---------- numbering: a failed save never leaves a gap (docs/architecture/13 §4.1) ----------
 // The next Rfi save fails once: "refused" = the gateway answers 400 (nothing written),
 // "lost" = no answer at all (it may have been written).

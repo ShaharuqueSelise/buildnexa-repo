@@ -780,12 +780,39 @@ await test("a designer's new sheet waits too; voiding never makes a proposal cur
   expect(sheetBy("Z-900").currentRevisionLabel === "1", "rev 1 current");
 });
 
-await test("a revision issued for an RFI is decided on the RFI, not in Drawings", async () => {
-  const p = await publish("design", [{ sheetNumber: "D-301", revisionLabel: "3" }]);
-  const row = mine("SheetRevision").find((x) => x.ItemId === p.results[0].revisionId);
-  row.rfiIds = ["rfi-gc"]; // what the RFI side (Part 4) will write
-  refused(await call("pm", { action: "reviewRevision", revisionId: row.ItemId, decision: "approve" }), "DECIDE_ON_RFI", "approve in Drawings");
-  expect((await call("pm", { action: "sheet", sheetId: row.sheetId })).sheet.proposal.rfiIds.join(",") === "rfi-gc", "the proposal says which RFI");
+await test("a revision uploaded for an RFI: checked, linked, approvers sent to the RFI; decided there while the RFI is open", async () => {
+  const d = sheetBy("D-301");
+  const row = { sheetNumber: "D-301", revisionLabel: "3", rfiId: "rfi-gc" };
+  const count = mine("SheetRevision").length;
+  refused(await publish("design", [row]), "RFI_NOT_PINNED", "RFI-002 isn't pinned on D-301");
+  rows("Pin").push({ ItemId: "pin-rfi-gc-d301", tenantRole: T, projectId: P, sheetId: d.ItemId, linkedRecordType: "rfi", linkedRecordId: "rfi-gc", linkedRecordNumber: "RFI-002", fromRevisionIndex: 1, toRevisionIndex: 0, x: 0.5, y: 0.5, isVoided: false });
+  refused(await publish("design", [{ ...row, rfiId: "rfi-sub" }]), "RFI_NOT_YOURS", "an RFI assigned to someone else");
+  refused(await publish("design", [{ ...row, rfiId: "rfi-void" }]), "RFI_NOT_FOUND", "a voided RFI");
+  refused(await publish("design", [{ ...row, rfiId: "nope" }]), "RFI_NOT_FOUND", "an unknown RFI");
+  expect(mine("SheetRevision").length === count, "nothing written while refused");
+  sent.length = 0;
+  const p = await publish("design", [row]);
+  expect(p.results[0].ok && p.results[0].proposed, JSON.stringify(p.results));
+  const rev = mine("SheetRevision").find((x) => x.ItemId === p.results[0].revisionId);
+  expect(rev.status === "pending" && (rev.rfiIds ?? []).join() === "rfi-gc", `linked: ${JSON.stringify(rev.rfiIds)}`);
+  const asked = bells("drawing.revision_proposed");
+  expect(asked.length === 1 && asked[0].payload.link.startsWith("/rfis/rfi-gc") && /\(for RFI-002\)/.test(asked[0].payload.body), JSON.stringify(asked));
+  expect(sent.some((s) => s.type === "mail" && s.data?.ButtonLabel === "Open the RFI"), "the email opens the RFI");
+  expect(rows("ActivityEvent").some((e) => e.recordType === "rfi" && e.recordId === "rfi-gc" && /proposed D-301 rev 3 for RFI-002/.test(e.summary)), "RFI history");
+  refused(await call("pm", { action: "reviewRevision", revisionId: rev.ItemId, decision: "approve" }), "DECIDE_ON_RFI", "approve in Drawings");
+  let prop = (await call("pm", { action: "sheet", sheetId: d.ItemId })).sheet.proposal;
+  expect(prop.rfiIds.join() === "rfi-gc" && prop.decideOn?.number === "RFI-002" && !prop.canDecide && prop.rfis[0].number === "RFI-002", `proposal: ${JSON.stringify(prop)}`);
+  // Once the RFI is closed, nobody is left to decide it there: Drawings decides.
+  const rfi = rows("Rfi").find((x) => x.ItemId === "rfi-gc");
+  rfi.status = "closed";
+  prop = (await call("pm", { action: "sheet", sheetId: d.ItemId })).sheet.proposal;
+  expect(prop.canDecide && !prop.decideOn, "decided in Drawings");
+  ok(await call("pm", { action: "reviewRevision", revisionId: rev.ItemId, decision: "reject", reason: "RFI closed meanwhile" }), "reject in Drawings");
+  rfi.status = "answered";
+  // An approver uploading for the RFI issues it at once, still linked.
+  const issued = await publish("pm", [{ ...row, revisionLabel: "4" }]);
+  expect(issued.results[0].ok && !issued.results[0].proposed, JSON.stringify(issued.results));
+  expect((mine("SheetRevision").find((x) => x.ItemId === issued.results[0].revisionId).rfiIds ?? []).join() === "rfi-gc", "issued and linked");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

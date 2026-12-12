@@ -1011,13 +1011,19 @@ async function tellIssued(db, c, issued, { approvedFrom = "" } = {}) {
   return { bell: a.bell, email: b.email, failed: [...a.failed, ...b.failed] };
 }
 
-/** The approvers hear that a designer proposed a revision (bell and email). */
-async function tellProposed(db, c, proposed, rfiNumbers = []) {
+/**
+ * The approvers hear that a designer proposed a revision (bell and email). `rfis`: the RFIs it was
+ * uploaded for ({ ItemId, number }); one revision for one RFI is decided on the RFI, so the link opens it.
+ */
+async function tellProposed(db, c, proposed, rfis = []) {
   const approvers = c.active.filter((m) => m.userId !== c.me.userId && projectCan(m.role, "drawing.approve_revision"));
   const one = proposed.length === 1;
-  const forRfi = rfiNumbers.length ? ` (for ${rfiNumbers.join(", ")})` : "";
+  const numbers = [...new Set(rfis.map((x) => x.number).filter(Boolean))];
+  const forRfi = numbers.length ? ` (for ${numbers.join(", ")})` : "";
+  const onRfi = one && rfis.length === 1;
   const what = one ? `${proposed[0].sheetNumber} rev ${proposed[0].label}` : `${proposed.length} drawing revisions`;
-  const link = one ? `/drawings/${proposed[0].sheetId}?project=${c.projectId}&rev=${proposed[0].revisionIndex}` : `/drawings?project=${c.projectId}`;
+  const link = onRfi ? `/rfis/${rfis[0].ItemId}?project=${c.projectId}`
+    : one ? `/drawings/${proposed[0].sheetId}?project=${c.projectId}&rev=${proposed[0].revisionIndex}` : `/drawings?project=${c.projectId}`;
   const subject = `Approve ${what}`;
   return rrSend(db, c, approvers, {
     title: subject,
@@ -1025,24 +1031,29 @@ async function tellProposed(db, c, proposed, rfiNumbers = []) {
     link,
     kind: "drawing.revision_proposed",
     subject,
-    text: `${rrName(c)} proposed ${what}${forRfi}. The site keeps building from the current revision until it is approved. Open it to see what changed, then approve or reject it.`,
-    button: "Review the revision"
+    text: `${rrName(c)} proposed ${what}${forRfi}. The site keeps building from the current revision until it is approved. `
+      + (onRfi ? "Open the RFI to see the answer and what changed, then approve or reject it there." : "Open it to see what changed, then approve or reject it."),
+    button: onRfi ? "Open the RFI" : "Review the revision"
   });
 }
 
-/** The designer hears that their revision was rejected, and why. */
-async function tellRejected(db, c, s, r, reason) {
+/**
+ * The designer hears that their revision was rejected, and why. `rfi` ({ ItemId, number }): it came
+ * with an answer to that RFI, which is back with them; the link opens the RFI.
+ */
+async function tellRejected(db, c, s, r, reason, { rfi } = {}) {
   const uploader = c.active.find((m) => m.userId === r.uploadedByUserId && m.userId !== c.me.userId);
   if (!uploader) return { bell: 0, email: 0, failed: [] };
   const subject = `${s.sheetNumber} rev ${r.revisionLabel} was rejected`;
+  const back = rfi ? ` ${rfi.number || "The RFI"} is back with you.` : "";
   return rrSend(db, c, [uploader], {
     title: subject,
-    body: `${rrName(c)}: ${reason}`.slice(0, 400),
-    link: `/drawings/${s.ItemId}?project=${c.projectId}&rev=${r.revisionIndex}`,
+    body: `${rrName(c)}: ${reason}${rfi ? ` ·${back}` : ""}`.slice(0, 400),
+    link: rfi ? `/rfis/${rfi.ItemId}?project=${c.projectId}` : `/drawings/${s.ItemId}?project=${c.projectId}&rev=${r.revisionIndex}`,
     kind: "drawing.revision_rejected",
     subject,
-    text: `${rrName(c)} rejected ${s.sheetNumber} rev ${r.revisionLabel}: ${reason}. Upload a corrected revision when it's ready.`,
-    button: "Open the drawing"
+    text: `${rrName(c)} rejected ${s.sheetNumber} rev ${r.revisionLabel}: ${reason}.${back} Upload a corrected revision when it's ready.`,
+    button: rfi ? "Open the RFI" : "Open the drawing"
   });
 }
 // <<< shared revision review
@@ -1087,6 +1098,8 @@ const ACK_FIELDS =
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName role status";
 const RFI_FIELDS =
   "ItemId number subject status isVoided dueDate ballInCourtUserId ballInCourtName createdByUserId createdByCompanyId assigneeUserIds distributionUserIds";
+// RFIs still waiting for an answer (functions/rfis ACTIVE).
+const RFI_ACTIVE = ["open", "answered"];
 const PUNCH_FIELDS = "ItemId number title status isVoided dueDate trade assigneeCompanyId assigneeCompanyName ballInCourtUserId ballInCourtName createdByUserId";
 const PUNCH_ACTIVE = ["open", "inProgress", "readyForReview"];
 const PHOTO_FIELDS =
@@ -1477,6 +1490,19 @@ function presentRevision(r, c, links = {}) {
 }
 
 /** The designer's revision waiting for approval on this sheet, for approvers and the uploader. */
+/**
+ * The open RFI a revision was uploaded for: such a revision is approved or rejected on the RFI, next
+ * to the answer it came with. Without the RFIs loaded, any link counts (the safe side).
+ */
+function decidedOnRfi(rev, c) {
+  for (const id of rev.rfiIds ?? []) {
+    if (!c.rfiById) return { ItemId: id, number: "" };
+    const x = c.rfiById.get(id);
+    if (x && !x.isVoided && RFI_ACTIVE.includes(x.status)) return { ItemId: x.ItemId, number: x.number ?? "" };
+  }
+  return undefined;
+}
+
 function presentProposal(s, revs, c) {
   const p = revs.filter((r) => r.status === "pending" && !r.isVoided && seesProposal(r, c.role, c.me.userId)).sort((a, b) => b.revisionIndex - a.revisionIndex)[0];
   if (!p) return undefined;
@@ -1496,7 +1522,9 @@ function presentProposal(s, revs, c) {
     note: p.note ?? "",
     outOfDate: isOutOfDate(p, s),
     rfiIds: p.rfiIds ?? [],
-    canDecide: c.approver && !c.archived
+    rfis: (p.rfiIds ?? []).map((id) => ({ ItemId: id, number: c.rfiById?.get(id)?.number ?? "" })),
+    decideOn: decidedOnRfi(p, c),
+    canDecide: c.approver && !c.archived && !decidedOnRfi(p, c)
   };
 }
 
@@ -1924,6 +1952,7 @@ async function checkPublishRow(db, c, x) {
     revisionLabel: labelOf(x?.revisionLabel),
     issuedDate,
     note: text(x?.note, 300),
+    rfiId: text(x?.rfiId, 64),
     pageWidthPt: w,
     pageHeightPt: h
   };
@@ -2019,6 +2048,7 @@ async function publishOne(db, c, row, sheets, existingByFile) {
       revisionLabel: row.revisionLabel,
       issuedDate: row.issuedDate,
       note: row.note,
+      rfiIds: row.rfiId ? [row.rfiId] : [],
       status: "current",
       fileId: row.fileId,
       thumbFileId: row.thumbFileId,
@@ -2084,7 +2114,7 @@ async function proposeOne(db, c, row, s, index, issued, created) {
     note: row.note,
     status: "pending",
     basedOnRevisionIndex: Number(s.currentRevisionIndex ?? 0),
-    rfiIds: [],
+    rfiIds: row.rfiId ? [row.rfiId] : [],
     fileId: row.fileId,
     thumbFileId: row.thumbFileId,
     fileName: row.fileName,
@@ -2120,6 +2150,7 @@ async function publish(db, me, args) {
   if (twice) throw new Refused("SAME_SHEET_TWICE", `${twice} is in this upload twice. Publish one revision of a sheet at a time.`);
 
   const [sheets, revisions] = await Promise.all([loadSheets(db, c), loadRevisions(db, c)]);
+  await checkRfiLinks(db, c, rows, sheets);
   const existingByFile = new Map(revisions.map((r) => [r.fileId, r]));
   const results = [];
   for (const row of rows) {
@@ -2135,7 +2166,14 @@ async function publish(db, me, args) {
   const proposed = fresh.filter((r) => r.proposed);
   const none = { bell: 0, email: 0, failed: [] };
   const a = issued.length ? await tellIssued(db, c, issued) : none;
-  const b = proposed.length ? await tellProposed(db, c, proposed) : none;
+  // The RFI's history shows the revision uploaded for it.
+  for (const res of fresh) {
+    const rfi = rows.find((x) => x.fileId === res.fileId)?.rfi;
+    if (rfi) await history(db, c, "rfi", rfi.ItemId, rfi.number, res.proposed ? "revisionProposed" : "revisionIssued",
+      `${actorName(c)} ${res.proposed ? "proposed" : "issued"} ${res.sheetNumber} rev ${res.label} for ${rfi.number}`);
+  }
+  const rfisOf = (list) => list.map((res) => rows.find((x) => x.fileId === res.fileId)?.rfi).filter(Boolean).map((x) => ({ ItemId: x.ItemId, number: x.number }));
+  const b = proposed.length ? await tellProposed(db, c, proposed, rfisOf(proposed)) : none;
   // withDetail: one sheet published, so the screen can show it at once instead of waiting
   // for a second Function call in the Blocks queue. A failed read only leaves it out.
   let sheet;
@@ -2145,6 +2183,31 @@ async function publish(db, me, args) {
 }
 
 // tellIssued, tellProposed and tellRejected come with the shared revision review code.
+
+/**
+ * A revision uploaded as the answer to an RFI (rules 3 and 4 of RFI_ANSWER_WITH_REVISION_PLAN): the
+ * RFI is open, the caller may answer it, and it's pinned on that same sheet. Checked before anything
+ * is written; sets `row.rfi`.
+ */
+async function checkRfiLinks(db, c, rows, sheets) {
+  const linked = rows.filter((r) => r.rfiId);
+  if (!linked.length) return;
+  const [pins] = await Promise.all([loadPins(db, c, { linkedRecordType: "rfi" }), loadRfis(db, c)]);
+  for (const row of linked) {
+    const rfi = c.rfiById.get(row.rfiId);
+    if (!pinnable(rfi, c)) throw new Refused("RFI_NOT_FOUND", `${row.sheetNumber}: that RFI doesn't exist, or you can't open it.`);
+    if (!RFI_ACTIVE.includes(rfi.status)) throw new Refused("RFI_NOT_OPEN", `${rfi.number} is ${rfi.status}: a revision can only answer an open RFI.`);
+    const assigned = (rfi.assigneeUserIds ?? []).includes(c.me.userId) || rfi.ballInCourtUserId === c.me.userId;
+    if (!(projectCan(c.role, "rfi.respond") || (projectCan(c.role, "rfi.respond_assigned") && assigned))) {
+      throw new Refused("RFI_NOT_YOURS", `You can answer ${rfi.number} with a revision when it's assigned to you.`);
+    }
+    const sheet = sheets.find((s) => s.sheetNumberKey === row.key && !s.isVoided);
+    if (!sheet || !pins.some((p) => !p.isVoided && p.linkedRecordId === rfi.ItemId && p.sheetId === sheet.ItemId)) {
+      throw new Refused("RFI_NOT_PINNED", `${rfi.number} isn't pinned on ${row.sheetNumber}. A revision answers an RFI pinned on the same sheet.`);
+    }
+    row.rfi = rfi;
+  }
+}
 
 async function updateSheet(db, me, args) {
   const c = await projectContext(db, me, args.projectId, { write: true });
@@ -2677,8 +2740,10 @@ async function reviewRevision(db, me, args) {
   const c = await projectContext(db, me, args.projectId, { write: true });
   const decision = String(args.decision ?? "");
   const { r, s, revs } = await revisionFor(db, c, args.revisionId);
-  if ((r.rfiIds ?? []).length && r.status === "pending") {
-    throw new Refused("DECIDE_ON_RFI", `${s.sheetNumber} rev ${r.revisionLabel} answers an RFI: approve or reject it on the RFI, next to the answer it came with.`);
+  if (r.status === "pending" && (r.rfiIds ?? []).length) {
+    await loadRfis(db, c);
+    const on = decidedOnRfi(r, c);
+    if (on) throw new Refused("DECIDE_ON_RFI", `${s.sheetNumber} rev ${r.revisionLabel} answers ${on.number || "an RFI"}: approve or reject it on the RFI, next to the answer it came with.`);
   }
   const step = checkDecision(r, s, c.role, decision, args.reason);
   if (step === "already") return { ok: true, already: true, ...(await sheetDetail(db, c, s.ItemId)) };

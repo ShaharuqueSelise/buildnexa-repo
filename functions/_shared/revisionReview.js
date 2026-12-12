@@ -185,13 +185,19 @@ async function tellIssued(db, c, issued, { approvedFrom = "" } = {}) {
   return { bell: a.bell, email: b.email, failed: [...a.failed, ...b.failed] };
 }
 
-/** The approvers hear that a designer proposed a revision (bell and email). */
-async function tellProposed(db, c, proposed, rfiNumbers = []) {
+/**
+ * The approvers hear that a designer proposed a revision (bell and email). `rfis`: the RFIs it was
+ * uploaded for ({ ItemId, number }); one revision for one RFI is decided on the RFI, so the link opens it.
+ */
+async function tellProposed(db, c, proposed, rfis = []) {
   const approvers = c.active.filter((m) => m.userId !== c.me.userId && projectCan(m.role, "drawing.approve_revision"));
   const one = proposed.length === 1;
-  const forRfi = rfiNumbers.length ? ` (for ${rfiNumbers.join(", ")})` : "";
+  const numbers = [...new Set(rfis.map((x) => x.number).filter(Boolean))];
+  const forRfi = numbers.length ? ` (for ${numbers.join(", ")})` : "";
+  const onRfi = one && rfis.length === 1;
   const what = one ? `${proposed[0].sheetNumber} rev ${proposed[0].label}` : `${proposed.length} drawing revisions`;
-  const link = one ? `/drawings/${proposed[0].sheetId}?project=${c.projectId}&rev=${proposed[0].revisionIndex}` : `/drawings?project=${c.projectId}`;
+  const link = onRfi ? `/rfis/${rfis[0].ItemId}?project=${c.projectId}`
+    : one ? `/drawings/${proposed[0].sheetId}?project=${c.projectId}&rev=${proposed[0].revisionIndex}` : `/drawings?project=${c.projectId}`;
   const subject = `Approve ${what}`;
   return rrSend(db, c, approvers, {
     title: subject,
@@ -199,23 +205,28 @@ async function tellProposed(db, c, proposed, rfiNumbers = []) {
     link,
     kind: "drawing.revision_proposed",
     subject,
-    text: `${rrName(c)} proposed ${what}${forRfi}. The site keeps building from the current revision until it is approved. Open it to see what changed, then approve or reject it.`,
-    button: "Review the revision"
+    text: `${rrName(c)} proposed ${what}${forRfi}. The site keeps building from the current revision until it is approved. `
+      + (onRfi ? "Open the RFI to see the answer and what changed, then approve or reject it there." : "Open it to see what changed, then approve or reject it."),
+    button: onRfi ? "Open the RFI" : "Review the revision"
   });
 }
 
-/** The designer hears that their revision was rejected, and why. */
-async function tellRejected(db, c, s, r, reason) {
+/**
+ * The designer hears that their revision was rejected, and why. `rfi` ({ ItemId, number }): it came
+ * with an answer to that RFI, which is back with them; the link opens the RFI.
+ */
+async function tellRejected(db, c, s, r, reason, { rfi } = {}) {
   const uploader = c.active.find((m) => m.userId === r.uploadedByUserId && m.userId !== c.me.userId);
   if (!uploader) return { bell: 0, email: 0, failed: [] };
   const subject = `${s.sheetNumber} rev ${r.revisionLabel} was rejected`;
+  const back = rfi ? ` ${rfi.number || "The RFI"} is back with you.` : "";
   return rrSend(db, c, [uploader], {
     title: subject,
-    body: `${rrName(c)}: ${reason}`.slice(0, 400),
-    link: `/drawings/${s.ItemId}?project=${c.projectId}&rev=${r.revisionIndex}`,
+    body: `${rrName(c)}: ${reason}${rfi ? ` ·${back}` : ""}`.slice(0, 400),
+    link: rfi ? `/rfis/${rfi.ItemId}?project=${c.projectId}` : `/drawings/${s.ItemId}?project=${c.projectId}&rev=${r.revisionIndex}`,
     kind: "drawing.revision_rejected",
     subject,
-    text: `${rrName(c)} rejected ${s.sheetNumber} rev ${r.revisionLabel}: ${reason}. Upload a corrected revision when it's ready.`,
-    button: "Open the drawing"
+    text: `${rrName(c)} rejected ${s.sheetNumber} rev ${r.revisionLabel}: ${reason}.${back} Upload a corrected revision when it's ready.`,
+    button: rfi ? "Open the RFI" : "Open the drawing"
   });
 }
