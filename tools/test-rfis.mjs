@@ -668,8 +668,11 @@ await test("answer with a revision: saved on the answer, the RFI waits, Close is
   rows("SheetRevision").push(revRow("rev-other", 9, "Z", { status: "pending", rfiIds: ["another-rfi"], uploadedByUserId: "design" }));
   refused(await call("design", { action: "respond", rfiId: id, body: "x", revisionIds: ["rev-other"] }), "REVISION_NOT_FOR_RFI", "another RFI's revision");
   refused(await call("design", { action: "respond", rfiId: id, body: "x", revisionIds: ["a", "b", "c", "d"] }), "TOO_MANY_REVISIONS", "four revisions");
+  sent.length = 0;
   const a = await call("design", { action: "respond", rfiId: id, body: "Beam changed to HEB 300, see rev 1.", asOfficial: true, revisionIds: ["rev-s301-2"] });
   ok(a, "designer answers with rev 1");
+  const num = a.rfi.number;
+  expect(bellsTo("pm").some((p) => p.title === `${num} was answered with a drawing revision: decide on it, then close`), `manager's bell: ${JSON.stringify(bellsTo("pm"))}`);
   expect(a.rfi.status === "answered" && a.rfi.waitingRevisionId === "rev-s301-2", `rfi ${a.rfi.status} waits ${a.rfi.waitingRevisionId}`);
   expect(a.responses.at(-1).revisionIds?.[0] === "rev-s301-2", "the revision is on the answer");
   expect(a.history.some((h) => /with S-301 rev 1 \(waiting for approval\)/.test(h.summary)), "history names the revision");

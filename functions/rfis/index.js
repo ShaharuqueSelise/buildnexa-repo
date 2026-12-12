@@ -1518,6 +1518,8 @@ function notices(c, before, r, event, extra) {
   const ballMoved = Boolean(r.ballInCourtUserId) && r.ballInCourtUserId !== (before?.ballInCourtUserId ?? "");
   if (ballMoved) {
     const title = r.ballInCourtRole !== "manager" ? `${num} needs your answer`
+      // Close waits while the official answer's drawing revision waits: say what comes first.
+      : r.status === "answered" && r.waitingRevisionId ? `${num} was answered with a drawing revision: decide on it, then close`
       : r.status === "answered" ? `${num} was answered: please review and close`
       : `${num} is waiting for you`;
     add(r.ballInCourtUserId, "turn", title, `${r.subject}${due} · from ${who}${why}${files}`, true);
