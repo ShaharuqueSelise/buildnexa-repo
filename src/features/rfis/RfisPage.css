@@ -67,3 +67,9 @@
   .m-rfis-step-dot { border-radius: 999px; height: 20px; width: 20px; }
   .m-rfis-composer-actions .m-btn-primary { justify-content: center; width: 100%; }
 }
+.m-rfis-drawings { display: grid; gap: 8px; }
+.m-rfis-drawing { align-items: center; background: hsl(var(--muted) / 0.35); border: 1px solid hsl(var(--border)); border-radius: var(--radius, 10px); color: inherit; cursor: pointer; display: flex; gap: 10px; padding: 10px 12px; text-align: left; width: 100%; }
+.m-rfis-drawing:hover { border-color: hsl(var(--primary) / 0.5); }
+.m-rfis-drawing:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+.m-rfis-drawing-icon { color: hsl(var(--m-blue-fg)); flex: none; }
+.m-rfis-drawing-text { display: grid; flex: 1; gap: 2px; min-width: 0; }

@@ -141,7 +141,7 @@ const sheetBy = (n) => mine("Sheet").find((s) => s.sheetNumber === n && !s.isVoi
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 // Publishes sheets the way the browser does: upload links (PDF + thumbnail), the PUTs are skipped, then publish.
-async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper, projectId = P, name } = {}) {
+async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper, projectId = P, name, withDetail } = {}) {
   const files = list.map((x) => ({ name: name ?? x.fileName ?? `${x.sheetNumber}.pdf`, sizeBytes, ...(thumb ? { thumb: { contentType: "image/png", sizeBytes: 60_000 } } : {}) }));
   const links = await call(user, { action: "uploadLinks", files }, projectId);
   if (!links.ok) return links;
@@ -157,7 +157,7 @@ async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper
     ...list[i],
     ...(tamper ?? {})
   }));
-  return call(user, { action: "publish", sheets }, projectId);
+  return call(user, { action: "publish", sheets, ...(withDetail ? { withDetail: true } : {}) }, projectId);
 }
 const bells = (kind) => sent.filter((s) => s.type === "bell" && s.payload.kind === kind);
 
@@ -170,10 +170,10 @@ await test("company admin not on the team gets nothing; what each role may do", 
   expect(r.sheets.length === 0, "foreign sheet hidden");
   expect(r.disciplines.some((d) => d.name === "Architectural"), "default disciplines");
   const want = {
-    pm: "upload manage pin createRfi createPunch followUp",
-    dc: "upload manage pin createRfi followUp", // P8
+    pm: "upload manage pin createRfi createPunch followUp approve",
+    dc: "upload manage pin createRfi followUp approve", // P8
     design: "upload",
-    supt: "pin createRfi createPunch followUp",
+    supt: "pin createRfi createPunch followUp approve",
     sub: "pin createRfi confirm",
     owner: ""
   };
@@ -221,16 +221,28 @@ await test("publish refusals: roles, files, tickets, fields", async () => {
   expect(!sheetBy("A-102"), "nothing written");
 });
 
-await test("revision: supersedes the old one, emails the team, designer can't rename, labels unique, retry safe", async () => {
+await test("revision: a designer's waits for approval, then supersedes the old one, emails the team, designer can't rename, labels unique, retry safe", async () => {
   sent.length = 0;
   const r = await publish("design", [{ sheetNumber: "A-101", title: "Renamed by designer", revisionLabel: "A", note: "Pump room moved" }]);
   ok(r, "designer publishes rev A");
-  const a = sheetBy("A-101");
+  expect(r.results[0].ok && r.results[0].proposed === true, JSON.stringify(r.results));
+  let a = sheetBy("A-101");
+  expect(a.currentRevisionIndex === 1 && a.currentRevisionLabel === "0", `still rev 0 until approved: ${JSON.stringify(a)}`);
+  const asked = bells("drawing.revision_proposed");
+  expect(asked.length === 1 && asked[0].userIds.sort().join(",") === "dc,pm,supt", `approvers told: ${JSON.stringify(asked.map((b) => b.userIds))}`);
+  expect(!bells("drawing.revision_published").length, "nobody else hears yet");
+  expect(sent.filter((x) => x.type === "mail").map((m) => m.to[0].split("@")[0]).sort().join(",") === "dc,pm,supt", "approvers emailed");
+  sent.length = 0;
+  ok(await call("pm", { action: "reviewRevision", revisionId: r.results[0].revisionId, decision: "approve" }), "pm approves rev A");
+  a = sheetBy("A-101");
   expect(a.currentRevisionIndex === 2 && a.currentRevisionLabel === "A" && a.title === "Ground floor plan", JSON.stringify(a));
   const revs = mine("SheetRevision").filter((x) => x.sheetId === a.ItemId).sort((x, y) => x.revisionIndex - y.revisionIndex);
   expect(revs.map((x) => `${x.revisionLabel}:${x.status}`).join(",") === "0:superseded,A:current", revs.map((x) => `${x.revisionLabel}:${x.status}`).join(","));
+  expect(revs[1].reviewedByUserId === "pm" && revs[1].reviewedAt, "approval recorded");
+  const told = bells("drawing.revision_published");
+  expect(told.length === 1 && told[0].payload.body.includes("approved by PM") && told[0].userIds.includes("design") && !told[0].userIds.includes("pm"), JSON.stringify(told));
   const mails = sent.filter((x) => x.type === "mail");
-  expect(mails.length === 4 && !mails.some((m) => m.to[0].startsWith("owner") || m.to[0].startsWith("design")), `mails ${mails.map((m) => m.to[0])}`);
+  expect(mails.length === 4 && !mails.some((m) => m.to[0].startsWith("owner") || m.to[0].startsWith("pm")), `mails ${mails.map((m) => m.to[0])}`);
   expect(mails[0].subject === "[PRJ-001] A-101 revised to rev A", mails[0].subject);
   const dup = await publish("pm", [{ sheetNumber: "a-101", revisionLabel: "a" }]);
   ok(dup, "call itself is ok");
@@ -657,6 +669,123 @@ await test("impact: asking holders again; a newer revision starts over", async (
   ok(await call("pm", { action: "saveChanges", revisionId: revB.ItemId, status: "compared", areas: [] }), "no visible change");
   const pm = await call("pm", { action: "sheet", sheetId: m201.ItemId });
   expect(pm.impact.state === "compared" && pm.impact.areas.length === 0 && pm.impact.toCheck.length === 0, JSON.stringify(pm.impact));
+});
+
+// ---------- approving a designer's revision (docs/RFI_ANSWER_WITH_REVISION_PLAN.md, Part 3) ----------
+const revsOf = (sheet) => mine("SheetRevision").filter((x) => x.sheetId === sheet.ItemId).sort((x, y) => x.revisionIndex - y.revisionIndex);
+const statuses = (sheet) => revsOf(sheet).map((x) => `${x.revisionLabel}:${x.status}`).join(",");
+
+await test("designer proposals: hidden from subs and owners, one at a time per sheet, out-of-date approvals refused", async () => {
+  ok(await publish("pm", [{ sheetNumber: "D-301", title: "Roof plan" }]), "pm issues D-301 rev 0");
+  const d = sheetBy("D-301");
+  const p = await publish("design", [{ sheetNumber: "D-301", revisionLabel: "1" }]);
+  expect(p.results[0].ok && p.results[0].proposed, JSON.stringify(p.results));
+  const revId = p.results[0].revisionId;
+  expect(!p.sheet, "no detail unless asked");
+  expect(statuses(d) === "0:current,1:pending", statuses(d));
+  expect(revsOf(d)[1].basedOnRevisionIndex === 1 && revsOf(d)[1].changesStatus === "pending", "based on rev 0, compare next");
+  // Subcontractors and owners never see it: register, sheet, thumbnails, decisions.
+  for (const u of ["sub", "owner"]) {
+    const row = (await call(u, { action: "list" })).sheets.find((x) => x.sheetNumber === "D-301");
+    expect(row && row.current.revisionLabel === "0" && !row.proposal && row.revisions.length === 1, `${u} register: ${JSON.stringify(row)}`);
+    const det = await call(u, { action: "sheet", sheetId: d.ItemId });
+    expect(det.revisions.map((x) => x.revisionLabel).join(",") === "0", `${u} sheet: ${det.revisions.map((x) => x.revisionLabel)}`);
+    expect(Object.keys((await call(u, { action: "links", revisionIds: [revId] })).links).length === 0, `${u} no thumbnail link`);
+    refused(await call(u, { action: "reviewRevision", revisionId: revId, decision: "approve" }), "NOT_FOUND", `${u} decides`);
+  }
+  // Approvers and the designer see it; only approvers decide.
+  const supt = (await call("supt", { action: "list" })).sheets.find((x) => x.sheetNumber === "D-301");
+  expect(supt.proposal?.revisionLabel === "1" && supt.proposal.canDecide === true && supt.proposal.previousLabel === "0" && supt.proposal.outOfDate === false, JSON.stringify(supt.proposal));
+  const des = await call("design", { action: "sheet", sheetId: d.ItemId });
+  expect(des.sheet.proposal?.canDecide === false && des.revisions.some((x) => x.status === "pending"), JSON.stringify(des.sheet.proposal));
+  refused(await call("design", { action: "reviewRevision", revisionId: revId, decision: "approve" }), "NOT_ALLOWED", "designer approves own");
+  // One proposal at a time per sheet.
+  const second = await publish("design", [{ sheetNumber: "D-301", revisionLabel: "2" }]);
+  expect(second.results[0].ok === false && second.results[0].code === "PROPOSAL_WAITING", JSON.stringify(second.results));
+  // The superintendent may compare a proposal (and only a proposal).
+  ok(await call("supt", { action: "saveChanges", revisionId: revId, status: "compared", areas: [{ x: 0.1, y: 0.1, w: 0.2, h: 0.2 }] }), "supt compares the proposal");
+  expect((await call("pm", { action: "sheet", sheetId: d.ItemId })).sheet.proposal.state === "compared", "proposal compared");
+  expect(!bells("drawing.revision_impact").some((b) => b.payload.title.startsWith("D-301")), "nobody hears about impact before approval");
+  refused(await call("supt", { action: "reviewRevision", revisionId: revId, decision: "reject" }), "NO_REASON", "reject without a reason");
+  refused(await call("supt", { action: "reviewRevision", revisionId: revId, decision: "maybe" }), "BAD_DECISION", "unknown decision");
+  // The PM issues rev 2 directly meanwhile: the proposal is out of date.
+  ok(await publish("pm", [{ sheetNumber: "D-301", revisionLabel: "2" }]), "pm issues rev 2");
+  expect(statuses(d) === "0:superseded,1:pending,2:current", statuses(d));
+  expect((await call("supt", { action: "sheet", sheetId: d.ItemId })).sheet.proposal.outOfDate === true, "shown as out of date");
+  refused(await call("supt", { action: "reviewRevision", revisionId: revId, decision: "approve" }), "OUT_OF_DATE", "approve an out-of-date proposal");
+  expect(sheetBy("D-301").currentRevisionLabel === "2", "rev 2 stays current");
+});
+
+await test("reject: kept with the reason, the designer hears; decided twice is fine; the label can be used again", async () => {
+  const d = sheetBy("D-301");
+  const revId = revsOf(d).find((x) => x.status === "pending").ItemId;
+  sent.length = 0;
+  const r = await call("dc", { action: "reviewRevision", revisionId: revId, decision: "reject", reason: "Wrong title block" });
+  ok(r, "dc rejects");
+  expect(statuses(d) === "0:superseded,1:rejected,2:current", statuses(d));
+  const row = revsOf(d)[1];
+  expect(row.rejectReason === "Wrong title block" && row.reviewedByUserId === "dc", JSON.stringify(row));
+  const b = bells("drawing.revision_rejected");
+  expect(b.length === 1 && b[0].userIds.join(",") === "design" && b[0].payload.body.includes("Wrong title block"), JSON.stringify(b));
+  expect(sent.some((x) => x.type === "mail" && x.to[0].startsWith("design")), "designer emailed");
+  ok(await call("pm", { action: "reviewRevision", revisionId: revId, decision: "reject", reason: "again" }), "rejecting twice is fine");
+  expect(revsOf(d)[1].rejectReason === "Wrong title block", "first reason kept");
+  refused(await call("pm", { action: "reviewRevision", revisionId: revId, decision: "approve" }), "ALREADY_DECIDED", "approve after reject");
+  // The designer sees why; subs never see the rejected one.
+  const des = await call("design", { action: "sheet", sheetId: d.ItemId });
+  expect(des.revisions.find((x) => x.ItemId === revId)?.rejectReason === "Wrong title block" && !des.sheet.proposal, "designer sees the reason");
+  expect(!(await call("sub", { action: "sheet", sheetId: d.ItemId })).revisions.some((x) => x.ItemId === revId), "sub doesn't");
+  // A corrected upload may reuse the rejected label; approving it twice is fine.
+  const again = await publish("design", [{ sheetNumber: "D-301", revisionLabel: "1" }], { withDetail: true });
+  expect(again.results[0].ok && again.results[0].proposed, JSON.stringify(again.results));
+  // withDetail: the answer carries the sheet as the uploader now sees it, proposal included.
+  expect(again.sheet?.sheet.ItemId === d.ItemId && again.sheet.sheet.proposal?.revisionId === again.results[0].revisionId
+    && again.sheet.revisions.filter((x) => x.revisionLabel === "1").length === 2, `detail with the answer: ${JSON.stringify(again.sheet?.sheet.proposal)}`);
+  sent.length = 0;
+  const yes = await call("supt", { action: "reviewRevision", revisionId: again.results[0].revisionId, decision: "approve" });
+  ok(yes, "supt approves");
+  expect(yes.sheet.current.revisionLabel === "1" && !yes.sheet.proposal, "the answer is the fresh sheet");
+  ok(await call("supt", { action: "reviewRevision", revisionId: again.results[0].revisionId, decision: "approve" }), "approving twice is fine");
+  expect(bells("drawing.revision_published").length === 1, "the team hears once");
+  expect(statuses(d) === "0:superseded,1:rejected,2:superseded,1:current", statuses(d));
+  expect(sheetBy("D-301").revisionCount === 3, `rejected not counted: ${sheetBy("D-301").revisionCount}`);
+  const subView = await call("sub", { action: "sheet", sheetId: d.ItemId });
+  expect(subView.sheet.current.revisionLabel === "1" && subView.revisions.map((x) => x.revisionLabel).join(",") === "1,2,0", subView.revisions.map((x) => x.revisionLabel).join(","));
+  expect(subView.impact.previousLabel === "2", `compared with rev 2, not the rejected one: ${subView.impact.previousLabel}`);
+});
+
+await test("a designer's new sheet waits too; voiding never makes a proposal current", async () => {
+  sent.length = 0;
+  const p = await publish("design", [{ sheetNumber: "Z-900", title: "Canopy detail" }]);
+  expect(p.results[0].ok && p.results[0].proposed && p.results[0].created, JSON.stringify(p.results));
+  const z = sheetBy("Z-900");
+  expect(z.currentRevisionIndex === 0 && !z.currentRevisionId, JSON.stringify(z));
+  for (const u of ["sub", "owner"]) {
+    expect(!(await call(u, { action: "list" })).sheets.some((x) => x.sheetNumber === "Z-900"), `${u}: not in the register`);
+    refused(await call(u, { action: "sheet", sheetId: z.ItemId }), "NOT_FOUND", `${u} opens it`);
+  }
+  const pmRow = (await call("pm", { action: "list" })).sheets.find((x) => x.sheetNumber === "Z-900");
+  expect(pmRow && !pmRow.current && pmRow.proposal?.state === "first", JSON.stringify(pmRow));
+  ok(await call("pm", { action: "reviewRevision", revisionId: p.results[0].revisionId, decision: "approve" }), "pm approves");
+  expect(bells("drawing.revision_published").some((b) => b.payload.title === "New sheet Z-900 rev 0"), "new sheet bell");
+  expect((await call("owner", { action: "list" })).sheets.some((x) => x.sheetNumber === "Z-900" && x.current?.revisionLabel === "0"), "owner sees it now");
+  // A proposal waiting on a sheet whose current revision is voided stays a proposal.
+  const q = await publish("design", [{ sheetNumber: "Z-900", revisionLabel: "1" }]);
+  ok(await publish("pm", [{ sheetNumber: "Z-900", revisionLabel: "2" }]), "pm issues rev 2");
+  const rev2 = revsOf(sheetBy("Z-900")).find((x) => x.revisionLabel === "2");
+  ok(await call("pm", { action: "voidRevision", revisionId: rev2.ItemId, reason: "wrong file" }), "void rev 2");
+  expect(sheetBy("Z-900").currentRevisionLabel === "0" && statuses(sheetBy("Z-900")) === "0:current,1:pending,2:void", statuses(sheetBy("Z-900")));
+  // Rev 0 is current again: the proposal made against it can be approved now.
+  ok(await call("dc", { action: "reviewRevision", revisionId: q.results[0].revisionId, decision: "approve" }), "dc approves");
+  expect(sheetBy("Z-900").currentRevisionLabel === "1", "rev 1 current");
+});
+
+await test("a revision issued for an RFI is decided on the RFI, not in Drawings", async () => {
+  const p = await publish("design", [{ sheetNumber: "D-301", revisionLabel: "3" }]);
+  const row = mine("SheetRevision").find((x) => x.ItemId === p.results[0].revisionId);
+  row.rfiIds = ["rfi-gc"]; // what the RFI side (Part 4) will write
+  refused(await call("pm", { action: "reviewRevision", revisionId: row.ItemId, decision: "approve" }), "DECIDE_ON_RFI", "approve in Drawings");
+  expect((await call("pm", { action: "sheet", sheetId: row.sheetId })).sheet.proposal.rfiIds.join(",") === "rfi-gc", "the proposal says which RFI");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

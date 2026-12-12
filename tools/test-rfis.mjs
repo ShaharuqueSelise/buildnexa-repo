@@ -610,6 +610,45 @@ await test("New RFI here: the pin is saved with the RFI, on the current revision
 });
 
 
+await test("a pinned RFI lists its drawings: the pin on the current revision, sheet and labels; none for unpinned", async () => {
+  rows("Sheet").push({ ItemId: "sheet-m201", tenantRole: T, projectId: P, sheetNumber: "M-201", title: "Ventilation 2nd floor", currentRevisionIndex: 3, currentRevisionLabel: "C", isVoided: false });
+  rows("SheetRevision").push(
+    { ItemId: "rev-m201-2", tenantRole: T, projectId: P, sheetId: "sheet-m201", revisionIndex: 2, revisionLabel: "B", isVoided: false },
+    { ItemId: "rev-m201-3", tenantRole: T, projectId: P, sheetId: "sheet-m201", revisionIndex: 3, revisionLabel: "C", isVoided: false }
+  );
+  const r = await create("supt", { pin: { sheetId: "sheet-m201", revisionIndex: 3, x: 0.25, y: 0.75 } });
+  ok(r, "supt creates with a pin");
+  const d = r.drawings ?? [];
+  expect(d.length === 1 && d[0].sheetNumber === "M-201" && d[0].title === "Ventilation 2nd floor" && d[0].x === 0.25 && d[0].placedOnLabel === "C" && d[0].currentLabel === "C" && d[0].onCurrent === true, JSON.stringify(d));
+  const plain = await create("supt");
+  ok(plain, "unpinned RFI");
+  expect(Array.isArray(plain.drawings) && plain.drawings.length === 0, "an unpinned RFI has no drawings");
+  // Every role that may open the RFI and see drawings gets the link.
+  for (const who of ["pm", "dc", "design", "owner"]) {
+    const g = await call(who, { action: "get", rfiId: r.rfi.ItemId });
+    ok(g, `${who} opens it`);
+    expect(g.drawings?.length === 1 && g.drawings[0].pinId === d[0].pinId, `${who} sees the drawing: ${JSON.stringify(g.drawings)}`);
+  }
+  // A pin moved on a newer revision: the RFI points at the pin shown on the current revision.
+  const first = rows("Pin").find((p) => p.ItemId === d[0].pinId);
+  first.toRevisionIndex = 3;
+  first.fromRevisionIndex = 2;
+  rows("Pin").push({ ...structuredClone(first), ItemId: "pin-moved", fromRevisionIndex: 4, toRevisionIndex: 0, x: 0.3, y: 0.7, movedFromPinId: first.ItemId });
+  rows("SheetRevision").push({ ItemId: "rev-m201-4", tenantRole: T, projectId: P, sheetId: "sheet-m201", revisionIndex: 4, revisionLabel: "D", isVoided: false });
+  rows("Sheet").find((x) => x.ItemId === "sheet-m201").currentRevisionIndex = 4;
+  rows("Sheet").find((x) => x.ItemId === "sheet-m201").currentRevisionLabel = "D";
+  let g = await call("supt", { action: "get", rfiId: r.rfi.ItemId });
+  expect(g.drawings?.length === 1 && g.drawings[0].pinId === "pin-moved" && g.drawings[0].placedOnLabel === "D" && g.drawings[0].onCurrent, `moved pin: ${JSON.stringify(g.drawings)}`);
+  // A pin that ended on an older revision is still listed, marked as not on the current one.
+  rows("Pin").find((p) => p.ItemId === "pin-moved").isVoided = true;
+  g = await call("supt", { action: "get", rfiId: r.rfi.ItemId });
+  expect(g.drawings?.length === 1 && g.drawings[0].pinId === first.ItemId && g.drawings[0].placedOnLabel === "B" && g.drawings[0].currentLabel === "D" && g.drawings[0].onCurrent === false, `older pin: ${JSON.stringify(g.drawings)}`);
+  // A voided sheet drops out.
+  rows("Sheet").find((x) => x.ItemId === "sheet-m201").isVoided = true;
+  g = await call("supt", { action: "get", rfiId: r.rfi.ItemId });
+  expect(g.drawings?.length === 0, `voided sheet: ${JSON.stringify(g.drawings)}`);
+});
+
 // ---------- numbering: a failed save never leaves a gap (docs/architecture/13 §4.1) ----------
 // The next Rfi save fails once: "refused" = the gateway answers 400 (nothing written),
 // "lost" = no answer at all (it may have been written).

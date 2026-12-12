@@ -628,6 +628,9 @@ const PROJECT_PERMISSIONS = {
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
   "drawing.confirm_revision": [SUB],
+  // Approval (docs/RFI_ANSWER_WITH_REVISION_PLAN.md): a designer's new revision waits until one of
+  // these approves it (it becomes current, everyone is told) or rejects it with a reason.
+  "drawing.approve_revision": [PM, SUPT, DC],
   // Documents and photos
   "document.view": [PM, SUPT, DC, OWNER],
   "document.view_relevant": [SUB, DESIGN],
@@ -1169,9 +1172,9 @@ async function removeMember(db, me, args) {
 // What a person from a partner company may see: only the projects they are on, those projects'
 // teams, the people on them and the companies involved. Company staff read these records directly
 // (Data Gateway rules allow staff and admins only), so this is the partners' only way in.
-// Since 9 Dec 2026 the Blocks gateway answers 403 when a read returns a nested object with an `id`
-// next to other fields (web/docs/BLOCKS_GATEWAY_NESTED_ID_403.md). Nested ids are therefore read under
-// another name (`templateId: id`, `entryId: id`) and renamed back here, so the rest of the code is unchanged.
+// Since 9 Dec 2026 the firewall in front of the Blocks gateway answers 403 when the query text has a
+// brace followed by `id` and another field (web/docs/BLOCKS_GATEWAY_NESTED_ID_403.md). Nested ids are read
+// under another name (`templateId: id`, `entryId: id`) and renamed back here, so the rest is unchanged.
 const renameId = (list, alias) => (Array.isArray(list) ? list.map((x) => { if (!x || typeof x !== "object") return x; const { [alias]: aliased, ...rest } = x; return { ...rest, id: rest.id ?? aliased }; }) : list);
 const withTemplateIds = (p) => (p?.settings && Array.isArray(p.settings.punchChecklists) ? { ...p, settings: { ...p.settings, punchChecklists: renameId(p.settings.punchChecklists, "templateId") } } : p);
 const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } punchChecklists { templateId: id name items } }";

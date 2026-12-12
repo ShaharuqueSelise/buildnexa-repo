@@ -107,7 +107,21 @@ export type RfiCan = {
 };
 
 /** `files`: download links for the RFI's and its responses' files (they run out after an hour). */
-export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; people?: RfiPerson[]; history: RfiHistoryRow[]; files?: FileLinks };
+/** Where a pinned RFI sits on a drawing (one per sheet): the pin on the sheet's current revision,
+ *  else its newest one (`onCurrent` false). Empty for an unpinned RFI. */
+export type RfiDrawing = {
+  pinId: string;
+  sheetId: string;
+  sheetNumber: string;
+  title: string;
+  x: number;
+  y: number;
+  placedOnIndex: number;
+  placedOnLabel: string;
+  currentLabel: string;
+  onCurrent: boolean;
+};
+export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; people?: RfiPerson[]; history: RfiHistoryRow[]; files?: FileLinks; drawings?: RfiDrawing[] };
 /** Who was told about a change (the Function sends the bell and emails itself). */
 export type RfiNotified = { bell: number; email: number; failed: string[] };
 export type RfiList = { role: string; canCreate: boolean; seesCost: boolean; seesInternal: boolean; rfis: RfiRow[] };

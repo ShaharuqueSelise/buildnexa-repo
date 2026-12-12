@@ -702,6 +702,32 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
             <AttachmentList items={rfi.attachments} links={detail.data.files} />
           </Panel>
 
+          {detail.data.drawings?.length ? (
+            <Panel title={<span className="m-row"><MapPin size={16} />{t("rfi.drawings")}</span>}>
+              <div className="m-rfis-drawings">
+                {detail.data.drawings.map((d) => (
+                  <button
+                    key={d.pinId}
+                    type="button"
+                    className="m-rfis-drawing"
+                    onClick={() => onNavigate(`/drawings/${encodeURIComponent(d.sheetId)}?${d.onCurrent ? "" : `rev=${d.placedOnIndex}&`}pin=${encodeURIComponent(d.pinId)}`)}
+                  >
+                    <MapPin size={16} className="m-rfis-drawing-icon" />
+                    <span className="m-rfis-drawing-text">
+                      <b><span className="m-mono">{d.sheetNumber}</span>{d.title ? ` · ${d.title}` : ""}</b>
+                      <span className="m-muted m-small">
+                        {d.onCurrent
+                          ? fmt(t("rfi.drawings.onCurrent"), { label: d.currentLabel })
+                          : fmt(t("rfi.drawings.older"), { label: d.placedOnLabel, current: d.currentLabel })}
+                      </span>
+                    </span>
+                    <span className="m-link m-small">{t("rfi.drawings.open")}</span>
+                  </button>
+                ))}
+              </div>
+            </Panel>
+          ) : null}
+
           {rfi.officialAnswerText ? (
             <Panel title={<span className="m-row"><Star size={16} />{t("rfi.officialAnswer")}</span>}>
               <div className="m-msg m-msg-official">

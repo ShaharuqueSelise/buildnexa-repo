@@ -45,6 +45,12 @@
 .m-drw-side .m-tabs { flex-shrink: 0; }
 .m-drw-banner { align-items: center; background: hsl(var(--m-red-fg)); border-radius: 10px; color: #fff; display: flex; flex-wrap: wrap; font-weight: 600; gap: 10px; margin-bottom: 10px; padding: 10px 14px; }
 .m-drw-banner button { background: #fff; border: 0; border-radius: 7px; color: hsl(var(--m-red-fg)); font-weight: 600; padding: 5px 10px; }
+/* A designer's revision waiting for approval (docs/RFI_ANSWER_WITH_REVISION_PLAN.md). */
+.m-drw-proposal { align-items: center; background: hsl(var(--m-amber-bg)); border: 1px solid hsl(var(--m-amber-fg) / 0.35); border-radius: 10px; color: hsl(var(--m-amber-fg)); display: flex; flex-wrap: wrap; font-weight: 600; gap: 10px; margin-bottom: 10px; padding: 10px 14px; }
+.m-drw-proposal button { background: hsl(var(--m-surface)); border: 1px solid hsl(var(--m-amber-fg) / 0.45); border-radius: 7px; color: hsl(var(--m-amber-fg)); cursor: pointer; font-weight: 600; padding: 5px 10px; }
+.m-drw-proposal button:focus-visible { outline: 2px solid hsl(var(--m-amber-fg)); outline-offset: 2px; }
+.m-drw-proposal button.m-drw-proposal-yes { background: hsl(var(--m-amber-fg)); color: hsl(var(--m-amber-bg)); }
+.m-drw-proposal button:disabled { cursor: not-allowed; opacity: 0.5; }
 .m-drw-viewer { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 340px; height: calc(100vh - 190px); min-height: 520px; }
 .m-drw-main { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; }
 .m-drw-toolbar { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 10px; display: flex; flex-shrink: 0; gap: 6px; overflow-x: auto; padding: 6px 8px; scrollbar-width: thin; }

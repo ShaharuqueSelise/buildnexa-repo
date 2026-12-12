@@ -5,6 +5,7 @@
 //
 //   { action: "list", projectId }                         -> { rfis, role, canCreate }
 //   { action: "get", projectId, rfiId }                   -> detail
+//     (every detail carries `drawings`: where the RFI is pinned, one entry per sheet, for roles that see drawings)
 //   { action: "create", projectId, clientRequestId, submit, subject, question, suggestedAnswer?,
 //     priority?, discipline?, location?, placeCode?, dueDate?, assigneeUserIds, distributionUserIds,
 //     costImpact?, scheduleImpact?, costImpactAmount?, scheduleImpactDays?, internalNote?,
@@ -624,6 +625,9 @@ const PROJECT_PERMISSIONS = {
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
   "drawing.confirm_revision": [SUB],
+  // Approval (docs/RFI_ANSWER_WITH_REVISION_PLAN.md): a designer's new revision waits until one of
+  // these approves it (it becomes current, everyone is told) or rejects it with a reason.
+  "drawing.approve_revision": [PM, SUPT, DC],
   // Documents and photos
   "document.view": [PM, SUPT, DC, OWNER],
   "document.view_relevant": [SUB, DESIGN],
@@ -1050,9 +1054,10 @@ async function loadRfi(db, c, rfiId) {
 
 async function detail(db, c, rfiOrId) {
   const r = typeof rfiOrId === "string" ? await loadRfi(db, c, rfiOrId) : rfiOrId;
-  const [all, events] = await Promise.all([
+  const [all, events, drawings] = await Promise.all([
     db.list("RfiResponse", RESPONSE_FIELDS, c.me.tenantRole, { projectId: c.projectId, rfiId: r.ItemId }),
-    db.list("ActivityEvent", EVENT_FIELDS, c.me.tenantRole, { projectId: c.projectId, recordId: r.ItemId })
+    db.list("ActivityEvent", EVENT_FIELDS, c.me.tenantRole, { projectId: c.projectId, recordId: r.ItemId }),
+    drawingsOf(db, c, r)
   ]);
   const responses = all.filter((x) => !x.isVoided).sort((a, b) => String(a.postedAt).localeCompare(String(b.postedAt)));
   return {
@@ -1062,10 +1067,53 @@ async function detail(db, c, rfiOrId) {
     files: await fileLinksFor(db, r, responses),
     responses: responses.map(({ tenantRole: _t, ...x }) => ({ ...x, mentions: mentionsOf(c, x) })),
     people: mentionable(c, r),
+    drawings,
     history: events
       .sort((a, b) => String(b.at).localeCompare(String(a.at)))
       .map((e) => ({ ItemId: e.ItemId, action: e.action, actorName: e.actorName, at: e.at, summary: e.summary, reason: e.reason, fromStatus: e.fromStatus, toStatus: e.toStatus }))
   };
+}
+
+// Where the RFI is pinned on drawings (a pinned RFI is linked both ways: the pin opens the RFI, and
+// the RFI opens the sheet at the pin). One entry per sheet: the pin shown on the sheet's current
+// revision, else the newest one (a pin can end on an older revision). Voided pins and sheets are
+// left out; roles without drawings get none. A failed read leaves the section empty rather than
+// failing the whole RFI.
+async function drawingsOf(db, c, r) {
+  if (!projectCan(c.role, "drawing.view") && !projectCan(c.role, "drawing.view_relevant")) return [];
+  try {
+    const pins = (await db.list("Pin", "ItemId sheetId fromRevisionIndex toRevisionIndex x y isVoided", c.me.tenantRole, { projectId: c.projectId, linkedRecordType: "rfi", linkedRecordId: r.ItemId }))
+      .filter((p) => !p.isVoided && p.sheetId);
+    if (!pins.length) return [];
+    const sheetIds = [...new Set(pins.map((p) => p.sheetId))];
+    const out = await Promise.all(sheetIds.map(async (sheetId) => {
+      const [[sheet], revs] = await Promise.all([
+        db.list("Sheet", "ItemId sheetNumber title currentRevisionIndex currentRevisionLabel isVoided", c.me.tenantRole, { projectId: c.projectId, ItemId: sheetId }),
+        db.list("SheetRevision", "revisionIndex revisionLabel isVoided", c.me.tenantRole, { projectId: c.projectId, sheetId })
+      ]);
+      if (!sheet || sheet.isVoided) return undefined;
+      const current = Number(sheet.currentRevisionIndex ?? 0);
+      const on = (p, n) => Number(p.fromRevisionIndex) <= n && (!Number(p.toRevisionIndex) || Number(p.toRevisionIndex) >= n);
+      const mine = pins.filter((p) => p.sheetId === sheetId).sort((a, b) => Number(b.fromRevisionIndex) - Number(a.fromRevisionIndex));
+      const pin = mine.find((p) => on(p, current)) ?? mine[0];
+      const label = (n) => revs.find((x) => Number(x.revisionIndex) === Number(n) && !x.isVoided)?.revisionLabel ?? "";
+      return {
+        pinId: pin.ItemId,
+        sheetId,
+        sheetNumber: sheet.sheetNumber ?? "",
+        title: sheet.title ?? "",
+        x: Number(pin.x),
+        y: Number(pin.y),
+        placedOnIndex: Number(pin.fromRevisionIndex),
+        placedOnLabel: label(pin.fromRevisionIndex),
+        currentLabel: sheet.currentRevisionLabel ?? label(current),
+        onCurrent: on(pin, current)
+      };
+    }));
+    return out.filter(Boolean).sort((a, b) => String(a.sheetNumber).localeCompare(String(b.sheetNumber)));
+  } catch {
+    return [];
+  }
 }
 
 async function list(db, me, args) {

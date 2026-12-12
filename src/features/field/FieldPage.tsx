@@ -9,7 +9,7 @@
 // ?sheet=<id>), so a reload keeps them and the phone's back button closes a screen.
 // Parts: 1 the shell and Today; 2 Punch (FieldPunch.tsx); 3 Drawings (FieldDrawings.tsx); 4 the
 // daily log with "Speak your log" (FieldLog.tsx); 5 More (FieldMore.tsx).
-import { Bell, Camera, ChevronRight, ClipboardCheck, HardHat, Home, Map as MapIcon, Menu, Monitor, Smartphone } from "lucide-react";
+import { Bell, Camera, ChevronRight, ClipboardCheck, HardHat, Home, Map as MapIcon, Menu, Monitor, RefreshCw, Smartphone } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
@@ -141,6 +141,14 @@ export function FieldPage({ onNavigate }: { onNavigate: (path: string) => void }
   let content: ReactNode;
   if (query.isLoading) {
     content = <div className="fld-body"><SkCardList count={4} className="fld-card" label={t("shell.loading")} /></div>;
+  } else if (query.isError && !query.data) {
+    // The company read failed: say so, instead of "no projects yet".
+    content = (
+      <div className="fld-body">
+        <Empty icon={<RefreshCw size={28} />} title={t("shell.loadFailed")}>{t("shell.loadFailedText")}</Empty>
+        <button type="button" className="fld-big fld-secondary fld-big-sm" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw size={16} /> {t("shell.retry")}</button>
+      </div>
+    );
   } else if (!project) {
     content = (
       <div className="fld-body">
