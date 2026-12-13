@@ -80,10 +80,11 @@ export function compareRevision(job: Job): Promise<void> {
 
 async function run({ projectId, sheetId, revisionId, newFile, detail: known }: Job) {
   const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.drawings, { ...body, projectId });
-  const fresh = known && Date.parse(known.linksExpireAt) - Date.now() > 120_000 && known.impact?.revisionId === revisionId;
+  const fresh = known && Date.parse(known.linksExpireAt) - Date.now() > 120_000 && (known.impact?.revisionId === revisionId || known.sheet.proposal?.revisionId === revisionId);
   const detail = fresh ? known : await call<SheetDetail>({ action: "sheet", sheetId });
-  const impact = detail.impact;
-  if (!impact || impact.revisionId !== revisionId || (impact.state !== "pending" && impact.state !== "failed")) return;
+  // The current revision, or a designer's proposal (compared with the current one before anyone decides).
+  const impact = detail.impact?.revisionId === revisionId ? detail.impact : detail.sheet.proposal?.revisionId === revisionId ? detail.sheet.proposal : undefined;
+  if (!impact || (impact.state !== "pending" && impact.state !== "failed")) return;
   const newer = detail.revisions.find((r) => r.ItemId === revisionId);
   const older = detail.revisions.find((r) => r.revisionIndex === impact.previousIndex);
   let result: CompareResult | { status: "failed"; areas: [] };

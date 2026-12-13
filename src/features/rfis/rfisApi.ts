@@ -55,6 +55,8 @@ export type RfiRow = {
   lastResponseAt?: string;
   isVoided?: boolean;
   voidReason?: string;
+  /** The drawing revision the official answer waits for (pending or rejected): Close waits too. */
+  waitingRevisionId?: string;
   // Only for roles that may see them (the Function leaves them out otherwise).
   costImpact?: Impact;
   scheduleImpact?: Impact;
@@ -77,6 +79,8 @@ export type RfiResponseRow = {
   attachments?: Attachment[];
   /** The people named with @ in the response (names as on the team today). */
   mentions?: { userId: string; displayName: string }[];
+  /** Drawing revisions this answer comes with (see RfiDrawing.revisions for their state). */
+  revisionIds?: string[];
 };
 
 /** Someone a response may mention: a person on the team who can open the RFI. */
@@ -107,7 +111,40 @@ export type RfiCan = {
 };
 
 /** `files`: download links for the RFI's and its responses' files (they run out after an hour). */
-export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; people?: RfiPerson[]; history: RfiHistoryRow[]; files?: FileLinks };
+/** Where a pinned RFI sits on a drawing (one per sheet): the pin on the sheet's current revision,
+ *  else its newest one (`onCurrent` false). Empty for an unpinned RFI. */
+export type RfiDrawing = {
+  pinId: string;
+  sheetId: string;
+  sheetNumber: string;
+  title: string;
+  x: number;
+  y: number;
+  placedOnIndex: number;
+  placedOnLabel: string;
+  currentLabel: string;
+  onCurrent: boolean;
+  /** Revisions of this sheet uploaded for this RFI, newest first. Pending and rejected ones only
+   *  for approvers and the person who uploaded them. */
+  revisions?: RfiRevision[];
+};
+export type RfiRevisionStatus = "pending" | "rejected" | "current" | "superseded";
+export type RfiRevision = {
+  revisionId: string;
+  sheetId: string;
+  revisionIndex: number;
+  revisionLabel: string;
+  status: RfiRevisionStatus;
+  uploadedByName: string;
+  uploadedAt: string;
+  reviewedByName: string;
+  reviewedAt: string | null;
+  rejectReason: string;
+  /** A newer revision was issued since it was proposed: it can only be rejected. */
+  outOfDate: boolean;
+  canDecide: boolean;
+};
+export type RfiDetail = { rfi: RfiRow; can: RfiCan; responses: RfiResponseRow[]; people?: RfiPerson[]; history: RfiHistoryRow[]; files?: FileLinks; drawings?: RfiDrawing[] };
 /** Who was told about a change (the Function sends the bell and emails itself). */
 export type RfiNotified = { bell: number; email: number; failed: string[] };
 export type RfiList = { role: string; canCreate: boolean; seesCost: boolean; seesInternal: boolean; rfis: RfiRow[] };
@@ -206,7 +243,8 @@ type ActionBody =
   | { action: "edit"; rfiId: string; changes: Partial<RfiInput> }
   | { action: "submit"; rfiId: string }
   | { action: "reassign"; rfiId: string; toUserId: string; note?: string }
-  | { action: "respond"; rfiId: string; body: string; asOfficial?: boolean; attachments?: NewAttachment[]; mentionUserIds?: string[] }
+  | { action: "respond"; rfiId: string; body: string; asOfficial?: boolean; attachments?: NewAttachment[]; mentionUserIds?: string[]; revisionIds?: string[] }
+  | { action: "reviewRevision"; rfiId: string; revisionId: string; decision: "approve" | "reject"; reason?: string }
   | { action: "markOfficial"; rfiId: string; responseId: string }
   | { action: "askAgain"; rfiId: string; reason: string }
   | { action: "close"; rfiId: string }
@@ -220,8 +258,18 @@ export type RfiPin = { sheetId: string; revisionIndex: number; x: number; y: num
 export function useRfiAction(projectId?: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: ActionBody) => call<RfiDetail & { created?: boolean; notified?: RfiNotified }>({ ...body, projectId }),
-    onSuccess: (detail) => {
+    mutationFn: (body: ActionBody) => call<RfiDetail & { created?: boolean; notified?: RfiNotified; impactRevisionId?: string }>({ ...body, projectId }),
+    onSuccess: (detail, body) => {
+      // A revision was decided or answered with: the drawings screens read it again.
+      if (body.action === "reviewRevision" || (body.action === "respond" && body.revisionIds?.length)) {
+        void queryClient.invalidateQueries({ queryKey: ["drawings", projectId ?? ""] });
+      }
+      // Approved after it was compared: the drawings Function tells whoever holds the ball on other
+      // items pinned in the changed areas (the impact rules live there). Best effort: the Changes tab
+      // lists them anyway, and an approver can ask from there.
+      if (detail.impactRevisionId && FUNCTIONS.drawings) {
+        void callFunction(FUNCTIONS.drawings, { action: "askHolders", projectId, revisionId: detail.impactRevisionId }).catch(() => undefined);
+      }
       queryClient.setQueryData(detailKey(projectId, detail.rfi.ItemId), detail);
       queryClient.setQueryData<RfiList>(listKey(projectId), (old) => {
         if (!old) return old;

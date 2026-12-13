@@ -168,6 +168,9 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
         <div className="m-content" ref={contentRef}>
           <div className="m-content-inner">
             {platformOnly && activePath === "/" ? null
+              // The company read failed (Blocks refused it or didn't answer) and nothing is cached: say
+              // so, with a retry. Pages would otherwise sit on skeletons and re-ask Blocks on every mount.
+              : query.isError && !query.data && !platformOnly ? <LoadFailed onRetry={() => void query.refetch()} />
               : allowed ? children
               // The company read failed (a Blocks hiccup), so the role is unknown: say that, with a
               // retry, instead of "no access", which would blame the person's role.

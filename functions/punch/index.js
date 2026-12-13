@@ -649,6 +649,9 @@ const PROJECT_PERMISSIONS = {
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
   "drawing.confirm_revision": [SUB],
+  // Approval (docs/RFI_ANSWER_WITH_REVISION_PLAN.md): a designer's new revision waits until one of
+  // these approves it (it becomes current, everyone is told) or rejects it with a reason.
+  "drawing.approve_revision": [PM, SUPT, DC],
   // Documents and photos
   "document.view": [PM, SUPT, DC, OWNER],
   "document.view_relevant": [SUB, DESIGN],
@@ -833,7 +836,13 @@ const ITEM_FIELDS =
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt readyByUserId closedByUserId " +
   "reopenCount lastRejectReason afterPhotoSince photoExpected sheetId pinId notifyPending notifyPendingSince " +
-  "checklist { id text done doneByUserId doneByName doneAt } isVoided voidedAt voidedByUserId voidReason";
+  "checklist { entryId: id text done doneByUserId doneByName doneAt } isVoided voidedAt voidedByUserId voidReason";
+// Since 9 Dec 2026 the firewall in front of the Blocks gateway answers 403 when the query text has a
+// brace followed by `id` and another field (web/docs/BLOCKS_GATEWAY_NESTED_ID_403.md). Nested ids are read
+// under another name (`templateId: id`, `entryId: id`) and renamed back here, so the rest is unchanged.
+const renameId = (list, alias) => (Array.isArray(list) ? list.map((x) => { if (!x || typeof x !== "object") return x; const { [alias]: aliased, ...rest } = x; return { ...rest, id: rest.id ?? aliased }; }) : list);
+const withTemplateIds = (p) => (p?.settings && Array.isArray(p.settings.punchChecklists) ? { ...p, settings: { ...p.settings, punchChecklists: renameId(p.settings.punchChecklists, "templateId") } } : p);
+const withEntryIds = (item) => (item && Array.isArray(item.checklist) ? { ...item, checklist: renameId(item.checklist, "entryId") } : item);
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation trade role status joinedAt";
 const PHOTO_FIELDS = "ItemId linkedRecordType linkedRecordId linkRole fileId previewFileId thumbFileId caption takenAt uploadedAt uploadedByUserId uploadedByName isVoided";
 const COMMENT_FIELDS = "ItemId recordId body authorUserId authorCompanyId authorName postedAt mentionUserIds isVoided";
@@ -965,7 +974,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team, companies] = await Promise.all([
-    db.list("Project", `ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } punchChecklists { id name items } ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone settings { punchDefaultDueDays trades { code name colour isActive } punchChecklists { templateId: id name items } ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }).then((rows) => rows.map(withTemplateIds)),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id }),
     // The company records, for their trade tags (company admin > Companies); partner roles may not read them.
     db.list("Company", "ItemId tradeCodes", me.tenantRole).catch(() => [])
@@ -1241,7 +1250,7 @@ const searchTextOf = (i) => [i.number, i.title, i.location, i.assigneeCompanyNam
 
 // ---------- reading ----------
 async function loadItems(db, c, where = {}) {
-  return db.list("PunchItem", ITEM_FIELDS, c.me.tenantRole, { projectId: c.projectId, ...where });
+  return (await db.list("PunchItem", ITEM_FIELDS, c.me.tenantRole, { projectId: c.projectId, ...where })).map(withEntryIds);
 }
 
 async function loadItem(db, c, itemId) {

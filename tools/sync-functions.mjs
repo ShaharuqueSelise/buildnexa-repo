@@ -5,6 +5,8 @@
 // functions/_shared/budget.js (budget, change-orders); one with the "shared calendar" markers gets
 // functions/_shared/calendar.js (Monday-to-Friday working days and places: projects, punch, rfis,
 // submittals, change-orders, daily-logs).
+// One with the "shared revision review" markers gets functions/_shared/revisionReview.js (approving a
+// designer's drawing revision: drawings, rfis).
 //   node tools/sync-functions.mjs          rewrite the copies
 //   node tools/sync-functions.mjs --check  exit 1 if a copy is out of date (run before deploy)
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
@@ -20,6 +22,8 @@ const START_BUDGET = "// >>> shared budget: functions/_shared/budget.js (copied 
 const END_BUDGET = "// <<< shared budget";
 const START_CAL = "// >>> shared calendar: functions/_shared/calendar.js (copied by tools/sync-functions.mjs, do not edit here)";
 const END_CAL = "// <<< shared calendar";
+const START_REV = "// >>> shared revision review: functions/_shared/revisionReview.js (copied by tools/sync-functions.mjs, do not edit here)";
+const END_REV = "// <<< shared revision review";
 
 // blocks.js (service identity, data access, handler) + permissions.js (the permission table, also
 // imported by the screens), with `export ` removed.
@@ -40,6 +44,9 @@ ${END_BUDGET}`;
 const calendarBlock = `${START_CAL}
 ${read("calendar.js").replace(/^export \{[^}]*\};?\s*$/m, "").trimEnd()}
 ${END_CAL}`;
+const revisionBlock = `${START_REV}
+${read("revisionReview.js")}
+${END_REV}`;
 
 // The text with one marked block replaced; unchanged when the markers are absent.
 function replaceBlock(text, start, end, next) {
@@ -57,7 +64,7 @@ for (const name of readdirSync(root)) {
   const text = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
   if (text.indexOf(START) < 0) continue; // this Function does not use the shared code
   const withShared = replaceBlock(replaceBlock(replaceBlock(text, START, END, block), START_TRADES, END_TRADES, tradesBlock), START_BUDGET, END_BUDGET, budgetBlock);
-  const next = replaceBlock(withShared, START_CAL, END_CAL, calendarBlock);
+  const next = replaceBlock(replaceBlock(withShared, START_CAL, END_CAL, calendarBlock), START_REV, END_REV, revisionBlock);
   if (next === text) continue;
   stale += 1;
   if (check) console.log(`out of date: ${name}`);

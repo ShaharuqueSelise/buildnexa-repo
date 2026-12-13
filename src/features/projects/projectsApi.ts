@@ -98,8 +98,11 @@ export type CompanyRow = { ItemId: string; name: string; relation: string; brand
 
 type Workspace = { projects: ProjectRow[]; team: TeamRow[]; people: OrgMemberRow[]; companies: CompanyRow[] };
 
+// Nested `id` fields are asked for under another name (`templateId: id`) and renamed back below.
+// Since 9 Dec 2026 the Blocks gateway refuses (403, no CORS header) any answer holding a nested
+// object with `id` next to another field; the alias avoids it. See docs/BLOCKS_GATEWAY_NESTED_ID_403.md.
 const QUERY = `query workspace($input: DynamicQueryInput) {
-  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone currency locale contractValue createdByUserId settings { rfiDefaultDueWorkingDays punchDefaultDueDays submittalReviewWorkingDays trades { code name colour isActive } punchChecklists { id name items } places { code name level parentCode sortOrder } } } }
+  getProjects(input: $input) { items { ItemId number name clientName projectType address { street city } status stage startDate endDate timezone currency locale contractValue createdByUserId settings { rfiDefaultDueWorkingDays punchDefaultDueDays submittalReviewWorkingDays trades { code name colour isActive } punchChecklists { templateId: id name items } places { code name level parentCode sortOrder } } } }
   getProjectMembers(input: $input) { items { ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation trade role status joinedAt } }
   getOrgMembers(input: $input) { items { ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole isCompanyAdmin canCreateProjects status invitedAt joinedAt } }
   getCompanys(input: $input) { items { ItemId name relation brandColor isVoided address { city } tradeCodes } }
@@ -115,6 +118,13 @@ type GqlResponse = {
   errors?: { message?: string }[];
 };
 
+/** Renames the aliased checklist-template id back to `id` (see QUERY). */
+function withTemplateIds(p: ProjectRow): ProjectRow {
+  const list = p.settings?.punchChecklists as (Partial<ChecklistTemplate> & { templateId?: string })[] | undefined;
+  if (!p.settings || !Array.isArray(list)) return p;
+  return { ...p, settings: { ...p.settings, punchChecklists: list.map(({ templateId, ...t }) => ({ ...t, id: t.id ?? templateId ?? "" }) as ChecklistTemplate) } };
+}
+
 async function loadWorkspace(partner: boolean): Promise<Workspace> {
   if (partner) {
     const ws = await callFunction<Workspace>(FUNCTIONS.projects, { action: "workspace" });
@@ -123,7 +133,7 @@ async function loadWorkspace(partner: boolean): Promise<Workspace> {
   const res = (await blocksClient.data.graphql({ operationName: "workspace", query: QUERY, variables: { input: { pageNo: 1, pageSize: 1000 } } })) as GqlResponse;
   if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
   return {
-    projects: res.data?.getProjects?.items ?? [],
+    projects: (res.data?.getProjects?.items ?? []).map(withTemplateIds),
     team: res.data?.getProjectMembers?.items ?? [],
     people: res.data?.getOrgMembers?.items ?? [],
     companies: (res.data?.getCompanys?.items ?? []).filter((c) => !c.isVoided)

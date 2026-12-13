@@ -17,10 +17,14 @@ export type DrawingCan = {
   followUp?: boolean;
   /** A subcontractor: confirms their company builds to the newest revision. */
   confirm?: boolean;
+  /** PM, superintendent, document controller: approves or rejects a designer's revision. */
+  approve?: boolean;
 };
 export type Discipline = { code: string; name: string };
 
-export type RevisionStatus = "current" | "superseded" | "void";
+/** pending: a designer's revision waiting for approval; rejected: an approver turned it down. Both
+ *  are seen by approvers and the designer who uploaded it only, and never become current by themselves. */
+export type RevisionStatus = "current" | "superseded" | "void" | "pending" | "rejected";
 
 export type RevisionSummary = {
   ItemId: string;
@@ -46,6 +50,37 @@ export type Revision = RevisionSummary & {
   pdfUrl?: string;
   changesStatus?: ChangesState;
   changeAreas?: ChangeArea[];
+  /** A designer's revision: who approved or rejected it, and why it was rejected. */
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectReason?: string;
+  /** Pending or rejected: the revision that was current when it was proposed. */
+  basedOnRevisionIndex?: number;
+  /** The RFIs this revision was issued for. */
+  rfiIds?: string[];
+};
+
+/** A designer's revision waiting for approval on a sheet (approvers and the uploader only). */
+export type Proposal = {
+  revisionId: string;
+  revisionIndex: number;
+  revisionLabel: string;
+  previousIndex: number;
+  previousLabel: string;
+  state: ChangesState;
+  areas: ChangeArea[];
+  uploadedByName: string;
+  uploadedByUserId: string;
+  uploadedAt: string;
+  note: string;
+  /** A newer revision was issued since: it can only be rejected. */
+  outOfDate: boolean;
+  rfiIds: string[];
+  /** The RFIs it was uploaded for (number blank if the caller can't open them). */
+  rfis?: { ItemId: string; number: string }[];
+  /** Set while that RFI is open: the revision is approved or rejected there, not here. */
+  decideOn?: { ItemId: string; number: string };
+  canDecide: boolean;
 };
 
 // ---------- revision impact ----------
@@ -112,6 +147,7 @@ export type SheetRow = {
   pinsTotal: number;
   hiddenPins: number;
   impact?: ImpactSummary;
+  proposal?: Proposal;
 };
 
 export type SheetPin = {
@@ -200,6 +236,11 @@ export function useDrawings(projectId?: string) {
   return query;
 }
 
+/** The register when it's needed once (uploading for an RFI): from the cache if read in the last minute. */
+export function fetchRegister(queryClient: ReturnType<typeof useQueryClient>, projectId: string) {
+  return queryClient.fetchQuery({ queryKey: listKey(projectId), queryFn: () => call<Register>({ action: "list", projectId }), staleTime: 60_000 });
+}
+
 export function useSheet(projectId?: string, sheetId?: string) {
   const query = useQuery({
     queryKey: sheetKey(projectId, sheetId),
@@ -223,9 +264,10 @@ type SheetAction =
   | { action: "checkPin"; sheetId: string; pinId: string; undo?: boolean; revisionIndex: number; byName: string }
   | { action: "confirmRevision"; sheetId: string; revisionId: string; byName: string }
   | { action: "remindRevision"; sheetId: string; revisionId: string; companyId?: string }
-  | { action: "askHolders"; sheetId: string; revisionId: string };
+  | { action: "askHolders"; sheetId: string; revisionId: string }
+  | { action: "reviewRevision"; sheetId: string; revisionId: string; decision: "approve" | "reject"; reason?: string };
 
-const IMPACT_ACTIONS = new Set(["checkPin", "confirmRevision", "remindRevision", "askHolders"]);
+const IMPACT_ACTIONS = new Set(["checkPin", "confirmRevision", "remindRevision", "askHolders", "reviewRevision"]);
 
 type ActionAnswer = Partial<SheetDetail> & { pin?: SheetPin; replacedPinId?: string; pinId?: string; sheetRemoved?: boolean; already?: boolean; reminded?: string[]; skipped?: number; notified?: number };
 
@@ -343,6 +385,11 @@ export function usePhotoPins(projectId: string | undefined, photoIds: string[]) 
   });
 }
 
+/** Puts a sheet the Function just returned into the cache, so the viewer shows it without reloading. */
+export function seedSheet(queryClient: ReturnType<typeof useQueryClient>, projectId: string, detail: SheetDetail) {
+  queryClient.setQueryData<SheetDetail>(sheetKey(projectId, detail.sheet.ItemId), detail);
+}
+
 export function refreshDrawings(queryClient: ReturnType<typeof useQueryClient>, projectId: string, sheetIds: string[] = []) {
   void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
   for (const id of sheetIds) void queryClient.invalidateQueries({ queryKey: sheetKey(projectId, id) });
@@ -430,20 +477,28 @@ export type PublishRow = {
   revisionLabel: string;
   issuedDate: string;
   note: string;
+  /** Uploaded as the answer to this RFI (pinned on the sheet); a designer's upload is decided on the RFI. */
+  rfiId?: string;
 };
 
 /** `revisionId` + `previous`: a new revision of an existing sheet, to compare with the one before. */
-export type PublishResult = { key: string; ok: boolean; sheetId?: string; revisionId?: string; previous?: string; error?: string };
+/** `proposed`: a designer's revision, waiting for approval. */
+export type PublishResult = { key: string; ok: boolean; sheetId?: string; revisionId?: string; previous?: string; proposed?: boolean; error?: string };
 
 type Upload = { fileId: string; thumbFileId: string; fileName: string; sizeBytes: number; uploadedAt: string; uploadUrl: string; thumbUploadUrl?: string; ticket: string };
-type PublishAnswer = { results: { fileId: string; ok: boolean; sheetId?: string; revisionId?: string; previous?: string; repeated?: boolean; code?: string; error?: string }[] };
+type PublishAnswer = { sheet?: SheetDetail; results: { fileId: string; ok: boolean; sheetId?: string; revisionId?: string; previous?: string; repeated?: boolean; proposed?: boolean; code?: string; error?: string }[] };
 
 export const MAX_SHEET_BYTES = MAX_FILE_BYTES;
 const BATCH = 10;
 
 /** Uploads and publishes; `onProgress(key, 0..1)` per row. Each batch of 10 is one publish call. */
-export async function publishSheets(projectId: string, rows: PublishRow[], onProgress: (key: string, done: number) => void): Promise<PublishResult[]> {
+/**
+ * Uploads and publishes the rows. With a single row the answer also carries the sheet as it now is
+ * (`detail`), saving the reload a second Function call would cost.
+ */
+export async function publishSheets(projectId: string, rows: PublishRow[], onProgress: (key: string, done: number) => void): Promise<{ results: PublishResult[]; detail?: SheetDetail }> {
   const out: PublishResult[] = [];
+  let detail: SheetDetail | undefined;
   for (let i = 0; i < rows.length; i += BATCH) {
     const batch = rows.slice(i, i + BATCH);
     const { uploads } = await call<{ uploads: Upload[] }>({
@@ -465,6 +520,7 @@ export async function publishSheets(projectId: string, rows: PublishRow[], onPro
     const answer = await call<PublishAnswer>({
       action: "publish",
       projectId,
+      ...(rows.length === 1 ? { withDetail: true } : {}),
       sheets: batch.map((r, j) => {
         const { uploadUrl: _u, thumbUploadUrl: _t, ...u } = slot(j);
         return {
@@ -476,6 +532,7 @@ export async function publishSheets(projectId: string, rows: PublishRow[], onPro
           revisionLabel: r.revisionLabel,
           issuedDate: r.issuedDate,
           note: r.note,
+          ...(r.rfiId ? { rfiId: r.rfiId } : {}),
           pageWidthPt: r.facts.widthPt,
           pageHeightPt: r.facts.heightPt
         };
@@ -484,8 +541,9 @@ export async function publishSheets(projectId: string, rows: PublishRow[], onPro
     batch.forEach((r, j) => {
       const res = answer.results.find((x) => x.fileId === slot(j).fileId);
       onProgress(r.key, 1);
-      out.push({ key: r.key, ok: Boolean(res?.ok), sheetId: res?.sheetId, revisionId: res?.revisionId, previous: res?.previous, error: res?.ok ? undefined : res?.error ?? "Not published." });
+      out.push({ key: r.key, ok: Boolean(res?.ok), sheetId: res?.sheetId, revisionId: res?.revisionId, previous: res?.previous, proposed: Boolean(res?.proposed), error: res?.ok ? undefined : res?.error ?? "Not published." });
     });
+    if (answer.sheet) detail = answer.sheet;
   }
-  return out;
+  return { results: out, detail };
 }

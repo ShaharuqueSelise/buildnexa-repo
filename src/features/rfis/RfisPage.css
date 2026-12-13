@@ -67,3 +67,19 @@
   .m-rfis-step-dot { border-radius: 999px; height: 20px; width: 20px; }
   .m-rfis-composer-actions .m-btn-primary { justify-content: center; width: 100%; }
 }
+.m-rfis-drawings { display: grid; gap: 8px; }
+.m-rfis-drawing { align-items: center; background: hsl(var(--muted) / 0.35); border: 1px solid hsl(var(--border)); border-radius: var(--radius, 10px); color: inherit; cursor: pointer; display: flex; gap: 10px; padding: 10px 12px; text-align: left; width: 100%; }
+.m-rfis-drawing:hover { border-color: hsl(var(--primary) / 0.5); }
+.m-rfis-drawing:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+.m-rfis-drawing-icon { color: hsl(var(--m-blue-fg)); flex: none; }
+.m-rfis-drawing-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.m-rfis-drawing-wrap { display: grid; gap: 6px; }
+.m-rfis-revs { display: grid; gap: 6px; padding-left: 26px; }
+.m-rfis-rev { align-items: center; border: 1px dashed hsl(var(--border)); border-radius: var(--radius, 10px); display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; padding: 8px 10px; }
+.m-rfis-rev-text { display: grid; gap: 2px; min-width: 0; }
+.m-rfis-rev-attach { border-top: 1px solid hsl(var(--border)); margin-top: 10px; padding-top: 10px; }
+.m-rfis-rev-label { display: grid; gap: 2px; }
+.m-rfis-rev-label .m-input { width: 90px; }
+.m-rfis-rev-chip { align-items: center; background: hsl(var(--muted) / 0.35); border: 1px solid hsl(var(--border)); border-radius: 999px; color: inherit; cursor: pointer; display: inline-flex; font-size: 12.5px; gap: 6px; padding: 3px 10px 3px 8px; }
+.m-rfis-rev-chip:hover { border-color: hsl(var(--primary) / 0.5); }
+@media (max-width: 640px) { .m-rfis-revs { padding-left: 0; } }

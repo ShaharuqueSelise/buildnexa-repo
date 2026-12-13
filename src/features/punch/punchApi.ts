@@ -193,7 +193,9 @@ const ROW_FIELDS =
   "ItemId projectId number seq version title description status priority trade location placeCode dueDate " +
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt " +
-  "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason checklist { id text done doneByUserId doneByName doneAt }";
+  "reopenCount lastRejectReason photoExpected sheetId pinId isVoided voidReason checklist { entryId: id text done doneByUserId doneByName doneAt }";
+// `entryId: id`: the Blocks gateway refuses a nested `id` next to other fields since 9 Dec 2026
+// (docs/BLOCKS_GATEWAY_NESTED_ID_403.md); loadRows renames it back.
 const ROWS_QUERY = `query punchRows($input: DynamicQueryInput) { getPunchItems(input: $input) { items { ${ROW_FIELDS} } } }`;
 
 /** A stored item as the gateway returns it: without what the Function works out. */
@@ -207,7 +209,9 @@ async function loadRows(projectId: string): Promise<StoredRow[]> {
     variables: { input: { pageNo: 1, pageSize: 1000, filter: JSON.stringify({ projectId }) } }
   })) as RowsResponse;
   if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
-  return (res.data?.getPunchItems?.items ?? []).filter((r) => r.projectId === projectId);
+  return (res.data?.getPunchItems?.items ?? [])
+    .filter((r) => r.projectId === projectId)
+    .map((r) => (Array.isArray(r.checklist) ? { ...r, checklist: (r.checklist as (ChecklistEntry & { entryId?: string })[]).map(({ entryId, ...e }) => ({ ...e, id: e.id ?? entryId ?? "" })) } : r));
 }
 
 /** Today in the project's timezone, as the Function counts it. */

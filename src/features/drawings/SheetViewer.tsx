@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
-  AlertTriangle, ArrowLeft, Ban, Camera, ClipboardCheck, Cloud, Columns2, Download, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
+  AlertTriangle, ArrowLeft, Ban, Camera, Check, ClipboardCheck, Cloud, Columns2, Download, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
   MoveUpRight, Pencil, Ruler, Trash, Type, Upload, WifiOff, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
@@ -31,7 +31,7 @@ import { PunchHereDialog } from "../punch/PunchPage";
 import { addPendingPin, refreshDrawings, showSavingPin, useDrawingAction, useSheet } from "./drawingsApi";
 import { compareRevision, useComparing } from "./compare";
 import { ImpactPanel } from "./ImpactPanel";
-import type { Revision, SheetDetail, SheetPin } from "./drawingsApi";
+import type { Proposal, Revision, SheetDetail, SheetPin } from "./drawingsApi";
 import { DEFAULT_SET, UploadDialog, errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
 import { SkeletonPage } from "../../shared/m/Skeleton";
@@ -224,6 +224,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [voiding, setVoiding] = useState<Revision>();
+  const [deciding, setDeciding] = useState<"approve" | "reject">();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -259,7 +260,17 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const comparing = useComparing(impact?.revisionId);
   const onImpactRev = Boolean(impact && impact.revisionIndex === R);
   const toCheckIds = new Set(onImpactRev ? impact?.toCheck ?? [] : []);
-  const clouds = onImpactRev && showClouds && impact?.state === "compared" ? impact.areas : [];
+  // A designer's revision waiting for approval: approvers see where it differs from the current one.
+  const proposal = sheet.proposal;
+  const comparingProposal = useComparing(proposal?.revisionId);
+  const onProposalRev = Boolean(proposal && proposal.revisionIndex === R);
+  const clouds = onImpactRev && showClouds && impact?.state === "compared" ? impact.areas : onProposalRev && showClouds && proposal?.state === "compared" ? proposal.areas : [];
+  useEffect(() => {
+    if (proposal?.state === "pending" && (can.upload || can.manage || can.approve)) {
+      void compareRevision({ projectId, sheetId: sheet.ItemId, revisionId: proposal.revisionId, detail: data, queryClient });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proposal?.state, proposal?.revisionId, can.upload, can.manage, can.approve, projectId, sheet.ItemId, queryClient]);
   // Nobody compared the newest revision yet (the uploader closed the tab): whoever uploads drawings does it now.
   useEffect(() => {
     if (impact?.state === "pending" && (can.upload || can.manage)) {
@@ -499,7 +510,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
 
   const revOptions = revisions.map((r) => ({
     value: String(r.revisionIndex),
-    label: `${fmt(t("drw.rev"), { label: r.revisionLabel })} · ${fmtShortDate(r.issuedDate)}${r.status === "current" ? ` (${t("drw.current")})` : r.status === "void" ? ` (${t("drw.void")})` : ""}`
+    label: `${fmt(t("drw.rev"), { label: r.revisionLabel })} · ${fmtShortDate(r.issuedDate)}${r.status === "current" ? ` (${t("drw.current")})` : r.status === "void" ? ` (${t("drw.void")})` : r.status === "pending" ? ` (${t("drw.pending")})` : r.status === "rejected" ? ` (${t("drw.rejected")})` : ""}`
   }));
   const viewRev = (index: number) => {
     setRevIndex(index === current?.revisionIndex ? undefined : index);
@@ -520,7 +531,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
         <h1><span className="m-mono">{sheet.sheetNumber}</span> · {sheet.title}</h1>
         <Badge tone="gray">{sheet.discipline}</Badge>
         <Badge tone="blue">{sheet.setName || DEFAULT_SET}</Badge>
-        {viewed?.status === "void" ? <Badge tone="red">{t("drw.void")}</Badge> : isCurrent ? <Badge tone="green">{t("drw.current")}</Badge> : <Badge tone="red">{t("drw.superseded")}</Badge>}
+        {viewed ? <StatusBadge status={viewed.status} t={t} /> : null}
         <span className="m-drw-spacer" />
         <span style={{ minWidth: 200 }}><Select value={String(R)} onChange={(v) => viewRev(Number(v))} options={revOptions} /></span>
         <Button variant="secondary" small icon={<Download size={14} />} onClick={() => download(viewed)} disabled={!viewed?.pdfUrl}>PDF</Button>
@@ -531,6 +542,48 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
         <div className="m-drw-banner" role="alert">
           <span>{fmt(t("drw.v.banner"), { current: current.revisionLabel, date: fmtDate(current.issuedDate), viewing: viewed.revisionLabel })}</span>
           <button type="button" onClick={() => viewRev(current.revisionIndex)}>{fmt(t("drw.v.openCurrent"), { label: current.revisionLabel })}</button>
+        </div>
+      ) : null}
+      {proposal && !onProposalRev ? (
+        <div className="m-drw-proposal" role="status">
+          <span>{fmt(t(current ? "drw.p.banner" : "drw.p.bannerNew"), { name: proposal.uploadedByName || t("drw.p.aDesigner"), label: proposal.revisionLabel })}</span>
+          <button type="button" onClick={() => viewRev(proposal.revisionIndex)}>{fmt(t("drw.p.view"), { label: proposal.revisionLabel })}</button>
+        </div>
+      ) : null}
+      {proposal && onProposalRev ? (
+        <div className="m-drw-proposal" role="status">
+          <span className="m-stack-v" style={{ gap: 2 }}>
+            <span>{fmt(t(current ? "drw.p.viewing" : "drw.p.viewingNew"), { name: proposal.uploadedByName || t("drw.p.aDesigner"), label: proposal.revisionLabel, current: current?.revisionLabel ?? "" })}</span>
+            <span className="m-small" style={{ fontWeight: 500 }}>
+              {proposal.outOfDate ? t("drw.p.outOfDate")
+                : proposal.decideOn ? fmt(t("drw.p.onRfiNumber"), { number: proposal.decideOn.number || "RFI" })
+                : proposal.state === "compared" ? fmt(t(proposal.areas.length === 1 ? "drw.p.changesOne" : "drw.p.changes"), { count: proposal.areas.length, label: proposal.previousLabel })
+                : comparingProposal || proposal.state === "pending" ? t("drw.p.comparing")
+                : proposal.state === "first" ? t("drw.p.first")
+                : proposal.state === "redrawn" ? fmt(t("drw.p.redrawn"), { label: proposal.previousLabel })
+                : proposal.state === "notComparable" ? t("drw.p.otherSize")
+                : t("drw.p.notCompared")}
+              {proposal.canDecide || proposal.decideOn ? "" : ` ${t("drw.p.whoDecides")}`}
+            </span>
+          </span>
+          {proposal.decideOn ? (
+            <span className="m-row" style={{ marginLeft: "auto" }}>
+              <button type="button" className="m-drw-proposal-yes" onClick={() => onNavigate(`/rfis/${encodeURIComponent(proposal.decideOn!.ItemId)}`)}>
+                {fmt(t("drw.p.openRfi"), { number: proposal.decideOn.number || "RFI" })}
+              </button>
+            </span>
+          ) : proposal.canDecide ? (
+            <span className="m-row" style={{ marginLeft: "auto" }}>
+              <button type="button" onClick={() => setDeciding("reject")}>{t("drw.p.reject")}</button>
+              <button type="button" className="m-drw-proposal-yes" onClick={() => setDeciding("approve")} disabled={proposal.outOfDate}>{t("drw.p.approve")}</button>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {viewed?.status === "rejected" ? (
+        <div className="m-drw-banner" role="alert">
+          <span>{fmt(t("drw.p.rejectedBanner"), { label: viewed.revisionLabel, name: viewed.reviewedByName || "—", reason: viewed.rejectReason || "—" })}</span>
+          {current ? <button type="button" onClick={() => viewRev(current.revisionIndex)}>{fmt(t("drw.v.openCurrent"), { label: current.revisionLabel })}</button> : null}
         </div>
       ) : null}
       {viewed?.status === "void" ? (
@@ -719,7 +772,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
             value={tab}
             onChange={setTab}
             tabs={[
-              { key: "revisions", label: t("drw.v.tab.revisions"), count: revisions.filter((r) => r.status !== "void").length },
+              { key: "revisions", label: t("drw.v.tab.revisions"), count: revisions.filter((r) => r.status === "current" || r.status === "superseded").length },
               ...(impact ? [{ key: "changes" as const, label: <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>{t("drw.v.tab.changes")}{comparing ? <Loader2 className="spin" size={12} /> : null}</span>, count: impact.toCheck.length || undefined }] : []),
               { key: "pins", label: t("drw.v.tab.pins"), count: onThis.length },
               { key: "info", label: t("drw.v.tab.info") }
@@ -732,11 +785,11 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                 <Timeline items={revisions.map((r) => ({
                   who: r.uploadedByName,
                   when: fmtDate(r.issuedDate),
-                  tone: r.status === "current" ? "green" : r.status === "void" ? "red" : "gray",
+                  tone: r.status === "current" ? "green" : r.status === "void" || r.status === "rejected" ? "red" : r.status === "pending" ? "amber" : "gray",
                   title: (
                     <span className="m-row m-row-wrap">
                       <b>{fmt(t("drw.rev"), { label: r.revisionLabel })}</b>
-                      {r.status === "current" ? <Badge tone="green">{t("drw.current")}</Badge> : r.status === "void" ? <Badge tone="red">{t("drw.void")}</Badge> : <Badge tone="red">{t("drw.superseded")}</Badge>}
+                      <StatusBadge status={r.status} t={t} />
                       {r.revisionIndex === R ? <Badge tone="blue">{t("drw.v.viewing")}</Badge> : null}
                     </span>
                   ),
@@ -744,10 +797,14 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                     <span className="m-stack-v" style={{ gap: 6 }}>
                       <span>{r.note || <span className="m-muted">{t("drw.v.noNote")}</span>} · {fileSize(r.sizeBytes)}</span>
                       {r.status === "void" ? <span className="m-small" style={{ color: "hsl(var(--m-red-fg))" }}>{fmt(t("drw.v.voidReason"), { reason: r.voidReason || "—" })}</span> : null}
+                      {r.status === "rejected" ? <span className="m-small" style={{ color: "hsl(var(--m-red-fg))" }}>{fmt(t("drw.p.rejectedBy"), { name: r.reviewedByName || "—", reason: r.rejectReason || "—" })}</span> : null}
+                      {r.status === "pending" ? <span className="m-small m-muted">{t("drw.p.waitingNote")}</span> : null}
+                      {r.reviewedAt && r.status !== "rejected" ? <span className="m-small m-muted">{fmt(t("drw.p.approvedBy"), { name: r.reviewedByName || "—" })}</span> : null}
                       <span className="m-row">
                         {r.revisionIndex !== R ? <button type="button" className="m-link m-small" onClick={() => viewRev(r.revisionIndex)}>{t("drw.v.view")}</button> : null}
                         {r.pdfUrl ? <button type="button" className="m-link m-small" onClick={() => download(r)}>{t("drw.v.download")}</button> : null}
-                        {can.manage && r.status !== "void" ? <button type="button" className="m-link m-small" onClick={() => setVoiding(r)}>{t("drw.v.void")}</button> : null}
+                        {can.manage && (r.status === "current" || r.status === "superseded") ? <button type="button" className="m-link m-small" onClick={() => setVoiding(r)}>{t("drw.v.void")}</button> : null}
+                        {r.status === "pending" && r.revisionIndex !== R ? <button type="button" className="m-link m-small" onClick={() => viewRev(r.revisionIndex)}>{t("drw.p.review")}</button> : null}
                       </span>
                     </span>
                   )
@@ -882,6 +939,15 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
           .then(() => { setEditOpen(false); toast(t("drw.v.saved")); })
           .catch((error) => toast(errorText(t, error), "warn"))} /> : null}
 
+      {deciding && proposal ? <DecideDialog mode={deciding} sheetNumber={sheet.sheetNumber} proposal={proposal} currentLabel={current?.revisionLabel ?? ""} busy={action.isPending} t={t} onClose={() => setDeciding(undefined)}
+        onSave={(reason) => action.mutateAsync({ action: "reviewRevision", sheetId: sheet.ItemId, revisionId: proposal.revisionId, decision: deciding, reason })
+          .then(() => {
+            setDeciding(undefined);
+            if (deciding === "approve") setRevIndex(undefined);
+            toast(fmt(t(deciding === "approve" ? "drw.p.approved" : "drw.p.rejected"), { number: sheet.sheetNumber, label: proposal.revisionLabel }));
+          })
+          .catch((error) => toast(errorText(t, error), "warn"))} /> : null}
+
       {voiding ? <VoidDialog revision={voiding} sheetNumber={sheet.sheetNumber} isCurrent={voiding.status === "current"} busy={action.isPending} t={t} onClose={() => setVoiding(undefined)}
         onSave={(reason) => action.mutateAsync({ action: "voidRevision", sheetId: sheet.ItemId, revisionId: voiding.ItemId, reason })
           .then((answer) => {
@@ -928,6 +994,41 @@ function EditSheetDialog({ data, busy, t, onClose, onSave }: {
         <Field label={t("drw.f.set")} wide><input className="m-input" value={setName} maxLength={60} onChange={(e) => setSetName(e.target.value)} /></Field>
       </div>
       <p className="m-small m-muted">{t("drw.v.editNote")}</p>
+    </Dialog>
+  );
+}
+
+function StatusBadge({ status, t }: { status: Revision["status"]; t: T }) {
+  if (status === "current") return <Badge tone="green">{t("drw.current")}</Badge>;
+  if (status === "void") return <Badge tone="red">{t("drw.void")}</Badge>;
+  if (status === "pending") return <Badge tone="amber">{t("drw.pending")}</Badge>;
+  if (status === "rejected") return <Badge tone="red">{t("drw.rejected")}</Badge>;
+  return <Badge tone="red">{t("drw.superseded")}</Badge>;
+}
+
+/** Approve (everyone hears, it becomes current) or reject with a reason (the designer hears why). */
+function DecideDialog({ mode, sheetNumber, proposal, currentLabel, busy, t, onClose, onSave }: {
+  mode: "approve" | "reject"; sheetNumber: string; proposal: Proposal; currentLabel: string; busy: boolean; t: T; onClose: () => void; onSave: (reason?: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const approve = mode === "approve";
+  return (
+    <Dialog title={fmt(t(approve ? "drw.p.approveTitle" : "drw.p.rejectTitle"), { number: sheetNumber, label: proposal.revisionLabel })} onClose={onClose} size="sm"
+      footer={<>
+        <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
+        {approve
+          ? <Button onClick={() => onSave()} disabled={busy} icon={busy ? <Loader2 className="spin" size={15} /> : <Check size={15} />}>{t("drw.p.approve")}</Button>
+          : <Button variant="danger" onClick={() => onSave(reason.trim())} disabled={!reason.trim() || busy} icon={busy ? <Loader2 className="spin" size={15} /> : <Ban size={15} />}>{t("drw.p.reject")}</Button>}
+      </>}
+    >
+      <div className="m-stack-v">
+        <Note tone={approve ? "info" : "warn"}>
+          {approve
+            ? fmt(t(currentLabel ? "drw.p.approveNote" : "drw.p.approveNoteNew"), { label: proposal.revisionLabel, current: currentLabel, name: proposal.uploadedByName || t("drw.p.aDesigner") })
+            : fmt(t("drw.p.rejectNote"), { name: proposal.uploadedByName || t("drw.p.aDesigner") })}
+        </Note>
+        {approve ? null : <Field label={t("drw.p.reason")}><textarea className="m-input" rows={3} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder={t("drw.p.reasonPh")} autoFocus /></Field>}
+      </div>
     </Dialog>
   );
 }

@@ -36,7 +36,9 @@ import type { MentionPerson } from "../punch/Mentions";
 import type { PickedFile } from "../files/Attachments";
 import type { NewAttachment } from "../files/files";
 import { rfiUploadLinks, useRfi, useRfiAction, useRfiList } from "./rfisApi";
-import type { Impact, RfiDetail, RfiInput, RfiPin, RfiRow, RfiStatus } from "./rfisApi";
+import type { Impact, RfiDetail, RfiInput, RfiPin, RfiRevision, RfiRow, RfiStatus } from "./rfisApi";
+import { DecideRevisionDialog, RevisionAttach, RevisionChips, RevisionRows, revisionReady, usePublishForRfi, waitingNote } from "./RfiRevisions";
+import type { AttachedRevision } from "./RfiRevisions";
 import "./RfisPage.css";
 import { SkTable, SkeletonPage } from "../../shared/m/Skeleton";
 import { fmtMoney, uiLocale } from "../../lib/region";
@@ -569,7 +571,8 @@ type DialogKind = "" | "edit" | "reassign" | "close" | "void" | "askAgain" | "re
 
 const HISTORY_TONE: Record<string, Tone> = {
   submitted: "blue", draftCreated: "gray", edited: "gray", ballChanged: "amber", responded: "gray", officialAnswer: "green",
-  answeredOfficially: "green", askedAgain: "amber", closed: "green", reopened: "purple", voided: "red"
+  answeredOfficially: "green", askedAgain: "amber", closed: "green", reopened: "purple", voided: "red",
+  revisionProposed: "amber", revisionIssued: "blue", revisionApproved: "green", revisionRejected: "red"
 };
 const HISTORY_KEYS = new Set(Object.keys(HISTORY_TONE));
 
@@ -585,6 +588,10 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
   const [replyUploading, setReplyUploading] = useState(false);
   const replyLinks = useMemo(() => rfiUploadLinks(project.ItemId, rfiId), [project.ItemId, rfiId]);
   const [asOfficial, setAsOfficial] = useState(false);
+  const [attached, setAttached] = useState<AttachedRevision | null>(null);
+  const [uploadingRev, setUploadingRev] = useState(false);
+  const [deciding, setDeciding] = useState<{ rev: RfiRevision; mode: "approve" | "reject"; number: string; currentLabel: string } | null>(null);
+  const publishForRfi = usePublishForRfi(project.ItemId, rfiId);
   const [dialog, setDialog] = useState<DialogKind>("");
   const seesCost = projectCan(myRole, "rfi.see_cost");
   const seesInternal = projectCan(myRole, "rfi.see_internal");
@@ -604,7 +611,11 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
   const { rfi, can, responses, history } = detail.data;
   const overdue = isOverdue(rfi, today);
   const ballName = nameOf(rfi.ballInCourtUserId, rfi.ballInCourtName);
-  const busy = action.isPending;
+  const busy = action.isPending || uploadingRev;
+  const drawings = detail.data.drawings ?? [];
+  const openRev = (rev: RfiRevision) => onNavigate(`/drawings/${encodeURIComponent(rev.sheetId)}?rev=${rev.revisionIndex}`);
+  // Who answers a pinned RFI and uploads drawings may send the next revision of the sheet with the answer.
+  const mayAttach = can.respond && drawings.length > 0 && (rfi.status === "open" || rfi.status === "answered") && projectCan(myRole, "drawing.upload");
 
   async function run(body: Parameters<typeof action.mutateAsync>[0], ok?: string) {
     try {
@@ -619,14 +630,33 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
 
   async function postReply() {
     const text = reply.trim();
-    if (!text && (asOfficial || !replyFiles.length)) return;
+    if (attached && !revisionReady(attached)) { toast(t("rfi.rev.notReady"), "warn"); return; }
+    if (!text && (asOfficial || !(replyFiles.length || attached))) return;
     if (replyUploading) { toast(t("files.wait"), "warn"); return; }
+    // The revision first (published once: a failed post is retried with the same revision).
+    let revisionIds: string[] | undefined;
+    if (attached) {
+      setUploadingRev(true);
+      try {
+        const id = await publishForRfi(attached);
+        setAttached({ ...attached, revisionId: id });
+        revisionIds = [id];
+      } catch (error) {
+        toast(errorText(error, t), "warn");
+        return;
+      } finally {
+        setUploadingRev(false);
+      }
+    }
     const attachments = replyFiles.length ? (replyFiles as NewAttachment[]) : undefined;
     const mentionUserIds = mentionIds(text, mentioned);
-    const done = await run({ action: "respond", rfiId: rfi.ItemId, body: text, asOfficial: asOfficial || undefined, attachments, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined }, asOfficial ? t("rfi.toast.officialPosted") : t("rfi.toast.responded"));
-    if (done) { setReply(""); setMentioned([]); setReplyFiles([]); setAsOfficial(false); }
+    const done = await run({ action: "respond", rfiId: rfi.ItemId, body: text, asOfficial: asOfficial || undefined, attachments, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined, revisionIds },
+      revisionIds ? t("rfi.rev.posted") : asOfficial ? t("rfi.toast.officialPosted") : t("rfi.toast.responded"));
+    if (done) { setReply(""); setMentioned([]); setReplyFiles([]); setAsOfficial(false); setAttached(null); }
   }
-  const canPost = !busy && !replyUploading && (asOfficial ? Boolean(reply.trim()) : Boolean(reply.trim() || replyFiles.length));
+  const canPost = !busy && !replyUploading && (attached
+    ? revisionReady(attached) && (!asOfficial || Boolean(reply.trim()))
+    : asOfficial ? Boolean(reply.trim()) : Boolean(reply.trim() || replyFiles.length));
 
   const stepIndex = rfi.status === "void" ? -1 : ["draft", "open", "answered", "closed"].indexOf(rfi.status);
   const respondWhy =
@@ -692,6 +722,9 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
       ) : can.respond ? null : (
         <div style={{ marginBottom: 12 }}><Note>{rfi.status === "closed" || rfi.status === "void" ? t("rfi.readOnlyFinal") : t("rfi.readOnly")}</Note></div>
       )}
+      {rfi.waitingRevisionId && (rfi.status === "open" || rfi.status === "answered") ? (
+        <div style={{ marginBottom: 12 }}><Note tone="warn">{waitingNote(t, rfi.waitingRevisionId, drawings)}</Note></div>
+      ) : null}
       {rfi.status === "void" && rfi.voidReason ? <div style={{ marginBottom: 12 }}><Note tone="warn">{fmt(t("rfi.voidedBecause"), { reason: rfi.voidReason })}</Note></div> : null}
 
       <div className="m-grid m-grid-main" style={{ marginTop: 12 }}>
@@ -701,6 +734,35 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
             {rfi.suggestedAnswer ? <p className="m-rfis-suggested"><b>{t("rfi.form.suggested")}:</b> {rfi.suggestedAnswer}</p> : null}
             <AttachmentList items={rfi.attachments} links={detail.data.files} />
           </Panel>
+
+          {drawings.length ? (
+            <Panel title={<span className="m-row"><MapPin size={16} />{t("rfi.drawings")}</span>}>
+              <div className="m-rfis-drawings">
+                {drawings.map((d) => (
+                  <div key={d.pinId} className="m-rfis-drawing-wrap">
+                  <button
+                    type="button"
+                    className="m-rfis-drawing"
+                    onClick={() => onNavigate(`/drawings/${encodeURIComponent(d.sheetId)}?${d.onCurrent ? "" : `rev=${d.placedOnIndex}&`}pin=${encodeURIComponent(d.pinId)}`)}
+                  >
+                    <MapPin size={16} className="m-rfis-drawing-icon" />
+                    <span className="m-rfis-drawing-text">
+                      <b><span className="m-mono">{d.sheetNumber}</span>{d.title ? ` · ${d.title}` : ""}</b>
+                      <span className="m-muted m-small">
+                        {d.onCurrent
+                          ? fmt(t("rfi.drawings.onCurrent"), { label: d.currentLabel })
+                          : fmt(t("rfi.drawings.older"), { label: d.placedOnLabel, current: d.currentLabel })}
+                      </span>
+                    </span>
+                    <span className="m-link m-small">{t("rfi.drawings.open")}</span>
+                  </button>
+                  <RevisionRows t={t} drawing={d} busy={busy} onOpen={openRev}
+                    onDecide={(rev, mode) => setDeciding({ rev, mode, number: d.sheetNumber, currentLabel: d.currentLabel })} />
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          ) : null}
 
           {rfi.officialAnswerText ? (
             <Panel title={<span className="m-row"><Star size={16} />{t("rfi.officialAnswer")}</span>}>
@@ -743,6 +805,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                         </div>
                         {r.body ? <p className="m-rfis-msg-text"><MentionText body={r.body} mentions={r.mentions ?? []} /></p> : null}
                         <AttachmentList items={r.attachments} links={detail.data.files} />
+                        <RevisionChips t={t} ids={r.revisionIds} drawings={drawings} onOpen={openRev} />
                         {mayMark ? (
                           <div className="m-row" style={{ marginTop: 8 }}>
                             <Button small variant="secondary" icon={<Star size={13} />} disabled={busy}
@@ -760,10 +823,14 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                     <MentionBox t={t} value={reply} onChange={setReply} picked={mentioned} onPick={setMentioned} people={detail.data.people ?? []} disabled={busy}
                       placeholder={rfi.ballInCourtUserId === myUserId && rfi.ballInCourtRole === "assignee" ? t("rfi.replyAnswerPh") : t("rfi.replyPh")} />
                     <AttachmentPicker value={replyFiles} onChange={setReplyFiles} requestLinks={replyLinks} onBusyChange={setReplyUploading} toast={toast} compact />
+                    {mayAttach ? (
+                      <RevisionAttach t={t} projectId={project.ItemId} drawings={drawings} value={attached} onChange={setAttached}
+                        approver={projectCan(myRole, "drawing.approve_revision")} disabled={busy} />
+                    ) : null}
                     <div className="m-row m-row-wrap m-rfis-composer-actions">
                       {can.markOfficial || can.markOfficialOwn ? <Checkbox checked={asOfficial} onChange={setAsOfficial} label={t("rfi.postAsOfficial")} /> : null}
                       <span style={{ flex: 1 }} />
-                      <Button icon={busy ? <Loader2 className="spin" size={14} /> : <Send size={14} />} onClick={postReply} disabled={!canPost} title={replyUploading ? t("files.wait") : undefined}>{t("rfi.post")}</Button>
+                      <Button icon={busy ? <Loader2 className="spin" size={14} /> : <Send size={14} />} onClick={postReply} disabled={!canPost} title={replyUploading ? t("files.wait") : undefined}>{uploadingRev ? t("rfi.rev.uploading") : t("rfi.post")}</Button>
                     </div>
                   </div>
                 ) : <div style={{ marginTop: 12 }}><Note>{respondWhy}</Note></div>}
@@ -840,6 +907,14 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
         </div>
       </div>
 
+      {deciding ? (
+        <DecideRevisionDialog t={t} mode={deciding.mode} number={deciding.number} rev={deciding.rev} currentLabel={deciding.currentLabel} busy={busy}
+          onClose={() => setDeciding(null)}
+          onSave={async (reason) => {
+            const ok = fmt(t(deciding.mode === "approve" ? "rfi.rev.approved" : "rfi.rev.rejected"), { number: deciding.number, label: deciding.rev.revisionLabel });
+            if (await run({ action: "reviewRevision", rfiId: rfi.ItemId, revisionId: deciding.rev.revisionId, decision: deciding.mode, reason }, ok)) setDeciding(null);
+          }} />
+      ) : null}
       {dialog === "edit" ? (
         <RfiFormDialog ctx={ctx} seesCost={seesCost} seesInternal={seesInternal} initial={rfi} onClose={() => setDialog("")} onDone={() => setDialog("")} />
       ) : null}
