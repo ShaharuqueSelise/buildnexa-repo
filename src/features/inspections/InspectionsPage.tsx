@@ -754,7 +754,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
         </>}>
           <div className="m-stack-v">
             <p style={{ margin: 0 }}>{t("insp.voidText")}</p>
-            <Field label={t("insp.voidReason")} wide><textarea className="m-input" rows={2} value={voidReason} onChange={(e) => setVoidReason(e.target.value)} /></Field>
+            <Field label={t("insp.voidReason")} wide><textarea className="m-input" rows={2} autoFocus maxLength={500} value={voidReason} onChange={(e) => setVoidReason(e.target.value)} /></Field>
           </div>
         </Dialog>
       ) : null}
