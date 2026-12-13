@@ -1,0 +1,57 @@
+{
+  "schemaName": "InspectionLine",
+  "collectionName": "InspectionLines",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "id",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "section",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "text",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "result",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "note",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "photoIds",
+      "type": "ID",
+      "isArray": true
+    },
+    {
+      "name": "punchItemId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "answeredByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "answeredByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "answeredAt",
+      "type": "DateTime",
+      "isArray": false
+    }
+  ]
+}

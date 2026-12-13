@@ -2,7 +2,7 @@
 // to another project, and the pages the phone app doesn't have itself (inbox, RFIs, photos,
 // profile), which open on the full site. Installing as an app (R2) and offline work (R3) come later
 // and are not shown.
-import { Bell, Camera, Check, ChevronRight, FileQuestion, LogOut, Monitor, UserRound } from "lucide-react";
+import { Bell, Camera, Check, ChevronRight, FileQuestion, ListChecks, LogOut, Monitor, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 import { useAuth } from "../../app/providers/AuthProvider";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
@@ -13,6 +13,7 @@ import { setCurrentProject, stageOf, useProjects } from "../projects/projectsApi
 import { useNotifications } from "../notifications/notificationsApi";
 import { AppBar } from "./fieldUi";
 import type { Ctx } from "./fieldUi";
+import { seesInspections } from "./FieldInspections";
 
 export function MoreTab({ ctx }: { ctx: Ctx }) {
   const { t, project, myRole, myCompanyName, onNavigate } = ctx;
@@ -53,6 +54,15 @@ export function MoreTab({ ctx }: { ctx: Ctx }) {
                   {p.ItemId === project.ItemId ? <Check size={18} className="fld-chev fld-good" /> : null}
                 </button>
               ))}
+            </div>
+          </>
+        ) : null}
+
+        {seesInspections(myRole) ? (
+          <>
+            <div className="fld-section-head"><h3>{t("insp.fld.onPhone")}</h3></div>
+            <div className="fld-list">
+              <Link icon={<ListChecks size={18} />} label={t("insp.title")} onClick={() => ctx.open({ kind: "inspections" })} />
             </div>
           </>
         ) : null}

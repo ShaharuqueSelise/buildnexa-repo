@@ -31,7 +31,7 @@ import type { Tone, ToastTone } from "../../shared/m/ui";
 import { placesOfProject, useProjects } from "../projects/projectsApi";
 import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import {
-  CONDITIONS, DELAY_TYPES, EQUIPMENT_STATUS, SAFETY_TYPES, SITE_CONDITIONS, addLogPhotos, refusalText, totalsOf, useLogAction, useLogDay, useLogMonth, useLogPhotoQueue
+  CONDITIONS, DELAY_TYPES, EQUIPMENT_STATUS, SAFETY_TYPES, SITE_CONDITIONS, addLogPhotos, refusalText, totalsOf, unansweredLines, useLogAction, useLogDay, useLogMonth, useLogPhotoQueue
 } from "./dailyLogsApi";
 import type { Crew, CrewCompany, LogAction, LogDetail, LogPhoto, LogView, ManpowerRow, RowSectionKey, SectionKey, Weather } from "./dailyLogsApi";
 import { photoRefusal, retryPhoto } from "../photos/photosApi";
@@ -40,6 +40,7 @@ import { usePhotoPins } from "../drawings/drawingsApi";
 import { PinPhotoDialog, PinnedChip } from "../drawings/PhotoPin";
 import "./DailyLogsPage.css";
 import { VoiceLogDialog } from "./VoiceLogDialog";
+import { ChecklistBlock } from "../punch/Checklist";
 import { Sk, SkPanel, SkStatus, SkeletonPage } from "../../shared/m/Skeleton";
 import { uiLocale } from "../../lib/region";
 
@@ -577,6 +578,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
   const ownCrew = crews.find((c) => c.companyId === detail.ownCompanyId);
   const addable = detail.companies.filter((c) => !crews.some((x) => x.companyId === c.companyId));
   const corrections = detail.history.filter((h) => h.action === "corrected");
+  const openLines = unansweredLines(log.checklist);
 
   return (
     <>
@@ -612,6 +614,24 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
 
       <div className="m-dlog-sections">
         <WeatherCard ctx={ctx} log={log} editable={edit} busy={busy} onSave={saveSection} onRefresh={fix ? undefined : () => run({ action: "refreshWeather" }, t("dlog.wxRefreshed"))} />
+
+        {log.checklist.length || can.editChecklist ? (
+          <Panel className="m-dlog-wide">
+            <ChecklistBlock
+              t={t}
+              daily
+              entries={log.checklist}
+              canSet={Boolean(can.editChecklist) && !fix}
+              canTick={Boolean(can.editChecklist) && !fix}
+              templates={detail.checklistTemplates ?? []}
+              busy={busy}
+              fmtWhen={(iso) => (iso ? fmtWhen(iso) : "")}
+              onAnswer={(answers) => action.mutateAsync({ action: "tickChecklist", answers }).then(() => true, (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); return false; })}
+              onSetLines={(lines) => new Promise<boolean>((resolve) => action.mutate({ action: "setChecklist", lines }, { onSuccess: () => { ctx.toast(t("dlog.cl.saved")); resolve(true); }, onError: (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); resolve(false); } }))}
+              onApplyTemplate={(templateId) => new Promise<boolean>((resolve) => action.mutate({ action: "applyTemplate", templateId }, { onSuccess: () => { ctx.toast(t("dlog.cl.saved")); resolve(true); }, onError: (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); resolve(false); } }))}
+            />
+          </Panel>
+        ) : null}
 
         <Panel
           className="m-dlog-wide m-panel-flush"
@@ -688,7 +708,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
         <Dialog title={<><Send size={18} /> {fmt(t("dlog.submitTitle"), { date: fmtDate(log.date) })}</>} onClose={() => setSubmitOpen(false)} size="sm"
           footer={<>
             <Button variant="secondary" onClick={() => setSubmitOpen(false)}>{t("common.cancel")}</Button>
-            <Button icon={busy ? <Loader2 className="spin" size={15} /> : <Lock size={15} />} disabled={busy} onClick={() => run({ action: "submit" }, fmt(t("dlog.submitted"), { date: fmtShort(log.date) }), () => setSubmitOpen(false))}>{t("dlog.submitLock")}</Button>
+            <Button icon={busy ? <Loader2 className="spin" size={15} /> : <Lock size={15} />} disabled={busy || openLines.length > 0} onClick={() => run({ action: "submit" }, fmt(t("dlog.submitted"), { date: fmtShort(log.date) }), () => setSubmitOpen(false))}>{t("dlog.submitLock")}</Button>
           </>}>
           <KeyValue items={[
             [t("dlog.crews"), crews.filter((c) => c.manpower.length).length],
@@ -697,6 +717,9 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
             [t("dlog.safetyTitle"), (log.safety ?? []).length]
           ]} />
           <div className="m-stack-v" style={{ marginTop: 14 }}>
+            {openLines.length ? (
+              <Note tone="warn">{fmt(t("dlog.cl.blocksSubmit"), { count: openLines.length, names: openLines.slice(0, 3).map((e) => e.text).join(", ") + (openLines.length > 3 ? "…" : "") })}</Note>
+            ) : log.checklist.length ? <Note tone="good">{t("dlog.cl.readyToSubmit")}</Note> : null}
             {detail.missingCrews.length ? (
               <Note tone="warn">{fmt(t(detail.missingCrews.length === 1 ? "dlog.missingCrews1" : "dlog.missingCrews"), { count: detail.missingCrews.length, names: detail.missingCrews.slice(0, 4).map((c) => c.companyName).join(", ") + (detail.missingCrews.length > 4 ? "…" : "") })}</Note>
             ) : <Note tone="good">{t("dlog.allCrews")}</Note>}

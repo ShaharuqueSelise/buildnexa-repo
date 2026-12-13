@@ -13,11 +13,11 @@ import { AlertTriangle, Hash, ListChecks, MapPin, Plug, Plus, RotateCcw, Setting
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { DEFAULT_TRADES, MAX_TRADES, TRADE_CODE, TRADE_COLOUR, TRADE_NAME_MAX } from "../../lib/trades";
-import { CHECKLIST_MAX_LINES, TEMPLATES_MAX, TEMPLATE_NAME_MAX, linesOf } from "../../lib/checklists";
+import { CHECKLIST_MAX_LINES, INSPECTION_MAX_LINES, TEMPLATES_MAX, TEMPLATE_NAME_MAX, inspectionLinesOf, isHeading, linesOf } from "../../lib/checklists";
 import type { ChecklistTemplate } from "../../lib/checklists";
 import type { TradeCategory } from "../../lib/trades";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
-import { Badge, Button, Empty, KeyValue, Note, PageTitle, Panel, Toasts, Toggle, cx, fmt, useToasts } from "../../shared/m/ui";
+import { Badge, Button, Checkbox, Empty, KeyValue, Note, PageTitle, Panel, Toasts, Toggle, cx, fmt, useToasts } from "../../shared/m/ui";
 import type { ToastTone } from "../../shared/m/ui";
 import { SkeletonPage } from "../../shared/m/Skeleton";
 import { RolesTab } from "../company/RolesTab";
@@ -92,7 +92,7 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
         </nav>
         <div>
           {current.later ? <Note>{fmt(t("coadmin.notBuilt"), { when: t(current.later) })}</Note> : null}
-          {section === "general" ? <GeneralSection t={t} project={project} general={settings.data?.general} canEdit={canEdit} myRole={myRole} toast={toast} /> : null}
+          {section === "general" ? (settings.data || settings.error ? <GeneralSection t={t} project={project} general={settings.data?.general} canEdit={canEdit} myRole={myRole} toast={toast} /> : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />) : null}
           {section === "places" ? (settings.data ? <PlacesSection t={t} project={project} places={settings.data.settings.places ?? []} canEdit={canEdit} toast={toast} /> : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />) : null}
           {section === "workflow" || section === "trades" || section === "checklists" ? (
             settings.data ? (
@@ -100,7 +100,13 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
                 ? <Workflow t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
                 : section === "trades"
                   ? <Trades t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
-                  : <Checklists t={t} projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
+                  : (
+                    <>
+                      <Checklists t={t} kind="punch" projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
+                      <Checklists t={t} kind="dailyLog" projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
+                      <Checklists t={t} kind="inspection" projectId={project.ItemId} settings={settings.data.settings} canEdit={canEdit} toast={toast} />
+                    </>
+                  )
             ) : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />
           ) : null}
           {section === "roles" ? <RolesTab /> : null}
@@ -269,64 +275,94 @@ function Trades({ t, projectId, settings, canEdit, toast }: { t: T; projectId: s
 }
 
 // ---------- checklist templates (Block A, Part 2) ----------
-type TplRow = { key: number; id?: string; name: string; text: string };
+// Two lists with the same editor: punch item templates, and daily log templates (decided 2026-12-13),
+// which add "Add to every day" (everyDay: the lines go on each new day's log by themselves), and
+// inspection templates (Inspections, Part 2): up to 80 lines, "# Heading" lines start a section.
+type TplKind = "punch" | "dailyLog" | "inspection";
+const TPL_FIELD = { punch: "punchChecklists", dailyLog: "dailyLogChecklists", inspection: "inspectionTemplates" } as const;
+const tplLines = (text: string, kind: TplKind) => (kind === "inspection" ? inspectionLinesOf(text) : linesOf(text));
+/** The lines that are checks (headings don't count). */
+const tplChecks = (text: string, kind: TplKind) => tplLines(text, kind).filter((l) => kind !== "inspection" || !isHeading(l));
+type TplRow = { key: number; id?: string; name: string; text: string; everyDay: boolean };
 let nextTpl = 1;
-const tplRows = (list: ChecklistTemplate[]): TplRow[] => list.map((tp) => ({ key: nextTpl++, id: tp.id, name: tp.name, text: tp.items.join("\n") }));
-const tplPlain = (rows: TplRow[]): ChecklistTemplate[] => rows.map((r) => ({ id: r.id ?? "", name: r.name.replace(/\s+/g, " ").trim(), items: linesOf(r.text) }));
-const tplStored = (list: ChecklistTemplate[]) => list.map((tp) => ({ id: tp.id, name: tp.name, items: tp.items }));
+const tplRows = (list: ChecklistTemplate[]): TplRow[] => list.map((tp) => ({ key: nextTpl++, id: tp.id, name: tp.name, text: tp.items.join("\n"), everyDay: tp.everyDay === true }));
+const tplPlain = (rows: TplRow[], kind: TplKind): ChecklistTemplate[] => rows.map((r) => {
+  const tp = { id: r.id ?? "", name: r.name.replace(/\s+/g, " ").trim(), items: tplLines(r.text, kind) };
+  return kind === "dailyLog" ? { ...tp, everyDay: r.everyDay } : tp;
+});
+const tplStored = (list: ChecklistTemplate[], kind: TplKind) => list.map((tp) => (kind === "dailyLog" ? { id: tp.id, name: tp.name, items: tp.items, everyDay: tp.everyDay === true } : { id: tp.id, name: tp.name, items: tp.items }));
+const TPL_TEXT = {
+  punch: { title: "pset.cl.title", text: "pset.cl.text", none: "pset.cl.none", namePh: "pset.cl.namePh", linesPh: "pset.cl.linesPh", saved: "pset.cl.saved" },
+  dailyLog: { title: "pset.dl.title", text: "pset.dl.text", none: "pset.dl.none", namePh: "pset.dl.namePh", linesPh: "pset.dl.linesPh", saved: "pset.dl.saved" },
+  inspection: { title: "pset.in.title", text: "pset.in.text", none: "pset.in.none", namePh: "pset.in.namePh", linesPh: "pset.in.linesPh", saved: "pset.in.saved" }
+} as const;
 
-function tplProblem(r: TplRow, all: TplRow[], t: T): string {
+function tplProblem(r: TplRow, all: TplRow[], t: T, kind: TplKind): string {
   const name = r.name.replace(/\s+/g, " ").trim();
   if (name.length < 2 || name.length > TEMPLATE_NAME_MAX) return fmt(t("pset.cl.nameRule"), { max: TEMPLATE_NAME_MAX });
   if (all.some((o) => o.key !== r.key && o.name.replace(/\s+/g, " ").trim().toLowerCase() === name.toLowerCase())) return t("pset.cl.dupName");
-  if (!linesOf(r.text).length) return t("pset.cl.linesRule");
+  if (!tplChecks(r.text, kind).length) return t("pset.cl.linesRule");
+  if (kind === "inspection" && tplChecks(r.text, kind).length > INSPECTION_MAX_LINES) return fmt(t("pset.in.tooMany"), { max: INSPECTION_MAX_LINES });
+  if (kind === "inspection" && tplLines(r.text, kind).some((l) => l === "# ")) return t("pset.in.emptyHeading");
   return "";
 }
 
-function Checklists({ t, projectId, settings, canEdit, toast }: { t: T; projectId: string; settings: ProjectSettingsView; canEdit: boolean; toast: (text: string, tone?: ToastTone) => void }) {
+function Checklists({ t, kind, projectId, settings, canEdit, toast }: { t: T; kind: TplKind; projectId: string; settings: ProjectSettingsView; canEdit: boolean; toast: (text: string, tone?: ToastTone) => void }) {
   const save = useUpdateProjectSettings(projectId);
-  const [rows, setRows] = useState<TplRow[]>(() => tplRows(settings.punchChecklists));
-  useEffect(() => setRows(tplRows(settings.punchChecklists)), [settings.punchChecklists]);
-  const dirty = JSON.stringify(tplPlain(rows)) !== JSON.stringify(tplStored(settings.punchChecklists));
-  const problems = rows.map((r) => tplProblem(r, rows, t));
+  const field = TPL_FIELD[kind];
+  const raw = settings[field];
+  const stored = useMemo(() => raw ?? [], [raw]);
+  const words = TPL_TEXT[kind];
+  const [rows, setRows] = useState<TplRow[]>(() => tplRows(stored));
+  useEffect(() => setRows(tplRows(stored)), [stored]);
+  const dirty = JSON.stringify(tplPlain(rows, kind)) !== JSON.stringify(tplStored(stored, kind));
+  const problems = rows.map((r) => tplProblem(r, rows, t, kind));
   const valid = problems.every((p) => !p);
   const firstBad = problems.findIndex(Boolean);
   const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked: firstBad >= 0 ? fmt(t("pset.cl.rowProblem"), { row: firstBad + 1, problem: problems[firstBad] ?? "" }) : undefined };
   const set = (key: number, change: Partial<TplRow>) => setRows(rows.map((r) => (r.key === key ? { ...r, ...change } : r)));
   const submit = () => {
-    save.mutate({ punchChecklists: tplPlain(rows) }, {
-      onSuccess: () => toast(t("pset.cl.saved")),
+    save.mutate({ [field]: tplPlain(rows, kind) }, {
+      onSuccess: () => toast(t(words.saved)),
       onError: (e) => toast(refusalText(e, t("common.error")), "warn")
     });
   };
   return (
     <Panel
-      title={t("pset.cl.title")}
+      title={t(words.title)}
       actions={canEdit ? (
         <>
           <SaveStatus t={t} state={state} />
-          <Button small variant="secondary" icon={<Plus size={13} />} disabled={rows.length >= TEMPLATES_MAX || save.isPending} onClick={() => setRows([...rows, { key: nextTpl++, name: "", text: "" }])}>{t("pset.cl.add")}</Button>
+          <Button small variant="secondary" icon={<Plus size={13} />} disabled={rows.length >= TEMPLATES_MAX || save.isPending} onClick={() => setRows([...rows, { key: nextTpl++, name: "", text: "", everyDay: kind === "dailyLog" }])}>{t("pset.cl.add")}</Button>
           <SaveButton t={t} state={state} onSave={submit} />
         </>
       ) : undefined}
     >
-      <p className="m-muted m-small" style={{ marginTop: 0 }}>{t("pset.cl.text")}</p>
-      {!rows.length ? <Note tone="info">{t("pset.cl.none")}</Note> : null}
+      <p className="m-muted m-small" style={{ marginTop: 0 }}>{t(words.text)}</p>
+      {!rows.length ? <Note tone="info">{t(words.none)}</Note> : null}
       <div className="m-settings-templates">
         {rows.map((r, i) => (
           <div key={r.key} className="m-settings-template">
             <div className="m-settings-template-head">
-              <input className={cx("m-input", problems[i] && problems[i] !== t("pset.cl.linesRule") && "m-settings-bad")} value={r.name} maxLength={TEMPLATE_NAME_MAX} disabled={!canEdit} placeholder={t("pset.cl.namePh")} aria-label={t("pset.cl.name")} onChange={(e) => set(r.key, { name: e.target.value })} />
-              <span className="m-small m-muted">{fmt(t("pset.cl.count"), { count: linesOf(r.text).length })}</span>
+              <input className={cx("m-input", problems[i] && problems[i] !== t("pset.cl.linesRule") && "m-settings-bad")} value={r.name} maxLength={TEMPLATE_NAME_MAX} disabled={!canEdit} placeholder={t(words.namePh)} aria-label={t("pset.cl.name")} onChange={(e) => set(r.key, { name: e.target.value })} />
+              <span className="m-small m-muted">
+                {fmt(t("pset.cl.count"), { count: tplChecks(r.text, kind).length })}
+                {kind === "inspection" && tplLines(r.text, kind).some(isHeading) ? ` · ${fmt(t("pset.in.sections"), { count: tplLines(r.text, kind).filter(isHeading).length })}` : ""}
+              </span>
               {canEdit ? <button type="button" className="m-icon-btn" title={t("pset.cl.remove")} aria-label={t("pset.cl.remove")} onClick={() => setRows(rows.filter((x) => x.key !== r.key))}><X size={15} /></button> : null}
             </div>
-            <textarea className="m-input" value={r.text} rows={Math.min(Math.max(linesOf(r.text).length + 1, 3), 12)} disabled={!canEdit} placeholder={t("pset.cl.linesPh")} aria-label={t("pset.cl.lines")} onChange={(e) => set(r.key, { text: e.target.value })} />
+            <textarea className="m-input" value={r.text} rows={Math.min(Math.max(tplLines(r.text, kind).length + 1, 3), kind === "inspection" ? 18 : 12)} disabled={!canEdit} placeholder={t(words.linesPh)} aria-label={t("pset.cl.lines")} onChange={(e) => set(r.key, { text: e.target.value })} />
+            {kind === "dailyLog" ? (
+              canEdit
+                ? <Checkbox checked={r.everyDay} onChange={(v) => set(r.key, { everyDay: v })} label={<span className="m-small">{t("pset.dl.everyDay")}</span>} />
+                : <span className="m-small m-muted">{t(r.everyDay ? "pset.dl.everyDay" : "pset.dl.byHand")}</span>
+            ) : null}
             {problems[i] ? <div className="m-small m-settings-bad">{problems[i]}</div> : null}
           </div>
         ))}
       </div>
-      <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{fmt(t("pset.cl.max"), { max: TEMPLATES_MAX, lines: CHECKLIST_MAX_LINES })}</p>
-      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setRows(tplRows(settings.punchChecklists))} /> : null}
+      <p className="m-muted m-small" style={{ marginBottom: 0, marginTop: 12 }}>{fmt(t("pset.cl.max"), { max: TEMPLATES_MAX, lines: kind === "inspection" ? INSPECTION_MAX_LINES : CHECKLIST_MAX_LINES })}</p>
+      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setRows(tplRows(stored))} /> : null}
     </Panel>
   );
 }

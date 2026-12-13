@@ -1,15 +1,29 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { blocksClient } from "../blocks/client";
 import { setUiLanguage } from "../region";
 import { defaultDictionary } from "./dictionary";
 import type { TranslationKey } from "./dictionary";
+import { germanDictionary } from "./dictionary.de";
 
-type Dictionary = Record<string, string>;
-export type LocalizationLanguage = { code: string; isDefault: boolean; name: string };
+// Buildnexa speaks English and German, and both dictionaries ship with the app.
+// The Blocks Localization service is not used for the UI: its project lists other
+// languages (Bengali) and never held the app's texts, so every screen fell back
+// to English whatever language was picked.
+export type LanguageCode = "en" | "de";
+export type LocalizationLanguage = { code: LanguageCode; isDefault: boolean; name: string };
+
+export const SUPPORTED_LANGUAGES: LocalizationLanguage[] = [
+  { code: "en", isDefault: true, name: "English" },
+  { code: "de", isDefault: false, name: "Deutsch" }
+];
+
+const DICTIONARIES: Record<LanguageCode, Record<TranslationKey, string>> = {
+  en: defaultDictionary,
+  de: germanDictionary
+};
+
 type LocalizationValue = {
-  language: string;
+  language: LanguageCode;
   languages: LocalizationLanguage[];
   setLanguage: (language: string) => void;
   t: (key: TranslationKey, fallback?: string) => string;
@@ -17,69 +31,52 @@ type LocalizationValue = {
 
 const LocalizationContext = createContext<LocalizationValue | undefined>(undefined);
 const LANGUAGE_KEY = "blocks-app:language";
-// One module per screen would keep the initial payload small, but this
-// starter only ships Profile -- add module names here as you add pages.
-const MODULES = ["common"];
 
-function normalizeLanguage(raw: Record<string, unknown>): LocalizationLanguage {
-  const code = raw.languageCode ?? raw.code ?? raw.culture ?? "en";
-  const name = raw.languageName ?? raw.displayName ?? raw.name ?? String(code);
-  return { code: String(code), isDefault: Boolean(raw.isDefault), name: String(name) };
+/** Maps any stored or browser value ("de-DE", "en-US", "bn-BD", "") to a supported language. */
+export function toSupportedLanguage(raw: string | null | undefined): LanguageCode | undefined {
+  const base = (raw ?? "").trim().toLowerCase().split(/[-_]/)[0];
+  return base === "de" || base === "en" ? base : undefined;
+}
+
+function readStoredLanguage(): string | null {
+  try { return localStorage.getItem(LANGUAGE_KEY); } catch { return null; }
+}
+
+function startLanguage(): LanguageCode {
+  const stored = toSupportedLanguage(readStoredLanguage());
+  if (stored) return stored;
+  const browser = typeof navigator === "undefined" ? [] : navigator.languages ?? [navigator.language];
+  for (const entry of browser) {
+    const match = toSupportedLanguage(entry);
+    if (match) return match;
+  }
+  return "en";
 }
 
 export function LocalizationProvider({ children }: { children: ReactNode }) {
-  const [languageOverride, setLanguageOverride] = useState(() => localStorage.getItem(LANGUAGE_KEY) ?? "");
+  const [language, setLanguageState] = useState<LanguageCode>(startLanguage);
 
-  const languagesQuery = useQuery({
-    queryFn: () => blocksClient.localization.languages(),
-    queryKey: ["i18n", "languages"],
-    staleTime: 5 * 60_000
-  });
-
-  const languages = useMemo(() => (languagesQuery.data ?? []).map(normalizeLanguage), [languagesQuery.data]);
-  // Until /Language/Gets resolves (or on a tenant with none configured), fall
-  // back to "en" -- it must still match a real languageCode for translations
-  // to resolve, so this is a startup default rather than a guaranteed hit.
-  const defaultLanguage = languages.find((entry) => entry.isDefault)?.code ?? languages[0]?.code ?? "en";
-  const language = languageOverride || defaultLanguage;
-  // Country and locale names in the pickers are written in the UI language.
-  useEffect(() => { setUiLanguage(language); }, [language]);
+  // Dates, numbers and country names follow the UI language. Set it before the
+  // children render (not in an effect), or the first render after a switch
+  // still formats in the old language and nothing re-renders afterwards.
+  setUiLanguage(language);
+  useEffect(() => { document.documentElement.lang = language; }, [language]);
 
   function setLanguage(next: string) {
-    localStorage.setItem(LANGUAGE_KEY, next);
-    setLanguageOverride(next);
+    const code = toSupportedLanguage(next) ?? "en";
+    try { localStorage.setItem(LANGUAGE_KEY, code); } catch { /* private window: keep it for this visit */ }
+    setLanguageState(code);
   }
 
-  // One cached query per module for the active language -- TanStack Query
-  // dedupes/caches by queryKey, so switching languages (or remounting) never
-  // re-fetches a (language, module) pair that's already in cache.
-  const moduleQueries = useQueries({
-    queries: MODULES.map((moduleName) => ({
-      queryFn: () => blocksClient.localization.translations(moduleName, language),
-      queryKey: ["i18n", "translations", language, moduleName],
-      staleTime: 5 * 60_000
-    }))
-  });
-
-  const cloudDictionary = useMemo<Dictionary>(() => {
-    const merged: Dictionary = {};
-    moduleQueries.forEach((query, index) => {
-      const moduleName = MODULES[index];
-      for (const [key, value] of Object.entries(query.data ?? {})) {
-        const appKey = moduleName === "common" && key in defaultDictionary ? key : `${moduleName}.${key}`;
-        merged[appKey] = value;
-      }
-    });
-    return merged;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moduleQueries.map((query) => query.dataUpdatedAt).join()]);
-
-  const value = useMemo<LocalizationValue>(() => ({
-    language,
-    languages,
-    setLanguage,
-    t: (key, fallback) => cloudDictionary[key] ?? defaultDictionary[key] ?? fallback ?? key
-  }), [cloudDictionary, language, languages]);
+  const value = useMemo<LocalizationValue>(() => {
+    const dictionary = DICTIONARIES[language];
+    return {
+      language,
+      languages: SUPPORTED_LANGUAGES,
+      setLanguage,
+      t: (key, fallback) => dictionary[key] || defaultDictionary[key] || fallback || key
+    };
+  }, [language]);
 
   return <LocalizationContext.Provider value={value}>{children}</LocalizationContext.Provider>;
 }

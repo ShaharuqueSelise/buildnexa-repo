@@ -1,0 +1,74 @@
+/* Inspections (Part 3, desktop). Prefix: m-insp-. Head and back link reuse .m-co-head / .m-co-back. */
+.m-insp-void td { opacity: .55; }
+.m-insp-progress { display: grid; gap: 4px; }
+.m-insp-progress-wide { align-items: center; display: flex; gap: 10px; }
+.m-insp-progress-wide .m-insp-bar { width: 160px; }
+.m-insp-bar { background: hsl(var(--secondary)); border: 1px solid hsl(var(--rule)); border-radius: 999px; display: flex; height: 8px; overflow: hidden; }
+.m-insp-bar i { display: block; height: 100%; }
+.m-insp-seg-pass { background: hsl(var(--m-green-fg)); }
+.m-insp-seg-fail { background: hsl(var(--m-red-fg)); }
+.m-insp-seg-na { background: hsl(var(--m-gray-fg)); opacity: .55; }
+.m-insp-failtext { color: hsl(var(--m-red-fg)); font-weight: 600; }
+
+.m-insp-tip { margin: 0; padding: 10px 16px 0; }
+.m-insp-section + .m-insp-section { border-top: 1px solid hsl(var(--border)); }
+.m-insp-section header { align-items: baseline; display: flex; flex-wrap: wrap; gap: 10px; padding: 14px 16px 4px; }
+.m-insp-section h3 { font-size: 13px; font-weight: 700; letter-spacing: .04em; margin: 0; text-transform: uppercase; }
+.m-insp-all { display: inline-flex; gap: 12px; margin-left: auto; }
+.m-insp-lines { list-style: none; margin: 0; padding: 0 0 6px; }
+.m-insp-line { border-left: 3px solid transparent; padding: 10px 16px 10px 13px; }
+.m-insp-line + .m-insp-line { border-top: 1px dashed hsl(var(--border)); }
+.m-insp-line-pass { border-left-color: hsl(var(--m-green-fg)); }
+.m-insp-line-fail { background: hsl(var(--m-red-bg) / .45); border-left-color: hsl(var(--m-red-fg)); }
+.m-insp-line-na { border-left-color: hsl(var(--m-gray-fg) / .5); }
+.m-insp-line-na .m-insp-line-text > span:first-child { color: hsl(var(--muted-foreground)); }
+.m-insp-line-main { align-items: center; display: flex; gap: 12px; justify-content: space-between; min-height: 40px; }
+.m-insp-line-text { display: grid; gap: 2px; min-width: 0; }
+.m-insp-choices { display: inline-flex; flex: 0 0 auto; gap: 4px; }
+.m-insp-choice { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 8px; color: hsl(var(--muted-foreground)); cursor: pointer; display: inline-flex; font: inherit; font-size: 12.5px; font-weight: 600; gap: 4px; height: 30px; padding: 0 10px; }
+.m-insp-choice:hover { color: hsl(var(--foreground)); }
+.m-insp-choice-pass.m-insp-choice-on { background: hsl(var(--m-green-fg)); border-color: hsl(var(--m-green-fg)); color: #fff; }
+.m-insp-choice-fail.m-insp-choice-on { background: hsl(var(--m-red-fg)); border-color: hsl(var(--m-red-fg)); color: #fff; }
+.m-insp-choice-na.m-insp-choice-on { background: hsl(var(--m-gray-fg)); border-color: hsl(var(--m-gray-fg)); color: #fff; }
+.m-insp-note { align-items: baseline; color: hsl(var(--foreground)); display: flex; font-size: 13px; gap: 10px; margin-top: 6px; white-space: pre-wrap; }
+.m-insp-note > span { border-left: 2px solid hsl(var(--rule)); padding-left: 8px; }
+.m-insp-notebtn { margin-left: 4px; padding: 0 8px; }
+.m-insp-notebtn-has { color: hsl(var(--foreground)); border-color: hsl(var(--foreground) / .5); }
+.m-insp-note-edit { display: grid; gap: 6px; margin-top: 8px; }
+.m-insp-signnote { margin: 0; white-space: pre-wrap; }
+.m-insp-lines-text { font-family: var(--font-mono); font-size: 13px; }
+
+@media (max-width: 720px) {
+  .m-insp-line-main { align-items: stretch; flex-direction: column; gap: 8px; }
+  .m-insp-choices { display: grid; grid-template-columns: 1fr 1fr 1fr 44px; }
+  .m-insp-choice { height: 44px; justify-content: center; }
+  .m-insp-notebtn { margin-left: 0; }
+  .m-insp-line-main > .m-badge { align-self: flex-start; }
+  .m-insp-progress-wide .m-insp-bar { width: 80px; }
+  .m-insp-all { margin-left: 0; width: 100%; }
+}
+
+/* Part 5: photos on a line, the punch item made from it */
+.m-insp-photos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.m-insp-photo { border: 1px solid hsl(var(--rule)); border-radius: 8px; display: inline-grid; height: 64px; overflow: hidden; place-items: center; position: relative; width: 64px; }
+.m-insp-photo img { display: block; height: 100%; object-fit: cover; width: 100%; }
+.m-insp-photo a { display: block; height: 100%; width: 100%; }
+.m-insp-photo-x { align-items: center; background: rgba(15, 23, 42, .72); border: 0; border-radius: 999px; color: #fff; cursor: pointer; display: inline-flex; height: 20px; justify-content: center; padding: 0; position: absolute; right: 3px; top: 3px; width: 20px; }
+.m-insp-photo-up img { opacity: .55; }
+.m-insp-photo-up i { background: rgba(15, 23, 42, .72); border-radius: 6px; color: #fff; font-size: 11px; font-style: normal; font-weight: 600; padding: 1px 5px; position: absolute; }
+.m-insp-photo-failed { border-color: hsl(var(--m-red-fg)); }
+.m-insp-photo-failed i { background: hsl(var(--m-red-fg)); }
+.m-insp-makepunch { align-items: center; display: inline-flex; gap: 6px; margin-top: 8px; }
+.m-insp-punch { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 8px; color: hsl(var(--foreground)); cursor: pointer; display: inline-flex; font: inherit; font-size: 13px; font-weight: 600; gap: 6px; margin-top: 8px; padding: 4px 10px; }
+.m-insp-punch:hover { border-color: hsl(var(--foreground) / .5); }
+.m-insp-punchform { background: hsl(var(--card)); border: 1px solid hsl(var(--rule)); border-radius: 10px; display: grid; gap: 8px; margin-top: 10px; padding: 10px; }
+@media (max-width: 720px) {
+  .m-insp-choices-photo { grid-template-columns: repeat(3, minmax(0, 1fr)) 40px 40px; gap: 5px; }
+  .m-insp-choices-photo .m-insp-choice { min-width: 0; padding-left: 4px; padding-right: 4px; }
+}
+.m-insp-photo-going { opacity: .4; pointer-events: none; }
+
+/* Part 6: on a re-inspection, what the line said when it failed last time */
+.m-insp-last { align-items: center; background: hsl(var(--m-red-bg, 0 80% 96%)); border-left: 2px solid hsl(var(--m-red-fg)); border-radius: 0 6px 6px 0; color: hsl(var(--foreground)); display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; padding: 3px 8px; }
+.m-insp-last b { color: hsl(var(--m-red-fg)); font-weight: 600; }
+.m-insp-last-pi { align-items: center; background: none; border: 0; color: hsl(var(--foreground)); cursor: pointer; display: inline-flex; font: inherit; font-weight: 600; gap: 4px; padding: 0; text-decoration: underline; text-underline-offset: 2px; }

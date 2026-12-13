@@ -25,7 +25,10 @@ export type Screen = null
   | { kind: "item"; id: string }
   | { kind: "capture"; pin?: FieldPin }
   | { kind: "crew"; companyId: string }
-  | { kind: "sheet"; id: string; pin?: string };
+  | { kind: "sheet"; id: string; pin?: string }
+  | { kind: "inspections" }
+  | { kind: "inspNew" }
+  | { kind: "insp"; id: string };
 
 export type Ctx = {
   t: T;
@@ -42,6 +45,8 @@ export type Ctx = {
   setTab: (tab: Tab) => void;
   /** Opens a screen; the phone's back button closes it. */
   open: (screen: Screen) => void;
+  /** Swaps the open screen for another, without a new step in the history (a new record opened). */
+  replace: (screen: Screen) => void;
   /** Closes the screen (back to the tab it was opened from). */
   back: () => void;
   /** Leaves the screen for another tab without a step back (after saving a new item). */

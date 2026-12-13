@@ -44,6 +44,16 @@
       "isArray": true
     },
     {
+      "name": "dailyLogChecklists",
+      "type": "ChecklistTemplate",
+      "isArray": true
+    },
+    {
+      "name": "inspectionTemplates",
+      "type": "ChecklistTemplate",
+      "isArray": true
+    },
+    {
       "name": "places",
       "type": "Place",
       "isArray": true

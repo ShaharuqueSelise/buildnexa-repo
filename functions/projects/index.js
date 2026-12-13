@@ -14,7 +14,9 @@
 //     they turn it off; the bell is always on. The rfis Function reads them before it emails.
 //   { action: "settings", projectId }                        -> { settings, general, canEdit }
 //   { action: "updateSettings", projectId, settings: { rfiDefaultDueWorkingDays?,
-//     submittalReviewWorkingDays?, punchDefaultDueDays?, trades?: [{ code, name, colour, isActive }] } }
+//     submittalReviewWorkingDays?, punchDefaultDueDays?, trades?: [{ code, name, colour, isActive }],
+//     punchChecklists?: [{ id?, name, items }], dailyLogChecklists?: [{ id?, name, items, everyDay }],
+//     inspectionTemplates?: [{ id?, name, items }] } }   (inspection items: "# Heading" starts a section)
 //                                                            -> { settings }
 //     Project settings (Block A, Part 1): the due-date defaults and the trade categories punch items
 //     use. The project's own Project Manager only (project.update). A trade code used by punch items
@@ -451,7 +453,8 @@ const SEQUENCES = {
   submittal: { prefix: "SUB", targetSchema: "Submittal" },
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
-  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" }
+  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
+  inspection: { prefix: "INS", targetSchema: "Inspection" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -664,6 +667,13 @@ const PROJECT_PERMISSIONS = {
   "punch_item.close": [PM, SUPT],
   "punch_item.update_assigned": [SUB],
   "punch_item.void": [PM], // the creator may also void their own item while it is still open
+  // Inspections (decided 2026-12-13): the PM and the superintendent run them (create, answer, sign
+  // off, re-inspect); the DC reads; a subcontractor reads its company's; the owner signed-off ones.
+  "inspection.view": [PM, SUPT, DC],
+  "inspection.view_own": [SUB],
+  "inspection.view_signed_off": [OWNER],
+  "inspection.run": [PM, SUPT],
+  "inspection.void": [PM],
   // Budget
   "budget.view": [PM],
   "budget.manage": [PM],
@@ -1176,7 +1186,7 @@ async function removeMember(db, me, args) {
 // brace followed by `id` and another field (web/docs/BLOCKS_GATEWAY_NESTED_ID_403.md). Nested ids are read
 // under another name (`templateId: id`, `entryId: id`) and renamed back here, so the rest is unchanged.
 const renameId = (list, alias) => (Array.isArray(list) ? list.map((x) => { if (!x || typeof x !== "object") return x; const { [alias]: aliased, ...rest } = x; return { ...rest, id: rest.id ?? aliased }; }) : list);
-const withTemplateIds = (p) => (p?.settings && Array.isArray(p.settings.punchChecklists) ? { ...p, settings: { ...p.settings, punchChecklists: renameId(p.settings.punchChecklists, "templateId") } } : p);
+const withTemplateIds = (p) => (p?.settings ? { ...p, settings: { ...p.settings, punchChecklists: renameId(p.settings.punchChecklists, "templateId"), dailyLogChecklists: renameId(p.settings.dailyLogChecklists, "templateId"), inspectionTemplates: renameId(p.settings.inspectionTemplates, "templateId") } } : p);
 const W_PROJECT = "ItemId number name clientName projectType address { street city } status stage startDate endDate timezone createdByUserId settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays trades { code name colour isActive } punchChecklists { templateId: id name items } }";
 const W_TEAM = "ItemId projectId userId orgMemberId email displayName companyId companyName companyRelation role status joinedAt";
 const W_PEOPLE = "ItemId userId email displayName firstName lastName phone jobTitle companyId companyName companyRelation orgRole defaultRole status joinedAt";
@@ -1220,7 +1230,7 @@ async function workspace(db, me) {
 // The due-date defaults and the trade categories. Read by anyone on the team (the page shows them
 // read-only), changed by the project's own Project Manager (project.update). The rest of
 // ProjectSettings (disciplines, RFI manager, distribution, change-order approver) is kept as is.
-const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { templateId: id name items } changeOrderApprover ${PLACES_FIELDS} }`;
+const SETTINGS_FIELDS = `ItemId number name status clientName projectType stage startDate endDate currency timezone locale address { street postalCode city region country } settings { rfiDefaultDueWorkingDays submittalReviewWorkingDays punchDefaultDueDays rfiManagerUserId drawingDistributionUserIds disciplines { code name sheetPrefix } trades { code name colour isActive } punchChecklists { templateId: id name items } dailyLogChecklists { templateId: id name items everyDay } inspectionTemplates { templateId: id name items } changeOrderApprover ${PLACES_FIELDS} }`;
 const fieldText = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 // The MVP's two markets (web/src/lib/region.ts carries the same lists): adding a market is adding here.
 const COUNTRIES = ["US", "DE"];
@@ -1273,6 +1283,15 @@ function presentSettings(settings) {
     trades: tradesOf(s),
     tradesAreDefault: !(Array.isArray(s.trades) && s.trades.length),
     punchChecklists: (Array.isArray(s.punchChecklists) ? s.punchChecklists : [])
+      .filter((tp) => tp && tp.id && tp.name)
+      .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) })),
+    // Daily log checklists: the same shape, plus everyDay (added to each new day's log by itself).
+    dailyLogChecklists: (Array.isArray(s.dailyLogChecklists) ? s.dailyLogChecklists : [])
+      .filter((tp) => tp && tp.id && tp.name)
+      .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean), everyDay: tp.everyDay === true })),
+    // Inspection templates (Inspections, Part 2): the same shape; an item "# Electrical" is a section
+    // heading for the lines after it. Kept here so every settings save carries them along.
+    inspectionTemplates: (Array.isArray(s.inspectionTemplates) ? s.inspectionTemplates : [])
       .filter((tp) => tp && tp.id && tp.name)
       .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean) })),
     places: sitePlacesOf(s),
@@ -1438,7 +1457,13 @@ function tradesInput(raw) {
 
 // The checklist templates people typed: unique names, 1-30 lines of up to 120 characters each.
 // A template keeps its id when it comes back (items pick templates by id), new ones get one.
-function templatesInput(raw, current) {
+// Inspection templates (`inspection`): up to 80 lines of 160 characters, "# Heading" lines start a
+// section, and the same line may stand under two headings (so no de-duplication).
+const INSPECTION_MAX_LINES = 80;
+const INSPECTION_LINE_MAX = 160;
+function templatesInput(raw, current, { everyDay = false, inspection = false } = {}) {
+  const maxLines = inspection ? INSPECTION_MAX_LINES : CHECKLIST_MAX_LINES;
+  const lineMax = inspection ? INSPECTION_LINE_MAX : CHECKLIST_LINE_MAX;
   if (!Array.isArray(raw)) throw new Refused("BAD_TEMPLATES", "Send the checklist templates as a list.");
   if (raw.length > TEMPLATES_MAX) throw new Refused("BAD_TEMPLATES", `Up to ${TEMPLATES_MAX} checklist templates per project.`);
   const known = new Set(current.map((tp) => tp.id));
@@ -1453,13 +1478,16 @@ function templatesInput(raw, current) {
     for (const line of Array.isArray(tp?.items) ? tp.items : []) {
       const text = String(line ?? "").replace(/\s+/g, " ").trim();
       if (!text) continue;
-      if (text.length > CHECKLIST_LINE_MAX) throw new Refused("BAD_TEMPLATE", `"${name}": a line is up to ${CHECKLIST_LINE_MAX} characters.`);
-      if (!items.some((x) => x.toLowerCase() === text.toLowerCase())) items.push(text);
+      if (text.length > lineMax) throw new Refused("BAD_TEMPLATE", `"${name}": a line is up to ${lineMax} characters.`);
+      if (inspection) items.push(text.startsWith("#") ? `# ${text.replace(/^#+\s*/, "")}` : text);
+      else if (!items.some((x) => x.toLowerCase() === text.toLowerCase())) items.push(text);
     }
-    if (!items.length) throw new Refused("BAD_TEMPLATE", `"${name}": give the template at least one line.`);
-    if (items.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_TEMPLATE", `"${name}": up to ${CHECKLIST_MAX_LINES} lines per template.`);
+    const checks = inspection ? items.filter((x) => !x.startsWith("#")) : items;
+    if (!checks.length) throw new Refused("BAD_TEMPLATE", `"${name}": give the template at least one line${inspection ? " that is not a heading" : ""}.`);
+    if (checks.length > maxLines) throw new Refused("BAD_TEMPLATE", `"${name}": up to ${maxLines} lines per template.`);
+    if (inspection && items.some((x) => x.trim() === "#")) throw new Refused("BAD_TEMPLATE", `"${name}": a heading needs a name after the #.`);
     const id = tp?.id && known.has(String(tp.id)) ? String(tp.id) : crypto.randomUUID();
-    out.push({ id, name, items });
+    out.push(everyDay ? { id, name, items, everyDay: tp?.everyDay === true } : { id, name, items });
   }
   return out;
 }
@@ -1490,6 +1518,14 @@ async function updateSettings(db, me, args) {
   if (input.punchChecklists !== undefined) {
     const templates = templatesInput(input.punchChecklists, before.punchChecklists);
     if (JSON.stringify(templates) !== JSON.stringify(before.punchChecklists)) { next.punchChecklists = templates; changed.push("punchChecklists"); }
+  }
+  if (input.dailyLogChecklists !== undefined) {
+    const templates = templatesInput(input.dailyLogChecklists, before.dailyLogChecklists, { everyDay: true });
+    if (JSON.stringify(templates) !== JSON.stringify(before.dailyLogChecklists)) { next.dailyLogChecklists = templates; changed.push("dailyLogChecklists"); }
+  }
+  if (input.inspectionTemplates !== undefined) {
+    const templates = templatesInput(input.inspectionTemplates, before.inspectionTemplates, { inspection: true });
+    if (JSON.stringify(templates) !== JSON.stringify(before.inspectionTemplates)) { next.inspectionTemplates = templates; changed.push("inspectionTemplates"); }
   }
   if (!changed.length) return { ok: true, settings: before, changed: [] };
   const { tradesAreDefault: _d, ...stored } = next;

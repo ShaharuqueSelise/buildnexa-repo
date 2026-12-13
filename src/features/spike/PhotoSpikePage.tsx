@@ -11,6 +11,7 @@ import { ActionButton } from "../../shared/ui/ActionButton";
 import { JsonPanel } from "../../shared/ui/JsonPanel";
 import { PageHeader } from "../../shared/ui/PageHeader";
 import { PhotoDirectQuery } from "./PhotoDirectQuery";
+import { PhotoAttachments } from "./PhotoAttachments";
 
 const VOICE_AGENT = "5b4c3f25-09ba-4c13-8f6f-27be1b1bd3f4";
 
@@ -87,6 +88,7 @@ export function PhotoSpikePage() {
         <label>Photo<input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
         <label>Longest side (px)<input type="number" min={256} max={2048} step={128} value={side} onChange={(e) => setSide(Number(e.target.value) || 1024)} /></label>
       </div>
+      <PhotoAttachments file={file} side={side} />
       <PhotoDirectQuery file={file} side={side} />
       <div className="panel" style={{ display: "grid", gap: 12 }}>
         <strong>Route 1: agent chat completions (refused images on 9 Dec)</strong>

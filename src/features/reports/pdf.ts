@@ -9,7 +9,9 @@ import type { CellHookData } from "jspdf-autotable";
 import type { Letterhead } from "./reportsApi";
 
 export type PdfImage = { dataUrl: string; width: number; height: number };
-export type PdfCell = string | number | PdfImage | null | undefined;
+/** Text in a colour and/or bold (e.g. an inspection's Pass / Fail). */
+export type PdfText = { text: string; color?: [number, number, number]; bold?: boolean };
+export type PdfCell = string | number | PdfImage | PdfText | null | undefined;
 export type PdfRow = Record<string, PdfCell>;
 export type PdfColumn = { key: string; header: string; width?: number; align?: "left" | "right" | "center"; image?: boolean };
 export type PdfSection = { heading?: string; rows: PdfRow[] };
@@ -118,6 +120,7 @@ export async function loadImages(urls: (string | undefined)[], limit = 6, onProg
 }
 
 const isImage = (v: PdfCell): v is PdfImage => v !== null && v !== undefined && typeof v === "object" && "dataUrl" in v;
+const isText = (v: PdfCell): v is PdfText => v !== null && v !== undefined && typeof v === "object" && "text" in v;
 
 /** Builds the PDF; answers the file and its page count. */
 export function buildPdf(spec: PdfSpec): { blob: Blob; pages: number } {
@@ -172,12 +175,17 @@ export function buildPdf(spec: PdfSpec): { blob: Blob; pages: number } {
   for (const section of spec.sections) {
     if (!section.rows.length) continue;
     const images = new Map<string, PdfImage>();
+    const styled = new Map<string, PdfText>();
     const body = section.rows.map((row, r) =>
       spec.columns.map((c, i) => {
         const v = row[c.key];
         if (isImage(v)) {
           images.set(`${r}:${i}`, v);
           return "";
+        }
+        if (isText(v)) {
+          styled.set(`${r}:${i}`, v);
+          return latin(v.text);
         }
         return latin(v ?? "");
       })
@@ -197,6 +205,9 @@ export function buildPdf(spec: PdfSpec): { blob: Blob; pages: number } {
       alternateRowStyles: { fillColor: [255, 255, 255] },
       columnStyles,
       didParseCell: (data: CellHookData) => {
+        const st = data.section === "body" ? styled.get(`${data.row.index}:${data.column.index}`) : undefined;
+        if (st?.color) data.cell.styles.textColor = st.color;
+        if (st?.bold) data.cell.styles.fontStyle = "bold";
         if (data.section === "body" && hasImages && images.has(`${data.row.index}:${data.column.index}`)) data.cell.styles.minCellHeight = PHOTO_CELL_H;
         if (data.section === "body" && hasImages && spec.columns[data.column.index]?.image && !images.has(`${data.row.index}:${data.column.index}`)) {
           data.cell.styles.textColor = MUTED;

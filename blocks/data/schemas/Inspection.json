@@ -1,0 +1,202 @@
+{
+  "schemaName": "Inspection",
+  "collectionName": "Inspections",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "number",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "seq",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "version",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "clientRequestId",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "title",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "status",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "templateId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "templateName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "placeCode",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "location",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "trade",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "companyId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "companyName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "sheetId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "pinId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "lines",
+      "type": "InspectionLine",
+      "isArray": true
+    },
+    {
+      "name": "passCount",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "failCount",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "naCount",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "openCount",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "createdByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "signedOffAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "signedOffByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "signedOffByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "signOffNote",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "reInspectionOf",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "reInspectedById",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "reInspectionOfNumber",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "reInspectedByNumber",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "lastChange",
+      "type": "LastChange",
+      "isArray": false
+    },
+    {
+      "name": "isVoided",
+      "type": "Boolean",
+      "isArray": false
+    },
+    {
+      "name": "voidedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "voidedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "voidReason",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "searchText",
+      "type": "String",
+      "isArray": false
+    }
+  ]
+}
