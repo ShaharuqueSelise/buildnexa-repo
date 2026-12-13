@@ -25,7 +25,8 @@ import { stageOf, useProjectSettings, useProjects, useUpdateProjectSettings } fr
 import type { ProjectRow, ProjectSettingsView } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
 import { refusalText } from "../punch/punchApi";
-import { GeneralSection, PlacesSection } from "./ProjectSettingsSections";
+import { GeneralSection } from "./ProjectSettingsSections";
+import { PlacesSection } from "./PlacesSection";
 import { SaveBar, SaveButton, SaveStatus } from "./SaveBar";
 import type { SaveState } from "./SaveBar";
 import "./Settings.css";
@@ -41,7 +42,7 @@ const SECTIONS: { key: Section; labelKey: TranslationKey; icon: ReactNode; later
   { key: "checklists", labelKey: "pset.sec.checklists", icon: <ListChecks size={16} /> },
   { key: "places", labelKey: "pset.sec.places", icon: <MapPin size={16} /> },
   { key: "numbering", labelKey: "pset.sec.numbering", icon: <Hash size={16} />, later: "coadmin.whenR2" },
-  { key: "costCodes", labelKey: "pset.sec.costCodes", icon: <Tags size={16} />, later: "pset.when.budget" },
+  { key: "costCodes", labelKey: "pset.sec.costCodes", icon: <Tags size={16} /> },
   { key: "lists", labelKey: "pset.sec.lists", icon: <ListChecks size={16} />, later: "pset.when.next" },
   { key: "roles", labelKey: "pset.sec.roles", icon: <ShieldCheck size={16} /> },
   { key: "integrations", labelKey: "pset.sec.integrations", icon: <Plug size={16} />, later: "coadmin.whenR2" },
@@ -108,6 +109,12 @@ export function ProjectSettingsPage({ onNavigate, params = [] }: Nav) {
                     </>
                   )
             ) : settings.error ? null : <SkeletonPage kind="detail" label={t("common.loading")} kpis={false} />
+          ) : null}
+          {section === "costCodes" ? (
+            <Panel title={t("pset.sec.costCodes")}>
+              <p className="m-muted" style={{ marginTop: 0 }}>{t("pset.cc.text")}</p>
+              {myRole === "project-manager" ? <Button small variant="secondary" icon={<Tags size={14} />} onClick={() => onNavigate("/budget/codes")}>{t("pset.cc.open")}</Button> : null}
+            </Panel>
           ) : null}
           {section === "roles" ? <RolesTab /> : null}
         </div>

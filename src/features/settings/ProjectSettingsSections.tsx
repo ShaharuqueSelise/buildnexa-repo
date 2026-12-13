@@ -1,17 +1,15 @@
-// Project settings, Block E Part 1: General (the project's facts, now editable) and Places (the
-// Building › Level › Room tree punch items, RFIs and crew rows pick from). Everyone on the team may
-// look; the project's own Project Manager saves (projects Function: saveGeneral, savePlaces). The
+// Project settings, Block E Part 1: General (the project's facts, now editable). Places moved to
+// PlacesSection.tsx (13 Dec 2026). Everyone on the team may
+// look; the project's own Project Manager saves (projects Function: saveGeneral). The
 // Function decides; the page only hides or explains. (The Working days section, with its weekend
 // toggles and holiday presets, was removed on 7 Dec 2026: working days are Monday to Friday.)
 import { useEffect, useMemo, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
-import { MAX_PLACES, parsePlaces, placeTree, placesToText } from "../../lib/places";
-import type { Place } from "../../lib/places";
 import { ROLE_LABEL, isProjectRole } from "../../lib/roles";
-import { Button, Field, KeyValue, Note, Panel, Select, fmt } from "../../shared/m/ui";
+import { Button, Field, KeyValue, Panel, Select } from "../../shared/m/ui";
 import type { ToastTone } from "../../shared/m/ui";
-import { stageOf, useSaveGeneral, useSavePlaces } from "../projects/projectsApi";
+import { stageOf, useSaveGeneral } from "../projects/projectsApi";
 import type { ProjectGeneralView, ProjectRow } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
 import { refusalText } from "../punch/punchApi";
@@ -104,64 +102,3 @@ export function GeneralSection({ t, project, general, canEdit, myRole, toast }: 
   );
 }
 
-// ---------- Places ----------
-export function PlacesSection({ t, project, places, canEdit, toast }: { t: T; project: ProjectRow; places: Place[]; canEdit: boolean; toast: Toast }) {
-  const save = useSavePlaces(project.ItemId);
-  const savedText = useMemo(() => placesToText(places), [places]);
-  const [text, setText] = useState(savedText);
-  useEffect(() => setText(savedText), [savedText]);
-  const parsed = useMemo(() => parsePlaces(text), [text]);
-  const dirty = JSON.stringify(parsed.places) !== JSON.stringify(places.map((p, i) => ({ ...p, sortOrder: i })));
-  const tooMany = parsed.places.length > MAX_PLACES;
-  const counts = { buildings: parsed.places.filter((p) => p.level === 1).length, levels: parsed.places.filter((p) => p.level === 2).length, rooms: parsed.places.filter((p) => p.level === 3).length };
-  const submit = () => save.mutate(parsed.places, { onSuccess: () => toast(t("pset.pl.saved")), onError: (e) => toast(refusalText(e, t("common.error")), "warn") });
-  const tree = placeTree(parsed.places);
-  const firstErr = parsed.errors[0];
-  const state: SaveState = { dirty, pending: save.isPending, saved: save.isSuccess && !dirty, blocked: firstErr ? fmt(t(`pset.pl.err.${firstErr.text}` as TranslationKey), { line: firstErr.line }) : tooMany ? fmt(t("pset.pl.max"), { max: MAX_PLACES }) : undefined };
-
-  return (
-    <Panel
-      title={t("pset.pl.title")}
-      actions={canEdit ? (
-        <>
-          <SaveStatus t={t} state={state} />
-          <Button small variant="ghost" icon={<RotateCcw size={13} />} disabled={!dirty || save.isPending} onClick={() => setText(savedText)}>{t("pset.reset")}</Button>
-          <SaveButton t={t} state={state} onSave={submit} />
-        </>
-      ) : undefined}
-    >
-      <p className="m-muted m-small" style={{ marginTop: 0 }}>{t("pset.pl.text")}</p>
-      <div className="m-grid m-grid-main m-settings-places">
-        <div>
-          <textarea className="m-input" value={text} disabled={!canEdit} spellCheck={false} placeholder={t("pset.pl.ph")} onChange={(e) => setText(e.target.value)} />
-          <div className="m-row m-row-wrap m-small m-muted" style={{ justifyContent: "space-between", marginTop: 6 }}>
-            <span>{fmt(t("pset.pl.count"), counts)}</span>
-            {canEdit && !text.trim() ? <button type="button" className="m-link" onClick={() => setText(t("pset.pl.ph"))}>{t("pset.pl.example")}</button> : null}
-          </div>
-          {parsed.errors.map((e) => <Note key={e.line} tone="warn">{fmt(t(`pset.pl.err.${e.text}` as TranslationKey), { line: e.line })}</Note>)}
-          {tooMany ? <Note tone="warn">{fmt(t("pset.pl.max"), { max: MAX_PLACES })}</Note> : null}
-        </div>
-        <div className="m-settings-places-side">
-          {parsed.places.length ? (
-            <ul className="m-settings-tree">
-              {tree.map((b) => (
-                <PlaceNodeRow key={b.code} node={b} depth={0} />
-              ))}
-            </ul>
-          ) : <p className="m-muted m-small">{t("pset.pl.none")}</p>}
-          <p className="m-muted m-small" style={{ margin: 0 }}>{t("pset.pl.inUse")}</p>
-        </div>
-      </div>
-      {canEdit ? <SaveBar t={t} state={state} onSave={submit} onReset={() => setText(savedText)} /> : null}
-    </Panel>
-  );
-}
-
-function PlaceNodeRow({ node, depth }: { node: Place & { children: (Place & { children: never[] })[] | ReturnType<typeof placeTree> }; depth: number }) {
-  return (
-    <>
-      <li style={{ ["--depth" as string]: depth }}><span className="m-mono m-muted">{node.code}</span>{node.name}</li>
-      {node.children.map((c) => <PlaceNodeRow key={c.code} node={c} depth={depth + 1} />)}
-    </>
-  );
-}

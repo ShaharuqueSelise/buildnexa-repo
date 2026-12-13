@@ -21,13 +21,13 @@ import type { BudgetChange, BudgetLineRow, BudgetView, CostCodeRow, ImportRow } 
 import "./BudgetPage.css";
 
 type T = (key: TranslationKey, fallback?: string) => string;
-type Nav = { onNavigate: (path: string) => void };
+type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type Toast = (text: string, tone?: ToastTone) => void;
 
 const CO_STATUS_LABEL: Record<string, TranslationKey> = { pending: "co.status.pending", approved: "co.status.approved" };
 const CO_STATUS_BADGE: Record<string, string> = { pending: "Pending", approved: "Approved" };
 
-export function BudgetPage({ onNavigate }: Nav) {
+export function BudgetPage({ onNavigate, params = [] }: Nav) {
   const { t } = useT();
   const { query, ws, project, myRole } = useProjects();
   if (query.isLoading || !ws) {
@@ -50,10 +50,10 @@ export function BudgetPage({ onNavigate }: Nav) {
       </div>
     );
   }
-  return <BudgetBody project={project} onNavigate={onNavigate} />;
+  return <BudgetBody project={project} onNavigate={onNavigate} params={params} />;
 }
 
-function BudgetBody({ project, onNavigate }: { project: ProjectRow } & Nav) {
+function BudgetBody({ project, onNavigate, params }: { project: ProjectRow } & Nav) {
   const { t } = useT();
   const { items: toasts, toast } = useToasts();
   const view = useBudget(project.ItemId);
@@ -69,7 +69,7 @@ function BudgetBody({ project, onNavigate }: { project: ProjectRow } & Nav) {
   const data = view.data;
   return (
     <div>
-      {data.summaryOnly ? <OwnerSummary data={data} project={project} onNavigate={onNavigate} toast={toast} /> : <BudgetFull data={data} project={project} onNavigate={onNavigate} toast={toast} />}
+      {data.summaryOnly ? <OwnerSummary data={data} project={project} onNavigate={onNavigate} toast={toast} /> : <BudgetFull data={data} project={project} onNavigate={onNavigate} params={params} toast={toast} />}
       <Toasts items={toasts} />
     </div>
   );
@@ -78,7 +78,7 @@ function BudgetBody({ project, onNavigate }: { project: ProjectRow } & Nav) {
 // ---------- the project manager's budget ----------
 type ViewFilter = "all" | "changes" | "fromCo";
 
-function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; project: ProjectRow; toast: Toast } & Nav) {
+function BudgetFull({ data, project, onNavigate, params = [], toast }: { data: BudgetView; project: ProjectRow; toast: Toast } & Nav) {
   const { t } = useT();
   const act = useBudgetAction(project.ItemId);
   const [q, setQ] = useState("");
@@ -86,7 +86,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
-  const [dialog, setDialog] = useState<"lock" | "unlock" | "add" | "import" | "codes" | null>(null);
+  const [dialog, setDialog] = useState<"lock" | "unlock" | "add" | "import" | "codes" | null>(params[0] === "codes" ? "codes" : null);
 
   const budget = data.budget;
   const lines = data.lines ?? [];
@@ -301,7 +301,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
       {dialog === "unlock" ? <UnlockDialog onClose={() => setDialog(null)} onSave={(reason, done) => act.mutate({ action: "unlock", reason }, { onSuccess: () => { toast(t("bud.unlock.done")); done(); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending} /> : null}
       {dialog === "add" ? <AddLineDialog costCodes={costCodes} lines={lines} currency={currency} onClose={() => setDialog(null)} onSave={(costCodeId, originalAmount, description, done) => act.mutate({ action: "saveLine", costCodeId, originalAmount, description }, { onSuccess: (r) => { toast(fmt(t("bud.lineAdded"), { code: r.lines?.find((l) => l.costCodeId === costCodeId)?.costCode ?? "" })); done(); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending} /> : null}
       {dialog === "import" ? <ImportDialog lines={lines} costCodes={costCodes} currency={currency} onClose={() => setDialog(null)} onImport={(rows, mode, done) => act.mutate({ action: "importLines", rows, mode }, { onSuccess: (r) => { toast(fmt(t("bud.import.done"), { added: r.added ?? 0, updated: r.updated ?? 0, unchanged: r.unchanged ?? 0 })); if (r.kept?.length) toast(fmt(t("bud.import.kept"), { codes: r.kept.join(", ") }), "warn"); done(); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending} /> : null}
-      {dialog === "codes" ? <CostCodesDialog costCodes={costCodes} onClose={() => setDialog(null)} act={act} toast={toast} /> : null}
+      {dialog === "codes" && data.can.codes ? <CostCodesDialog costCodes={costCodes} onClose={() => setDialog(null)} act={act} toast={toast} /> : null}
     </>
   );
 }
