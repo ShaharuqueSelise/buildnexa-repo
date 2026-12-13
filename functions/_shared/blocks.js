@@ -407,7 +407,8 @@ export const SEQUENCES = {
   submittal: { prefix: "SUB", targetSchema: "Submittal" },
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
-  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" }
+  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
+  inspection: { prefix: "INS", targetSchema: "Inspection" }
 };
 export const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";

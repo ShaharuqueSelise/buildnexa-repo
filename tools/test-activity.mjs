@@ -52,6 +52,11 @@ globalThis.fetch = async (url, init) => {
     rows(m[1]).push({ ...structuredClone(variables.input), ItemId: itemId });
     return json({ data: { [`insert${m[1]}`]: { acknowledged: true, itemId } } });
   }
+  if ((m = /update(\w+)\(/.exec(query))) {
+    const hit = rows(m[1]).filter((r) => Object.entries(variables.where).every(([k, cond]) => r[k] === cond.eq));
+    for (const r of hit) Object.assign(r, structuredClone(variables.input));
+    return json({ data: { [`update${m[1]}`]: { acknowledged: hit.length > 0, totalImpactedData: hit.length } } });
+  }
   throw new Error(`fake gateway: unknown query ${query.slice(0, 60)}`);
 };
 
@@ -203,6 +208,28 @@ await test("limit caps the feed after the filtering, and is clamped", async () =
   same(keys(r), ["photo:ph-1:created", "dailyLog:log-1:submitted"], "two newest readable lines");
   const big = await call("pm", { action: "activity", projectId: P, limit: 999 });
   expect(big.events.length === 18, `clamped limit still returns every line here: ${big.events.length}`);
+});
+
+// Not the feed, but the same Function and fake (Inspections, Part 2): inspection templates in
+// Project settings, and every other settings save keeps them.
+await test("inspection templates: headings, 80 lines, kept by other saves", async () => {
+  const save = (settings) => call("pm", { action: "updateSettings", projectId: P, settings });
+  const r = await save({ inspectionTemplates: [{ name: "Pre-drywall", items: ["#Electrical", "Boxes fixed", "# Plumbing", "Boxes fixed", " "] }] });
+  expect(r.ok, `save: ${r.code} ${r.error}`);
+  const tp = r.settings.inspectionTemplates[0];
+  expect(tp.id && tp.items.join("|") === "# Electrical|Boxes fixed|# Plumbing|Boxes fixed", tp.items.join("|"));
+  const bad = async (items, what) => { const x = await save({ inspectionTemplates: [{ name: "X walk", items }] }); expect(!x.ok && x.code === "BAD_TEMPLATE", `${what}: ${x.code}`); };
+  await bad(["# Only a heading"], "headings only");
+  await bad(["#", "Line"], "empty heading");
+  await bad(Array.from({ length: 81 }, (_, i) => `Line ${i}`), "81 lines");
+  const many = await save({ inspectionTemplates: [tp, { name: "Big walk", items: Array.from({ length: 80 }, (_, i) => `Line ${i}`) }] });
+  expect(many.ok && many.settings.inspectionTemplates[0].id === tp.id, "80 lines ok, id kept");
+  const other = await save({ punchDefaultDueDays: 9 });
+  expect(other.ok && other.settings.inspectionTemplates.length === 2, "another save keeps them");
+  const read = await call("pm", { action: "settings", projectId: P });
+  expect(read.settings.inspectionTemplates.length === 2, "read back");
+  const sub = await call("sub", { action: "updateSettings", projectId: P, settings: { inspectionTemplates: [] } });
+  expect(!sub.ok, "only the PM");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

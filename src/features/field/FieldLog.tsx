@@ -16,10 +16,11 @@ import { SkCardList } from "../../shared/m/Skeleton";
 import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { placesOfProject } from "../projects/projectsApi";
 import { photoRefusal } from "../photos/photosApi";
-import { addLogPhotos, refusalText, totalsOf, useLogAction, useLogDay, useLogPhotoQueue } from "../dailyLogs/dailyLogsApi";
+import { addLogPhotos, refusalText, totalsOf, unansweredLines, useLogAction, useLogDay, useLogPhotoQueue } from "../dailyLogs/dailyLogsApi";
 import type { Crew, CrewCompany, LogDetail, LogView, ManpowerRow, RowSectionKey } from "../dailyLogs/dailyLogsApi";
 import { COND_ICON, REMIND_EVERY_MS, rowLine } from "../dailyLogs/DailyLogsPage";
 import { VoiceLogDialog } from "../dailyLogs/VoiceLogDialog";
+import { ChecklistBlock } from "../punch/Checklist";
 import { uiLocale } from "../../lib/region";
 import { AppBar, fmtWhen, usePhotoSource } from "./fieldUi";
 import type { Ctx, T } from "./fieldUi";
@@ -79,9 +80,14 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
   const busy = action.isPending;
   const run = (body: Parameters<typeof action.mutate>[0], done: string, after?: () => void) =>
     action.mutate(body, {
-      onSuccess: () => { ctx.toast(done); after?.(); },
+      onSuccess: () => { if (done) ctx.toast(done); after?.(); },
       onError: (e) => ctx.toast(refusalText(e, t("common.error")), "warn")
     });
+  const runOk = (body: Parameters<typeof action.mutate>[0]) => new Promise<boolean>((resolve) => action.mutate(body, {
+    onSuccess: () => { ctx.toast(t("dlog.cl.saved")); resolve(true); },
+    onError: (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); resolve(false); }
+  }));
+  const openLines = unansweredLines(log.checklist);
 
   return (
     <>
@@ -96,6 +102,25 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
           </div>
         ) : null}
 
+        {log.checklist.length || d.can.editChecklist ? (
+          <div className="fld-card">
+            <ChecklistBlock
+              t={t}
+              daily
+              big
+              entries={log.checklist}
+              canSet={Boolean(d.can.editChecklist)}
+              canTick={Boolean(d.can.editChecklist)}
+              templates={d.checklistTemplates ?? []}
+              busy={busy}
+              fmtWhen={fmtWhen}
+              onAnswer={(answers) => action.mutateAsync({ action: "tickChecklist", answers }).then(() => true, (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); return false; })}
+              onSetLines={(lines) => runOk({ action: "setChecklist", lines })}
+              onApplyTemplate={(templateId) => runOk({ action: "applyTemplate", templateId })}
+            />
+          </div>
+        ) : null}
+
         <Crews ctx={ctx} d={d} />
         <Photos ctx={ctx} d={d} log={log} />
         {/* A subcontractor gets the header only, without the sections. */}
@@ -105,6 +130,7 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
           confirming ? (
             <div className="fld-card fld-confirm">
               <h4><span><Lock size={16} /> {t("fld.submitTitle")}</span></h4>
+              {openLines.length ? <Note tone="warn">{fmt(t("dlog.cl.blocksSubmit"), { count: openLines.length, names: openLines.slice(0, 3).map((e) => e.text).join(", ") + (openLines.length > 3 ? "…" : "") })}</Note> : null}
               {d.missingCrews.length
                 ? <Note tone="warn">{fmt(t(d.missingCrews.length === 1 ? "dlog.missingCrews1" : "dlog.missingCrews"), { count: d.missingCrews.length, names: d.missingCrews.map((c) => c.companyName).join(", ") })}</Note>
                 : <Note tone="good">{t("dlog.allCrews")}</Note>}
@@ -112,7 +138,7 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
               <span className="fld-muted">{t("dlog.submitNote")}</span>
               <div className="fld-two">
                 <button type="button" className="fld-big fld-secondary fld-big-sm" disabled={busy} onClick={() => setConfirming(false)}>{t("common.cancel")}</button>
-                <button type="button" className="fld-big fld-primary fld-big-sm" disabled={busy}
+                <button type="button" className="fld-big fld-primary fld-big-sm" disabled={busy || openLines.length > 0}
                   onClick={() => run({ action: "submit" }, fmt(t("dlog.submitted"), { date: fmtDay(today) }), () => setConfirming(false))}>
                   {busy ? <Loader2 size={18} className="spin" /> : <Lock size={18} />} {t("dlog.submitLock")}
                 </button>

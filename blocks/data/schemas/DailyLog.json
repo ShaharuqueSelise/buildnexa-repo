@@ -79,6 +79,11 @@
       "isArray": false
     },
     {
+      "name": "checklist",
+      "type": "ChecklistEntry",
+      "isArray": true
+    },
+    {
       "name": "manpowerSummary",
       "type": "ManpowerEntry",
       "isArray": true

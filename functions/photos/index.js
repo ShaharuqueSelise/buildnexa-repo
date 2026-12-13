@@ -12,7 +12,7 @@
 //                                                                    -> { uploads: [{ fileId, previewFileId, thumbFileId, …, ticket }] }
 //   { action: "add", projectId, photos: [upload + ticket + { takenAt?, width?, height?, caption? }],
 //     locationLabel?, tags?, link?: { type: "rfi", id } | { type: "punchItem", id, role: "before" | "after" }
-//                                    | { type: "dailyLog", id } }
+//                                    | { type: "dailyLog", id } | { type: "inspection", id, lineId } }
 //                                                                    -> { photos } (the new ones)
 //   { action: "update", projectId, photoId, version, caption?, locationLabel?, tags? } -> { photos: [photo] }
 //   { action: "tag", projectId, photoIds, add?, remove? }           -> { photos, skipped }
@@ -37,6 +37,12 @@
 //   own company's, the owner once the log is submitted, designers none. A photo on a submitted log
 //   is removed only by the PM or the document controller (the log is a record), and added only by
 //   the PM, as a correction (2026-12-07; the log's history shows it under corrections).
+// - Inspection photos (Inspections Part 5): added to one line of an OPEN inspection by the people
+//   who run it (inspection.run), at most 10 per line; the photo's id is appended to the line
+//   (compare-and-set on the inspection's version). Seen by whoever sees the inspection (functions/
+//   inspections canSee): PM, superintendent and document controller all, a subcontractor its own
+//   company's, the owner signed-off ones, designers none. When the line becomes a punch item the
+//   punch Function moves the photo over as the item's before photo.
 // - The uploader edits caption, location and tags of their own photos; photo.manage (PM, document
 //   controller) edits every photo, and alone sees and restores removed photos.
 // - Remove: photo.manage any photo; the uploader their own, a subcontractor only within 24 h.
@@ -454,7 +460,8 @@ const SEQUENCES = {
   submittal: { prefix: "SUB", targetSchema: "Submittal" },
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
-  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" }
+  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
+  inspection: { prefix: "INS", targetSchema: "Inspection" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -667,6 +674,13 @@ const PROJECT_PERMISSIONS = {
   "punch_item.close": [PM, SUPT],
   "punch_item.update_assigned": [SUB],
   "punch_item.void": [PM], // the creator may also void their own item while it is still open
+  // Inspections (decided 2026-12-13): the PM and the superintendent run them (create, answer, sign
+  // off, re-inspect); the DC reads; a subcontractor reads its company's; the owner signed-off ones.
+  "inspection.view": [PM, SUPT, DC],
+  "inspection.view_own": [SUB],
+  "inspection.view_signed_off": [OWNER],
+  "inspection.run": [PM, SUPT],
+  "inspection.void": [PM],
   // Budget
   "budget.view": [PM],
   "budget.manage": [PM],
@@ -750,6 +764,9 @@ const PHOTO_FIELDS =
 const RFI_FIELDS = "ItemId number subject status isVoided createdByUserId createdByCompanyId ballInCourtUserId assigneeUserIds distributionUserIds";
 const PUNCH_FIELDS = "ItemId number title status isVoided assigneeCompanyId createdByUserId";
 const LOG_FIELDS = "ItemId logDate status duplicateOf";
+const INSP_LINE_FIELDS = "lineId: id section text result note photoIds punchItemId answeredByUserId answeredByName answeredAt";
+const INSP_FIELDS = `ItemId number title status isVoided companyId version lines { ${INSP_LINE_FIELDS} }`;
+const INSP_LINE_PHOTOS = 10;
 
 // ---------- who is asking, on which project ----------
 async function projectContext(db, me, projectId, { write = false } = {}) {
@@ -835,10 +852,23 @@ function seesLogPhoto(p, c) {
   return false;
 }
 
+// ---------- inspections (same rules as functions/inspections canSee) ----------
+function seesInspPhoto(p, c) {
+  if (projectCan(c.role, "inspection.view") || projectCan(c.role, "inspection.run")) return true;
+  const i = c.inspections?.get(p.linkedRecordId);
+  if (!i || i.isVoided || i.status === "void") return false;
+  if (projectCan(c.role, "inspection.view_own") && i.companyId && i.companyId === c.mine.companyId) return true;
+  return projectCan(c.role, "inspection.view_signed_off") && i.status === "signedOff";
+}
+async function loadInspections(db, c, where = {}) {
+  return db.list("Inspection", INSP_FIELDS, c.me.tenantRole, { projectId: c.projectId, ...where }).catch(() => []);
+}
+
 // ---------- which photos the caller sees and may change ----------
 function seesPhoto(p, c) {
   if (p.isVoided && !c.manager) return false;
   if (p.linkedRecordType === "dailyLog") return seesLogPhoto(p, c);
+  if (p.linkedRecordType === "inspection") return seesInspPhoto(p, c);
   if (c.all) return true;
   if (p.uploaderCompanyId && p.uploaderCompanyId === c.mine.companyId) return true;
   if (p.linkedRecordType === "rfi") return Boolean(c.rfiIds?.has(p.linkedRecordId));
@@ -858,7 +888,8 @@ function canRemove(p, c) {
 
 async function prepareVisibility(db, c) {
   // Every role needs the RFI list for the upload dialog; subcontractors also to see linked photos.
-  const [rfis, punch, logs] = await Promise.all([loadRfis(db, c), c.all ? Promise.resolve([]) : loadPunch(db, c), loadLogs(db, c)]);
+  const [rfis, punch, logs, insp] = await Promise.all([loadRfis(db, c), c.all ? Promise.resolve([]) : loadPunch(db, c), loadLogs(db, c), loadInspections(db, c)]);
+  c.inspections = new Map(insp.map((i) => [i.ItemId, i]));
   c.rfiIds = new Set(rfis.map((r) => r.ItemId));
   c.punchIds = new Set(punch.map((i) => i.ItemId));
   c.submittedLogIds = new Set(logs.filter((l) => l.status === "submitted").map((l) => l.ItemId));
@@ -1141,6 +1172,7 @@ async function add(db, me, args) {
 
   let link;
   let logAfterSubmit = false;
+  let inspLine;
   if (args.link && args.link.type === "punchItem") {
     const role = String(args.link.role ?? "");
     if (role !== "before" && role !== "after") throw new Refused("BAD_LINK", "Say whether this is a before or an after photo.");
@@ -1162,8 +1194,18 @@ async function add(db, me, args) {
     }
     logAfterSubmit = log.status !== "draft";
     link = { linkedRecordType: "dailyLog", linkedRecordId: log.ItemId, linkedRecordNumber: log.logDate, linkedRecordLabel: `Daily log ${logDay(log.logDate)}`, linkRole: "general" };
+  } else if (args.link && args.link.type === "inspection") {
+    if (!projectCan(c.role, "inspection.run")) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager add photos to an inspection.");
+    const [insp] = await loadInspections(db, c, { ItemId: String(args.link.id ?? "") });
+    if (!insp || insp.isVoided || insp.status === "void") throw new Refused("NOT_FOUND", "That inspection doesn't exist, or it is void.");
+    if (insp.status !== "open") throw new Refused("SIGNED_OFF", `${insp.number} is signed off and locked.`);
+    const line = inspLines(insp).find((l) => l.id === String(args.link.lineId ?? ""));
+    if (!line) throw new Refused("NOT_FOUND", "That line is no longer on the inspection. Reload it.");
+    if (line.photoIds.length + accepted.length > INSP_LINE_PHOTOS) throw new Refused("TOO_MANY_FILES", `Up to ${INSP_LINE_PHOTOS} photos per line.`);
+    inspLine = line;
+    link = { linkedRecordType: "inspection", linkedRecordId: insp.ItemId, linkedRecordNumber: insp.number, linkedRecordLabel: text(`${insp.title}: ${line.text}`, 120), linkRole: "general" };
   } else if (args.link) {
-    if (args.link.type !== "rfi") throw new Refused("BAD_LINK", "Photos can be linked to RFIs, punch items and daily logs.");
+    if (args.link.type !== "rfi") throw new Refused("BAD_LINK", "Photos can be linked to RFIs, punch items, daily logs and inspections.");
     const rfi = linkable(await loadRfis(db, c)).find((r) => r.ItemId === String(args.link.id ?? ""));
     if (!rfi) throw new Refused("NOT_FOUND", "That RFI doesn't exist, or you can't open it.");
     link = { linkedRecordType: "rfi", linkedRecordId: rfi.ItemId, linkedRecordNumber: rfi.number, linkedRecordLabel: text(rfi.subject, 120), linkRole: "general" };
@@ -1227,6 +1269,22 @@ async function add(db, me, args) {
       summary: `${actorName(c)} added ${plural(added.length, "photo")}${logAfterSubmit ? " after the log was submitted" : ""}`
     });
   }
+  // An inspection line: the new photos' ids go onto the line, and its history says so.
+  if (link?.linkedRecordType === "inspection" && inspLine) {
+    const ids = rows.map((r) => r.ItemId);
+    await addToInspectionLine(db, c, link.linkedRecordId, inspLine.id, ids);
+    if (added.length) {
+      await db.audit(me, {
+        projectId: c.projectId,
+        recordType: "inspection",
+        recordId: link.linkedRecordId,
+        recordNumber: link.linkedRecordNumber,
+        action: "photoAdded",
+        actorName: actorName(c),
+        summary: `${actorName(c)} added ${plural(added.length, "photo")} to "${inspLine.text}" on ${link.linkedRecordNumber}`
+      });
+    }
+  }
   // The punch item's own history says so too ("Anna added an after photo").
   if (added.length && link?.linkedRecordType === "punchItem") {
     await db.audit(me, {
@@ -1241,6 +1299,37 @@ async function add(db, me, args) {
   }
   await prepareVisibility(db, c);
   return { ok: true, photos: await presentMany(db, c, rows), linksExpireAt: expiry() };
+}
+
+// The inspection's lines, cleaned (nested ids are read as lineId, see the firewall note in functions/inspections).
+function inspLines(insp) {
+  return (Array.isArray(insp?.lines) ? insp.lines : []).filter((l) => l && typeof l === "object").map((l) => {
+    const { lineId, ...rest } = l;
+    return { ...rest, id: String(rest.id ?? lineId ?? ""), photoIds: Array.isArray(l.photoIds) ? l.photoIds.filter(Boolean).map(String) : [], answeredAt: l.answeredAt || null };
+  });
+}
+// Appends photo ids to one line, compare-and-set on the inspection's version (three tries). The
+// photos are saved already; if the line can't take them (signed off meanwhile, line gone), they stay
+// in the gallery linked to the inspection and the caller hears why.
+async function addToInspectionLine(db, c, inspectionId, lineId, photoIds) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const [insp] = await loadInspections(db, c, { ItemId: inspectionId });
+    if (!insp || insp.status !== "open" || insp.isVoided) throw new Refused("SIGNED_OFF", "The inspection was signed off meanwhile; the photo is in the gallery but not on the line.");
+    const lines = inspLines(insp);
+    const line = lines.find((l) => l.id === lineId);
+    if (!line) throw new Refused("NOT_FOUND", "That line was removed meanwhile; the photo is in the gallery but not on the line.");
+    const fresh = photoIds.filter((id) => !line.photoIds.includes(id));
+    if (!fresh.length) return;
+    const next = lines.map((l) => (l.id === lineId ? { ...l, photoIds: [...l.photoIds, ...fresh] } : l));
+    const version = Number(insp.version ?? 0);
+    const n = await db.updateWhere("Inspection", { ItemId: { eq: insp.ItemId }, version: { eq: version } }, c.me.tenantRole, {
+      lines: next,
+      version: version + 1,
+      lastChange: { kind: "photoAdded", nonce: crypto.randomUUID(), fromStatus: insp.status, toStatus: insp.status, previousBallUserId: "", actorUserId: c.me.userId, reason: "", before: "", after: "" }
+    });
+    if (n === 1) return;
+  }
+  throw new Refused("STATE_CHANGED", "The inspection is busy; the photo is in the gallery. Try adding it to the line again.");
 }
 
 async function update(db, me, args) {

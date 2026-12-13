@@ -269,8 +269,9 @@ function readExifDate(view: DataView, tiff: number): string | undefined {
 }
 
 // ---------- the upload queue (lives while the app is open) ----------
-/** A photo for a record: an RFI, a punch item's before or after photo, or a daily log (functions/photos add). */
-export type UploadLink = { type: "rfi"; id: string } | { type: "punchItem"; id: string; role: "before" | "after" } | { type: "dailyLog"; id: string };
+/** A photo for a record: an RFI, a punch item's before or after photo, a daily log or an inspection line (functions/photos add). */
+export type UploadLink = { type: "rfi"; id: string } | { type: "punchItem"; id: string; role: "before" | "after" } | { type: "dailyLog"; id: string }
+  | { type: "inspection"; id: string; lineId: string };
 export type UploadOptions = { locationLabel?: string; tags?: string[]; link?: UploadLink };
 
 type Slot = {

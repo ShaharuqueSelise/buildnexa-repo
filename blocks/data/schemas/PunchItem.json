@@ -189,6 +189,21 @@
       "isArray": true
     },
     {
+      "name": "inspectionId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "inspectionLineId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "inspectionNumber",
+      "type": "String",
+      "isArray": false
+    },
+    {
       "name": "notifyPending",
       "type": "Boolean",
       "isArray": false

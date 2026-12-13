@@ -40,9 +40,15 @@ const dtos = {
   // A trade category for punch items (functions/_shared/trades.js): EL Electrical, #f59e0b, active.
   TradeCategory: [...str("code", "name", "colour"), ...bool("isActive")],
   // One line of a punch item's checklist (Block A, Part 2): who ticked it and when.
-  ChecklistEntry: [...str("id", "text"), ...bool("done"), ...id("doneByUserId"), ...str("doneByName"), ...date("doneAt")],
-  // A checklist template the PM keeps in Project settings; `items` are the line texts.
-  ChecklistTemplate: [...str("id", "name"), f("items", "String", true)],
+  // skipped: the daily log's "Not today" answer (2026-12-13).
+  ChecklistEntry: [...str("id", "text"), ...bool("done", "skipped"), ...id("doneByUserId"), ...str("doneByName"), ...date("doneAt")],
+  // A checklist template the PM keeps in Project settings; `items` are the line texts. everyDay: a
+  // daily log template that goes on every new day's log. In inspection templates a line starting
+  // with "#" is a section heading for the lines after it.
+  ChecklistTemplate: [...str("id", "name"), f("items", "String", true), ...bool("everyDay")],
+  // One line of an inspection (Inspections, Part 1): its section, the answer and who gave it.
+  // result: open | pass | fail | na. A failed line needs a note; punchItemId once it became one.
+  InspectionLine: [...str("id", "section", "text", "result", "note"), f("photoIds", "ID", true), ...id("punchItemId", "answeredByUserId"), ...str("answeredByName"), ...date("answeredAt")],
   // A place on the site (Block E, Part 1): level 1 a building, 2 a level, 3 a room or zone; parentCode
   // points one level up ("" for a building). Punch items, RFIs and crew rows carry the code.
   Place: [...str("code", "name", "parentCode"), ...int("level", "sortOrder")],
@@ -53,6 +59,8 @@ const dtos = {
     f("disciplines", "Discipline", true),
     f("trades", "TradeCategory", true), // empty = the default list (trades.js DEFAULT_TRADES)
     f("punchChecklists", "ChecklistTemplate", true), // checklist templates for punch items (none by default)
+    f("dailyLogChecklists", "ChecklistTemplate", true), // checklist templates for daily logs (2026-12-13)
+    f("inspectionTemplates", "ChecklistTemplate", true), // inspection templates (Inspections, Part 1)
     f("places", "Place", true), // the Building › Level › Room tree (Project settings › Places)
     ...str("changeOrderApprover") // owner-viewer | project-manager
   ],
@@ -419,6 +427,9 @@ const entities = {
     // The handover checklist (Block A, Part 2): the GC writes it, the GC and the assigned company tick;
     // the item can't be marked ready or closed while a line is open.
     f("checklist", "ChecklistEntry", true),
+    // Made from a failed inspection line (Inspections): the inspection and the line.
+    ...id("inspectionId", "inspectionLineId"),
+    ...str("inspectionNumber"),
     // Batched "assigned to your company" notice (every 15 minutes, Part 4).
     ...bool("notifyPending"),
     ...date("notifyPendingSince"),
@@ -606,6 +617,7 @@ const entities = {
     f("delays", "DelayEntry", true),
     f("safety", "SafetyObservation", true),
     ...str("notes"),
+    f("checklist", "ChecklistEntry", true), // the day's checklist: each line done or "Not today" (2026-12-13)
     f("manpowerSummary", "ManpowerEntry", true), // every company's crew, frozen at submit
     ...int("totalHeadcount"),
     f("totalHours", "Float"),
@@ -615,6 +627,34 @@ const entities = {
     ...int("correctionCount"),
     ...id("duplicateOf"),
     f("lastChange", "LastChange")
+  ],
+  // Inspections (Part 1, 2026-12-13): a QA or safety walk, run from a template by the PM or the
+  // superintendent; every line pass, fail or N/A; signed off and locked. A re-inspection copies
+  // the failed lines into a new one. Written only by the inspections Function.
+  Inspection: [
+    ...PROJECT,
+    ...str("number"), // INS-004
+    ...int("seq", "version"), // version: +1 on every update, the compare-and-set guard
+    ...str("clientRequestId", "title", "status"), // status: open | signedOff | void
+    ...id("templateId"),
+    ...str("templateName", "placeCode", "location", "trade"),
+    ...id("companyId"), // the company whose work is inspected ("" for a general walk)
+    ...str("companyName"),
+    ...id("sheetId", "pinId"),
+    f("lines", "InspectionLine", true),
+    ...int("passCount", "failCount", "naCount", "openCount"),
+    ...id("createdByUserId"),
+    ...str("createdByName"),
+    ...date("createdAt", "signedOffAt"),
+    ...id("signedOffByUserId"),
+    ...str("signedOffByName", "signOffNote"),
+    ...id("reInspectionOf", "reInspectedById"),
+    ...str("reInspectionOfNumber", "reInspectedByNumber"),
+    f("lastChange", "LastChange"),
+    ...bool("isVoided"),
+    ...date("voidedAt"),
+    ...id("voidedByUserId"),
+    ...str("voidReason", "searchText")
   ],
   // One company's crew and notes for one log (05 §2, option C).
   DailyLogCrew: [
@@ -706,6 +746,9 @@ const access = {
   // history stay Function-only.
   DailyLog: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   DailyLogCrew: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Inspections: the company's own staff may read them straight from the gateway; subcontractors
+  // (their company's) and owners (signed off only) read through the inspections Function.
+  Inspection: { view: [STAFF, ADMIN, SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Own settings, read and saved through the projects Function (the caller's id from their token).
   NotificationPreference: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Reports: only through the reports Function (builder, recipients and the PM).

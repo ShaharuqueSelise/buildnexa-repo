@@ -226,3 +226,27 @@ textarea.fld-input { min-height: 84px; }
 .fld-row-on { background: hsl(var(--m-blue-bg) / .5); }
 .fld-link-icon { align-items: center; background: hsl(var(--secondary)); border-radius: 10px; color: hsl(var(--primary)); display: grid; flex: none; height: 38px; justify-items: center; width: 38px; }
 .fld-link-row { min-height: 56px; }
+
+/* ---------- Inspections (FieldInspections.tsx); the line rows are the desktop's (m-insp-*) ---------- */
+.fld-insp-where { margin: 0 0 8px; }
+.fld-insp-progress { align-items: center; display: flex; gap: 10px; justify-content: space-between; margin-bottom: 12px; }
+.fld-insp-progress .m-insp-progress { flex: 1; }
+.fld-insp-section h3 { align-items: baseline; display: flex; font-size: 13px; gap: 8px; letter-spacing: .04em; margin: 6px 2px 8px; text-transform: uppercase; }
+.fld-insp-section h3 small { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.fld-insp .m-insp-lines { margin: 0 0 14px; padding: 0; }
+.fld-insp .m-insp-line { padding: 12px 12px 12px 10px; }
+.fld-insp .m-insp-line-main { align-items: stretch; flex-direction: column; gap: 10px; }
+.fld-insp .m-insp-line-text > span:first-child { font-size: 15px; font-weight: 600; }
+.fld-insp .m-insp-choices { display: grid; gap: 6px; grid-template-columns: 1fr 1fr 1fr 48px; }
+.fld-insp .m-insp-choice { font-size: 14.5px; height: 48px; justify-content: center; }
+.fld-insp .m-insp-notebtn { margin-left: 0; }
+.fld-insp .m-insp-note-edit textarea { font-size: 16px; }
+.fld-insp .m-insp-note-edit .m-btn { min-height: 44px; }
+.fld-chip-on { background: hsl(var(--primary) / .1); border-color: hsl(var(--primary)); }
+.fld-inline-b { display: inline; font-size: 12px; }
+.fld-insp .m-insp-line-main > .m-badge { align-self: flex-start; }
+.fld-insp .m-insp-choices-photo { gap: 5px; grid-template-columns: repeat(3, minmax(0, 1fr)) 40px 40px; }
+.fld-insp .m-insp-choices-photo .m-insp-choice { min-width: 0; padding-left: 4px; padding-right: 4px; }
+.fld-insp .m-insp-photo { height: 76px; width: 76px; }
+.fld-insp .m-insp-punchform .m-input, .fld-insp .m-insp-punchform .m-select { font-size: 16px; min-height: 44px; }
+.fld-insp .m-insp-punch, .fld-insp .m-insp-makepunch { min-height: 40px; }

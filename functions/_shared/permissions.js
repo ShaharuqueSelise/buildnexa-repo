@@ -92,6 +92,13 @@ const PROJECT_PERMISSIONS = {
   "punch_item.close": [PM, SUPT],
   "punch_item.update_assigned": [SUB],
   "punch_item.void": [PM], // the creator may also void their own item while it is still open
+  // Inspections (decided 2026-12-13): the PM and the superintendent run them (create, answer, sign
+  // off, re-inspect); the DC reads; a subcontractor reads its company's; the owner signed-off ones.
+  "inspection.view": [PM, SUPT, DC],
+  "inspection.view_own": [SUB],
+  "inspection.view_signed_off": [OWNER],
+  "inspection.run": [PM, SUPT],
+  "inspection.void": [PM],
   // Budget
   "budget.view": [PM],
   "budget.manage": [PM],

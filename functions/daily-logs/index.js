@@ -22,6 +22,15 @@
 //       notify: false skips the "log corrected" bell + email (the app's correction mode tells the
 //       submitter once, on its first saved change, not on every card).
 //   { action: "remind", projectId, date, companyId }   -> detail + reminded (GC, draft, a sub with no crew yet)
+//   { action: "setChecklist", projectId, date, lines: [{ id?, text }] }   -> detail (GC, draft: the whole list)
+//   { action: "applyTemplate", projectId, date, templateId }             -> detail (GC, draft)
+//   { action: "tickChecklist", projectId, date, answers: [{ entryId, state }] } -> detail (GC, draft)
+//       state: "done" | "skipped" ("Not today") | "open"; one call saves several taps.
+// Checklists (decided 2026-12-13): `checklist` on the log is a list of { id, text, done, skipped,
+// doneByUserId, doneByName, doneAt }. Templates live in Project.settings.dailyLogChecklists (projects
+// Function); those marked everyDay are put on each new day's log when it is created. Only the PM and
+// the superintendent write and answer lines; everyone who sees the log sees the list. submit refuses
+// with CHECKLIST_OPEN while a line is neither done nor "Not today". A submitted list is fixed.
 // detail = { date, today, role, archived, log, crews, companies, missingCrews, remindedAt, can, history, photos }.
 // submit and correct also answer `notified` ({ bell, email, failed }): who was told (part 5).
 // Photos are added through the photos Function (link { type: "dailyLog", id }); `can.addPhotos` says when.
@@ -455,7 +464,8 @@ const SEQUENCES = {
   submittal: { prefix: "SUB", targetSchema: "Submittal" },
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
-  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" }
+  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
+  inspection: { prefix: "INS", targetSchema: "Inspection" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -668,6 +678,13 @@ const PROJECT_PERMISSIONS = {
   "punch_item.close": [PM, SUPT],
   "punch_item.update_assigned": [SUB],
   "punch_item.void": [PM], // the creator may also void their own item while it is still open
+  // Inspections (decided 2026-12-13): the PM and the superintendent run them (create, answer, sign
+  // off, re-inspect); the DC reads; a subcontractor reads its company's; the owner signed-off ones.
+  "inspection.view": [PM, SUPT, DC],
+  "inspection.view_own": [SUB],
+  "inspection.view_signed_off": [OWNER],
+  "inspection.run": [PM, SUPT],
+  "inspection.void": [PM],
   // Budget
   "budget.view": [PM],
   "budget.manage": [PM],
@@ -757,7 +774,9 @@ const LOG_FIELDS = [
   `weatherOverride { ${WEATHER_FIELDS} }`,
   ...ROW_SECTIONS.map((s) => ROWS(s, ROW_FIELDS[s])),
   `manpowerSummary { companyId companyName ${ROW_FIELDS.manpower.join(" ")} }`,
-  "totalHeadcount totalHours createdAt createdByUserId submittedAt submittedByUserId submittedByName correctionCount duplicateOf"
+  "totalHeadcount totalHours createdAt createdByUserId submittedAt submittedByUserId submittedByName correctionCount duplicateOf",
+  // The nested id is read under another name: the Blocks firewall refuses "{ id text" in a request.
+  "checklist { entryId: id text done skipped doneByUserId doneByName doneAt }"
 ].join(" ");
 const CREW_FIELDS = `ItemId CreatedDate projectId dailyLogId logDate companyId companyName status version ${ROWS("manpower", ROW_FIELDS.manpower)} notes lastEditedByUserId lastEditedByName lastEditedAt duplicateOf`;
 const MONTH_FIELDS = `ItemId CreatedDate logDate status isWorkingDay totalHeadcount correctionCount duplicateOf weather { condition } weatherOverride { source condition }`;
@@ -906,7 +925,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
   const id = String(projectId ?? "");
   if (!id) throw new Refused("NOT_FOUND", "Choose a project first.");
   const [projects, team] = await Promise.all([
-    db.list("Project", `ItemId number name status timezone address { city country } settings { ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
+    db.list("Project", `ItemId number name status timezone address { city country } settings { dailyLogChecklists { templateId: id name items everyDay } ${PLACES_FIELDS} }`, me.tenantRole, { ItemId: id }),
     db.list("ProjectMember", TEAM_FIELDS, me.tenantRole, { projectId: id })
   ]);
   const project = projects[0];
@@ -927,6 +946,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     archived,
     today: todayIn(project.timezone),
     sitePlaces: sitePlacesOf(project.settings),
+    templates: templatesOf(project.settings),
     seesAll: projectCan(role, "daily_log.view"),
     seesSubmitted: projectCan(role, "daily_log.view_submitted"),
     writer: projectCan(role, "daily_log.create"),
@@ -952,7 +972,8 @@ function crewCompanies(c) {
 // ---------- reading ----------
 async function loadLog(db, c, date) {
   const rows = await db.list("DailyLog", LOG_FIELDS, c.me.tenantRole, { projectId: c.projectId, logDate: date });
-  return first(rows.filter((r) => !r.duplicateOf)) ?? null;
+  const log = first(rows.filter((r) => !r.duplicateOf)) ?? null;
+  return log && Array.isArray(log.checklist) ? { ...log, checklist: log.checklist.map((e) => (e && typeof e === "object" ? { ...e, id: e.id ?? e.entryId } : e)) } : log;
 }
 async function loadCrews(db, c, log) {
   const rows = await db.list("DailyLogCrew", CREW_FIELDS, c.me.tenantRole, { projectId: c.projectId, dailyLogId: log.ItemId });
@@ -973,6 +994,56 @@ async function loadHistory(db, c, log) {
 const isSubmitted = (log) => log?.status === "submitted";
 const fullView = (c, log) => c.seesAll || (c.seesSubmitted && isSubmitted(log));
 const effectiveWeather = (log) => (log.weatherOverride?.source === "manual" ? log.weatherOverride : log.weather?.source ? log.weather : null);
+
+// ---------- the checklist ----------
+// The same limits as src/lib/checklists.ts and the punch Function.
+const CHECKLIST_MAX_LINES = 30;
+const CHECKLIST_LINE_MAX = 120;
+// The stored list, cleaned: Blocks returns null for an unset array and may add nulls.
+function checklistOf(log) {
+  return (Array.isArray(log?.checklist) ? log.checklist : []).filter((e) => e && typeof e.text === "string" && e.text.trim()).map((e) => ({
+    id: String(e.id || ""),
+    text: String(e.text),
+    done: e.done === true,
+    skipped: e.done !== true && e.skipped === true,
+    doneByUserId: e.doneByUserId ?? "",
+    doneByName: e.doneByName ?? "",
+    doneAt: e.doneAt ?? ""
+  }));
+}
+// What the gateway stores: doneAt is a DateTime or null, never "".
+const storable = (e) => ({ id: e.id, text: e.text, done: !!e.done, skipped: !e.done && !!e.skipped, doneByUserId: e.doneByUserId || "", doneByName: e.doneByName || "", doneAt: e.doneAt || null });
+const unanswered = (log) => checklistOf(log).filter((e) => !e.done && !e.skipped);
+const newLine = (text) => ({ id: crypto.randomUUID(), text, done: false, skipped: false, doneByUserId: "", doneByName: "", doneAt: null });
+
+// The daily log templates the PM keeps in Project settings (projects Function), cleaned.
+function templatesOf(settings) {
+  const raw = Array.isArray(settings?.dailyLogChecklists) ? settings.dailyLogChecklists : [];
+  return raw
+    .map((tp) => (tp && typeof tp === "object" ? { ...tp, id: tp.id ?? tp.templateId } : null))
+    .filter((tp) => tp && tp.id && tp.name)
+    .map((tp) => ({ id: String(tp.id), name: String(tp.name), items: (Array.isArray(tp.items) ? tp.items : []).map(String).filter(Boolean), everyDay: tp.everyDay === true }))
+    .filter((tp) => tp.items.length);
+}
+// The lines of the everyDay templates, once each, for a new day's log.
+function everyDayLines(c) {
+  const seen = new Set();
+  const out = [];
+  for (const tp of c.templates.filter((x) => x.everyDay)) {
+    for (const text of tp.items) {
+      if (seen.has(text.toLowerCase()) || out.length >= CHECKLIST_MAX_LINES) continue;
+      seen.add(text.toLowerCase());
+      out.push(storable(newLine(text)));
+    }
+  }
+  return out;
+}
+function lineText(raw) {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!text) throw new Refused("BAD_CHECKLIST", "A checklist line needs some text.");
+  if (text.length > CHECKLIST_LINE_MAX) throw new Refused("BAD_CHECKLIST", `A checklist line is up to ${CHECKLIST_LINE_MAX} characters.`);
+  return text;
+}
 
 // ---------- weather: Open-Meteo through two Blocks Proxies ----------
 // The proxies keep the provider's address on the server, one endpoint each (called on the proxy's
@@ -1105,7 +1176,8 @@ function presentLog(c, log) {
     siteConditions: log.siteConditions || "",
     submittedAt: log.submittedAt || "",
     submittedByName: log.submittedByName || "",
-    correctionCount: Number(log.correctionCount ?? 0)
+    correctionCount: Number(log.correctionCount ?? 0),
+    checklist: checklistOf(log)
   };
   if (!fullView(c, log)) return header;
   return {
@@ -1134,7 +1206,10 @@ function abilities(c, log, date) {
     addPhotos: open && draft && (c.writer || c.crewOwn),
     correct: open && isSubmitted(log) && c.corrector,
     // Remind a subcontractor who hasn't added their crew (bell + email).
-    remind: open && draft && c.writer
+    remind: open && draft && c.writer,
+    // The checklist: the PM and the superintendent, on a draft (decided 2026-12-13).
+    editChecklist: open && draft && c.writer,
+    checklistOpen: log ? unanswered(log).length : 0
   };
 }
 
@@ -1163,6 +1238,7 @@ async function detail(db, c, date, known) {
     remindedAt: c.writer ? remindersOf(history) : {},
     history,
     photos,
+    checklistTemplates: c.writer ? c.templates.map(({ id, name, items }) => ({ id, name, items })) : [],
     can: abilities(c, log, date)
   };
 }
@@ -1354,6 +1430,7 @@ async function ensureLog(db, c, date, ctx) {
     createdAt: now,
     createdByUserId: c.me.userId,
     correctionCount: 0,
+    checklist: everyDayLines(c),
     lastChange: { kind: "created", nonce: crypto.randomUUID(), fromStatus: "", toStatus: "draft", previousBallUserId: "", actorUserId: c.me.userId, reason: "", before: "", after: "" }
   };
   const itemId = await db.insert("DailyLog", row);
@@ -1437,6 +1514,99 @@ async function saveSection(db, me, args) {
     }
   }
   throw new Refused("STATE_CHANGED", "The log is busy. Please try again.");
+}
+
+// ---------- the checklist: set, apply a template, answer a line ----------
+// Every change re-reads the log and retries when another card saved in between (as saveSection).
+async function changeChecklist(db, me, args, change) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const date = validDate(args.date);
+  if (!c.writer) throw new Refused("NOT_ALLOWED", "Only the superintendent and the project manager keep the daily log checklist.");
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const log = await loadLog(db, c, date);
+    if (!log) throw new Refused("NO_LOG", "There is no log for this day yet.");
+    if (log.status !== "draft") throw new Refused("LOG_SUBMITTED", `The log for ${niceDate(date)} is submitted; its checklist is fixed.`);
+    const before = checklistOf(log);
+    const out = change(c, before);
+    if (!out) return detail(db, c, date, log);
+    try {
+      const saved = await saveLog(db, c, log, { checklist: out.next.map(storable) }, "checklist");
+      await history(db, c, saved, out.action, out.summary);
+      return detail(db, c, date, saved);
+    } catch (error) {
+      if (!(error instanceof Refused && error.code === "STATE_CHANGED") || attempt === 3) throw error;
+    }
+  }
+  throw new Refused("STATE_CHANGED", "The log is busy. Please try again.");
+}
+
+// The whole list: lines keep their id (and their answer) when they come back, new ones get one.
+function setChecklist(db, me, args) {
+  if (!Array.isArray(args.lines)) throw new Refused("BAD_CHECKLIST", "Send the checklist as a list of lines.");
+  if (args.lines.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Up to ${CHECKLIST_MAX_LINES} lines per checklist.`);
+  return changeChecklist(db, me, args, (c, before) => {
+    const current = new Map(before.map((e) => [e.id, e]));
+    const seen = new Set();
+    const next = [];
+    for (const raw of args.lines) {
+      const text = lineText(typeof raw === "string" ? raw : raw?.text);
+      if (seen.has(text.toLowerCase())) continue;
+      seen.add(text.toLowerCase());
+      const kept = raw && typeof raw === "object" && raw.id ? current.get(String(raw.id)) : undefined;
+      next.push(kept ? { ...kept, text } : newLine(text));
+    }
+    if (JSON.stringify(next.map(storable)) === JSON.stringify(before.map(storable))) return null;
+    const summary = next.length ? `${actor(c)} set the checklist: ${plural(next.length, "line")}` : `${actor(c)} removed the checklist`;
+    return { next, action: "checklistSet", summary };
+  });
+}
+
+// Appends a template's lines (those not on the list yet).
+function applyTemplate(db, me, args) {
+  return changeChecklist(db, me, args, (c, before) => {
+    const template = c.templates.find((tp) => tp.id === String(args.templateId ?? ""));
+    if (!template) throw new Refused("NOT_FOUND", "That checklist template is not in this project's settings.");
+    const have = new Set(before.map((e) => e.text.toLowerCase()));
+    const added = template.items.filter((text) => !have.has(text.toLowerCase())).map(newLine);
+    if (!added.length) throw new Refused("NOTHING_TO_ADD", `Every line of "${template.name}" is on this log already.`);
+    const next = [...before, ...added];
+    if (next.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Up to ${CHECKLIST_MAX_LINES} lines per checklist; "${template.name}" would make ${next.length}.`);
+    return { next, action: "checklistSet", summary: `${actor(c)} added the "${template.name}" checklist (${plural(added.length, "line")})` };
+  });
+}
+
+// Done, "Not today" or back to open; who and when are kept for the first two. The app sends the
+// taps of a moment together: answers: [{ entryId, state }] (one { entryId, state } still works).
+const CHECK_STATES = ["done", "skipped", "open"];
+const VERB = { done: "ticked", skipped: "marked as not today", open: "reopened" };
+function tickChecklist(db, me, args) {
+  const raw = Array.isArray(args.answers) ? args.answers : [{ entryId: args.entryId, state: args.state }];
+  if (!raw.length || raw.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", "Send between 1 and 30 answers.");
+  const answers = new Map();
+  for (const a of raw) {
+    const state = String(a?.state ?? "");
+    if (!CHECK_STATES.includes(state)) throw new Refused("BAD_CHECKLIST", "Answer a line with done, not today or open.");
+    answers.set(String(a?.entryId ?? ""), state); // the last answer for a line wins
+  }
+  return changeChecklist(db, me, args, (c, list) => {
+    for (const id of answers.keys()) if (!list.some((e) => e.id === id)) throw new Refused("NOT_FOUND", "A checklist line is gone; the list has been reloaded.");
+    const now = new Date().toISOString();
+    const changed = [];
+    const next = list.map((e) => {
+      const state = answers.get(e.id);
+      const was = e.done ? "done" : e.skipped ? "skipped" : "open";
+      if (!state || state === was) return e;
+      changed.push({ text: e.text, state });
+      const answered = state !== "open";
+      return { ...e, done: state === "done", skipped: state === "skipped", doneByUserId: answered ? c.me.userId : "", doneByName: answered ? actor(c) : "", doneAt: answered ? now : null };
+    });
+    if (!changed.length) return null;
+    const left = next.filter((e) => !e.done && !e.skipped).length;
+    const what = changed.length === 1
+      ? `${VERB[changed[0].state]} "${changed[0].text}"`
+      : CHECK_STATES.map((st) => [st, changed.filter((x) => x.state === st).length]).filter(([, n]) => n).map(([st, n]) => `${VERB[st]} ${plural(n, "line")}`).join(", ");
+    return { next, action: "checklistTicked", summary: `${actor(c)} ${what}${!left ? " (checklist complete)" : ""}` };
+  });
 }
 
 // Which company's crew the caller may write: their own (subcontractors), any on the team (GC).
@@ -1594,6 +1764,12 @@ async function submit(db, me, args, ctx) {
   if (!log) throw new Refused("NO_LOG", "There is no log for this day yet.");
   if (log.status !== "draft") throw new Refused("INVALID_TRANSITION", `The log for ${niceDate(date)} is already submitted.`);
   if (date > c.today) throw new Refused("FUTURE_DATE", "A day can be submitted once it has started.");
+  const open = unanswered(log);
+  if (open.length) {
+    const all = checklistOf(log).length;
+    const names = open.slice(0, 3).map((e) => e.text).join(", ") + (open.length > 3 ? ", …" : "");
+    throw new Refused("CHECKLIST_OPEN", `The log for ${niceDate(date)} can't be submitted yet: ${open.length} of ${all} checklist lines are neither done nor marked "Not today" (${names}).`);
+  }
   const crews = await loadCrews(db, c, log);
   // Crews first, the log last: if this stops half way, the log is still a draft and the next
   // submit locks them again.
@@ -1885,6 +2061,9 @@ export default async function handler(input, ctx) {
     submit: (args, { ctx, db, me }) => submit(db, me, args, ctx),
     refreshWeather: (args, { ctx, db, me }) => refreshWeather(db, me, args, ctx),
     correct: (args, { db, me }) => correct(db, me, args),
-    remind: (args, { db, me }) => remind(db, me, args)
+    remind: (args, { db, me }) => remind(db, me, args),
+    setChecklist: (args, { db, me }) => setChecklist(db, me, args),
+    applyTemplate: (args, { db, me }) => applyTemplate(db, me, args),
+    tickChecklist: (args, { db, me }) => tickChecklist(db, me, args)
   });
 }

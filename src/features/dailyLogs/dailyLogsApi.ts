@@ -21,6 +21,7 @@ import type { QueueItem } from "../photos/photosApi";
 import { useWorkspace } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { deviceTimeZone } from "../../lib/region";
+import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
 
 export type LogStatus = "draft" | "submitted";
 export type DayStatus = LogStatus | "pending";
@@ -87,6 +88,8 @@ export type LogView = {
   manpowerSummary?: (ManpowerRow & { companyId: string; companyName: string })[];
   totalHeadcount?: number;
   totalHours?: number;
+  /** The day's checklist (everyone who sees the log sees it; only the PM and superintendent answer it). */
+  checklist: ChecklistEntry[];
 };
 
 export type Crew = {
@@ -107,7 +110,11 @@ export type CrewCompany = { companyId: string; companyName: string; own: boolean
 
 export type LogHistory = { id: string; action: string; actorName?: string; at: string; summary?: string; reason?: string; before?: unknown; after?: unknown };
 
-export type LogCan = { open: boolean; editSections: boolean; editAnyCrew: boolean; editOwnCrew: boolean; submit: boolean; correct: boolean; addPhotos: boolean; remind?: boolean };
+export type LogCan = { open: boolean; editSections: boolean; editAnyCrew: boolean; editOwnCrew: boolean; submit: boolean; correct: boolean; addPhotos: boolean; remind?: boolean;
+  /** Write and answer the checklist (PM and superintendent, draft). */
+  editChecklist?: boolean;
+  /** Lines neither done nor "Not today": submit is refused while any is left. */
+  checklistOpen?: number };
 /** Who was told about a submit, correction or reminder (bell and email counts; failures in `failed`). */
 export type Notified = { bell: number; email: number; failed: string[] };
 
@@ -135,6 +142,8 @@ export type LogDetail = {
   history: LogHistory[];
   photos: LogPhoto[];
   can: LogCan;
+  /** The project's daily log checklist templates (the PM and the superintendent only). */
+  checklistTemplates?: ChecklistTemplate[];
   /** Only in the answer to submit and correct. */
   notified?: Notified;
   /** Only in the answer to applyVoice: companies whose crew could not be added (changed meanwhile). */
@@ -167,7 +176,9 @@ const LOG_FIELDS = [
   `weatherOverride { ${WEATHER_FIELDS} }`,
   ...ROW_SECTIONS.map((s) => ROWS(s, ROW_FIELDS[s])),
   `manpowerSummary { companyId companyName ${ROW_FIELDS.manpower.join(" ")} }`,
-  "totalHeadcount totalHours submittedAt submittedByName correctionCount duplicateOf"
+  "totalHeadcount totalHours submittedAt submittedByName correctionCount duplicateOf",
+  // Aliased: the Blocks firewall refuses "{ id text" in a request.
+  "checklist { entryId: id text done skipped doneByUserId doneByName doneAt }"
 ].join(" ");
 const CREW_FIELDS = `ItemId CreatedDate projectId dailyLogId logDate companyId companyName status version ${ROWS("manpower", ROW_FIELDS.manpower)} notes lastEditedByName lastEditedAt duplicateOf`;
 const MONTH_QUERY = `query logMonth($input: DynamicQueryInput) { getDailyLogs(input: $input) { items { ${MONTH_FIELDS} } } }`;
@@ -200,6 +211,7 @@ type StoredLog = {
   submittedByName?: string;
   correctionCount?: number;
   duplicateOf?: string;
+  checklist?: (Partial<ChecklistEntry> & { entryId?: string })[] | null;
 };
 type StoredCrew = {
   ItemId: string;
@@ -239,6 +251,13 @@ const first = <T extends { CreatedDate?: string; ItemId: string }>(rows: T[]): T
   [...rows].sort((a, b) => String(a.CreatedDate ?? "").localeCompare(String(b.CreatedDate ?? "")) || a.ItemId.localeCompare(b.ItemId))[0];
 const rowsOf = <T,>(rows: T[] | null | undefined): T[] => (Array.isArray(rows) ? rows : []);
 // `totalsOf` (exported below) sums a crew's headcount and hours, as the Function does.
+/** The stored checklist, cleaned as the Function's checklistOf does. */
+const checklistOf = (log: StoredLog): ChecklistEntry[] =>
+  rowsOf(log.checklist)
+    .filter((e) => e && typeof e.text === "string" && e.text.trim())
+    .map((e) => ({ id: String(e.id ?? e.entryId ?? ""), text: String(e.text), done: e.done === true, skipped: e.done !== true && e.skipped === true, doneByUserId: e.doneByUserId ?? "", doneByName: e.doneByName ?? "", doneAt: e.doneAt ?? "" }));
+/** Lines neither done nor "Not today". */
+export const unansweredLines = (list: readonly ChecklistEntry[] | undefined) => (list ?? []).filter((e) => !e.done && !e.skipped);
 const effectiveWeather = (log: StoredLog): Weather | null => (log.weatherOverride?.source === "manual" ? log.weatherOverride : log.weather?.source ? log.weather : null);
 
 type StaffContext = { role: string; project: ProjectRow; team: TeamRow[]; myUserId: string };
@@ -277,7 +296,8 @@ function presentLog(log: StoredLog): LogView {
     notes: log.notes || "",
     manpowerSummary: rowsOf(log.manpowerSummary),
     totalHeadcount: Number(log.totalHeadcount ?? 0),
-    totalHours: Number(log.totalHours ?? 0)
+    totalHours: Number(log.totalHours ?? 0),
+    checklist: checklistOf(log)
   };
 }
 
@@ -311,7 +331,9 @@ function abilities(c: StaffContext, today: string, log: LogView | null, date: st
     submit: open && draft && writer,
     addPhotos: open && draft && writer,
     correct: open && log?.status === "submitted" && corrector,
-    remind: open && draft && writer
+    remind: open && draft && writer,
+    editChecklist: open && draft && writer,
+    checklistOpen: unansweredLines(log?.checklist).length
   };
 }
 
@@ -390,6 +412,7 @@ function mergeDay(rows: DayRows, c: StaffContext, date: string, fn: LogDetail | 
     remindedAt: fn?.remindedAt ?? {},
     history: fn?.history ?? [],
     photos: fn?.photos ?? [],
+    checklistTemplates: fn?.checklistTemplates ?? [],
     can: abilities(c, today, log, date)
   };
 }
@@ -463,7 +486,10 @@ export type LogAction =
   | { action: "submit" }
   | { action: "refreshWeather" }
   | { action: "correct"; reason: string; section?: SectionKey; value?: unknown; crewCompanyId?: string; manpower?: ManpowerRow[]; notes?: string; notify?: boolean }
-  | { action: "remind"; companyId: string };
+  | { action: "remind"; companyId: string }
+  | { action: "setChecklist"; lines: { id?: string; text: string }[] }
+  | { action: "applyTemplate"; templateId: string }
+  | { action: "tickChecklist"; answers: { entryId: string; state: "done" | "skipped" | "open" }[] };
 
 /** Runs one action on the day; the answer (the day's full detail) replaces the cached copy. */
 export function useLogAction(projectId?: string, date?: string) {

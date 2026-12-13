@@ -322,6 +322,9 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           {[placeLabel(p.placeCode, p.location, placesOf(list.data?.places)), p.assigneeCompanyName].filter(Boolean).join(" · ")}{p.placeCode || p.location || p.assigneeCompanyName ? " · " : ""}
           <DueLabel due={p.dueDate} done={!PUNCH_ACTIVE.includes(p.status)} today={d.today} t={t} />
         </div>
+        {p.inspectionId && p.inspectionNumber ? (
+          <button type="button" className="m-link m-small fld-inline-b" onClick={() => ctx.open({ kind: "insp", id: p.inspectionId ?? "" })}>{fmt(t("punch.fromInspection"), { number: p.inspectionNumber })}</button>
+        ) : null}
         {p.status === "inProgress" && p.lastRejectReason ? <Note tone="warn"><b>{t("punch.sentBackBecause")}</b> {p.lastRejectReason}</Note> : null}
 
         <div className="fld-photos">
@@ -346,7 +349,7 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           busy={busy}
           big
           fmtWhen={fmtWhen}
-          onTick={(e, done) => void run({ action: "tickChecklist", itemId: p.ItemId, entryId: e.id, done }, fmt(t(done ? "punch.checklistTicked" : "punch.checklistUnticked"), { number: p.number }))}
+          onAnswer={(answers) => action.mutateAsync({ action: "tickChecklist", itemId: p.ItemId, answers: answers.map((a) => ({ entryId: a.entryId, done: a.state === "done" })) }).then(() => true, (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); return false; })}
           onSetLines={(lines) => run({ action: "setChecklist", itemId: p.ItemId, lines }, fmt(t("punch.checklistSaved"), { number: p.number }))}
           onApplyTemplate={(templateId) => run({ action: "applyTemplate", itemId: p.ItemId, templateId }, fmt(t("punch.checklistSaved"), { number: p.number }))}
         />

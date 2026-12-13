@@ -8,7 +8,8 @@
 //   { action: "get", projectId, itemId }                -> detail
 //   { action: "create", projectId, clientRequestId, title, description?, assigneeCompanyId,
 //     assigneeUserId?, priority?, dueDate?, location?, placeCode?, trade?, withPhoto?,
-//     pin?: { sheetId, revisionIndex, x, y } }          -> detail (+ created: true | false)
+//     pin?: { sheetId, revisionIndex, x, y }, inspection?: { inspectionId, lineId } }
+//                                                       -> detail (+ created: true | false)
 //   { action: "edit", projectId, itemId, version?, changes: { title?, description?, location?, placeCode?,
 //     priority?, dueDate?, trade? } }                   -> detail
 //   { action: "reassign", projectId, itemId, assigneeCompanyId, assigneeUserId? } -> detail
@@ -17,7 +18,7 @@
 //   { action: "comment", projectId, itemId, body }                                -> detail
 //   { action: "setChecklist", projectId, itemId, lines: [{ id?, text }] }          -> detail  (GC: the whole list)
 //   { action: "applyTemplate", projectId, itemId, templateId }                     -> detail  (GC: appends a template's lines)
-//   { action: "tickChecklist", projectId, itemId, entryId, done }                  -> detail  (GC or the assigned company)
+//   { action: "tickChecklist", projectId, itemId, answers: [{ entryId, done }] }   -> detail  (GC or the assigned company; several taps per call)
 //   { action: "bulk", projectId, itemIds (1..50), op: "reassign" | "setDue" | "start" | "markReady" |
 //     "close" | "void", assigneeCompanyId?, assigneeUserId?, dueDate?, reason? }
 //                                                       -> { updated: [itemId], rejected: [{ itemId, number, code, error }] }
@@ -50,7 +51,13 @@
 //   item goes back to In progress and needs a NEW after photo.
 // - Void: the PM, or the creator while the item is still open, with a reason.
 // Photos are Photo records linked to the item (linkRole before | after), added through the photos
-// Function (part 2); this Function only reads them.
+// Function (part 2); this Function only reads them, except below.
+// From an inspection (Inspections Part 5): create with `inspection: { inspectionId, lineId }` makes
+// an item from a FAILED line of an inspection that is not void (open or signed off), once per line.
+// Title, description, place, location, trade and company default to the line's text and note and the
+// inspection's; no photo or pin is needed, but it needs a place or a location. The line's photos are
+// moved over as the item's before photos, the item keeps inspectionId / inspectionLineId /
+// inspectionNumber, and the item's number is written onto the line (compare-and-set, three tries).
 // Ball in court: open / in progress -> the assigned person (or the company's first field user);
 // ready for review -> the verifier (the creator while they are still a PM or superintendent on the
 // project, else the first project manager); closed / void -> nobody.
@@ -472,7 +479,8 @@ const SEQUENCES = {
   submittal: { prefix: "SUB", targetSchema: "Submittal" },
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
-  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" }
+  changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
+  inspection: { prefix: "INS", targetSchema: "Inspection" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -685,6 +693,13 @@ const PROJECT_PERMISSIONS = {
   "punch_item.close": [PM, SUPT],
   "punch_item.update_assigned": [SUB],
   "punch_item.void": [PM], // the creator may also void their own item while it is still open
+  // Inspections (decided 2026-12-13): the PM and the superintendent run them (create, answer, sign
+  // off, re-inspect); the DC reads; a subcontractor reads its company's; the owner signed-off ones.
+  "inspection.view": [PM, SUPT, DC],
+  "inspection.view_own": [SUB],
+  "inspection.view_signed_off": [OWNER],
+  "inspection.run": [PM, SUPT],
+  "inspection.void": [PM],
   // Budget
   "budget.view": [PM],
   "budget.manage": [PM],
@@ -836,7 +851,10 @@ const ITEM_FIELDS =
   "assigneeCompanyId assigneeUserId assigneeCompanyName assigneeName ballInCourtUserId ballInCourtName ballInCourtRole " +
   "createdByUserId createdByCompanyId createdByName createdAt startedAt readyAt closedAt readyByUserId closedByUserId " +
   "reopenCount lastRejectReason afterPhotoSince photoExpected sheetId pinId notifyPending notifyPendingSince " +
-  "checklist { entryId: id text done doneByUserId doneByName doneAt } isVoided voidedAt voidedByUserId voidReason";
+  "checklist { entryId: id text done doneByUserId doneByName doneAt } isVoided voidedAt voidedByUserId voidReason " +
+  "inspectionId inspectionLineId inspectionNumber";
+const INSP_LINE_FIELDS = "lineId: id section text result note photoIds punchItemId answeredByUserId answeredByName answeredAt";
+const INSP_FIELDS = `ItemId number title status isVoided version placeCode location trade companyId lines { ${INSP_LINE_FIELDS} }`;
 // Since 9 Dec 2026 the firewall in front of the Blocks gateway answers 403 when the query text has a
 // brace followed by `id` and another field (web/docs/BLOCKS_GATEWAY_NESTED_ID_403.md). Nested ids are read
 // under another name (`templateId: id`, `entryId: id`) and renamed back here, so the rest is unchanged.
@@ -1650,18 +1668,24 @@ async function create(db, me, args, mode = {}) {
   const earlier = await db.list("PunchItem", "ItemId", me.tenantRole, { projectId: c.projectId, clientRequestId });
   if (earlier[0]) return { ...(await detail(db, c, earlier[0].ItemId)), created: false };
 
-  const v = itemInput(args, {}, c);
-  const who = assignment(c, args.assigneeCompanyId, args.assigneeUserId);
+  const from = args.inspection ? await failedLine(db, c, args.inspection) : undefined;
+  const input = from ? fromInspection(args, from) : args;
+  const v = itemInput(input, {}, c);
+  const who = assignment(c, input.assigneeCompanyId, input.assigneeUserId);
   const pinAt = args.pin ? await checkPin(db, c, args.pin) : undefined;
   const withPhoto = args.withPhoto === true;
-  if (!withPhoto && !pinAt) throw new Refused("PHOTO_OR_PIN", "Add a photo or pin it on a sheet, so the trade can find it.");
-  let saved = await insertItem(db, c, { v, who, clientRequestId, withPhoto, pinAt });
+  if (from) {
+    if (!v.location && !v.placeCode && !pinAt) throw new Refused("BAD_LOCATION", "Say where it is, so the trade can find it.");
+  } else if (!withPhoto && !pinAt) throw new Refused("PHOTO_OR_PIN", "Add a photo or pin it on a sheet, so the trade can find it.");
+  let saved = await insertItem(db, c, { v, who, clientRequestId, withPhoto, pinAt, from });
   if (pinAt) {
     const pinId = await placePin(db, c, pinAt, saved);
     saved = await save(db, c, saved, { pinId }, "pinned");
   }
   const where = pinAt ? ` on ${pinAt.sheet.sheetNumber}` : saved.location ? ` at ${saved.location}` : "";
-  await history(db, c, saved, "created", `${actor(c)} created ${saved.number}${where} for ${saved.assigneeCompanyName}, due ${saved.dueDate}`, { toStatus: "open" });
+  const source = from ? ` from ${from.insp.number}` : "";
+  await history(db, c, saved, "created", `${actor(c)} created ${saved.number}${source}${where} for ${saved.assigneeCompanyName}, due ${saved.dueDate}`, { toStatus: "open" });
+  if (from) await linkInspection(db, c, from, saved);
   if (!c.assignedOnSave) return { ...(await detail(db, c, saved)), created: true };
   const [d, notified] = await Promise.all([detail(db, c, saved), tellPunch(db, c, [{ item: saved, event: "assigned" }])]);
   return { ...d, created: true, notified };
@@ -1669,7 +1693,7 @@ async function create(db, me, args, mode = {}) {
 
 // Numbers and writes one new open item (create and the import share it). `v` is itemInput's
 // answer, `who` assignment's. Told on save by the caller, or flagged for the 15-minute digest.
-async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, pinAt, told = c.assignedOnSave }) {
+async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, pinAt, from, told = c.assignedOnSave }) {
   const me = c.me;
   const now = new Date().toISOString();
   const n = await allocateNumber(db, me, c.projectId, "punchItem", clientRequestId);
@@ -1701,6 +1725,9 @@ async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, p
     pinId: "",
     notifyPending: !told,
     ...(told ? {} : { notifyPendingSince: now }), // a DateTime: never ""
+    inspectionId: from?.insp.ItemId ?? "",
+    inspectionLineId: from?.line.id ?? "",
+    inspectionNumber: from?.insp.number ?? "",
     isVoided: false
   };
   Object.assign(row, assigneeBall(c, row));
@@ -1709,6 +1736,70 @@ async function insertItem(db, c, { v, who, clientRequestId, withPhoto = false, p
   // A failed save hands its number back, so the next try gets the same one (no gap).
   const itemId = await db.insert("PunchItem", row).catch((error) => giveBackNumber(db, me, c.projectId, "punchItem", n, error));
   return { ...row, ItemId: itemId };
+}
+
+// ---------- from an inspection (Inspections Part 5) ----------
+const inspLinesOf = (insp) => (Array.isArray(insp?.lines) ? insp.lines : []).filter((l) => l && typeof l === "object").map((l) => {
+  const { lineId, ...rest } = l;
+  return { ...rest, id: String(rest.id ?? lineId ?? ""), photoIds: Array.isArray(l.photoIds) ? l.photoIds.filter(Boolean).map(String) : [], answeredAt: l.answeredAt || null };
+});
+async function loadInspection(db, c, inspectionId) {
+  const [insp] = await db.list("Inspection", INSP_FIELDS, c.me.tenantRole, { projectId: c.projectId, ItemId: String(inspectionId ?? "") }).catch(() => []);
+  return insp;
+}
+// The failed line a new item is made from; refused when it can't be (void, not failed, done already).
+async function failedLine(db, c, ref) {
+  const insp = await loadInspection(db, c, ref?.inspectionId);
+  if (!insp) throw new Refused("NOT_FOUND", "That inspection doesn't exist.");
+  if (insp.isVoided || insp.status === "void") throw new Refused("VOIDED", `${insp.number} is void.`);
+  const line = inspLinesOf(insp).find((l) => l.id === String(ref?.lineId ?? ""));
+  if (!line) throw new Refused("NOT_FOUND", "That line is no longer on the inspection. Reload it.");
+  if (line.result !== "fail") throw new Refused("NOT_FAILED", `"${line.text}" didn't fail, so there is nothing to fix.`);
+  if (line.punchItemId) throw new Refused("ALREADY_PUNCHED", `"${line.text}" already has a punch item.`);
+  return { insp, line };
+}
+// The create input with the inspection's values where the caller sent none.
+function fromInspection(args, { insp, line }) {
+  const or = (k, v) => (args[k] !== undefined && args[k] !== "" ? args[k] : v);
+  return {
+    ...args,
+    title: or("title", line.text),
+    description: or("description", line.note ? `${insp.number} ${insp.title}: ${line.note}` : `${insp.number} ${insp.title}`),
+    location: or("location", insp.location || undefined),
+    placeCode: or("placeCode", insp.placeCode || undefined),
+    trade: or("trade", insp.trade || undefined),
+    assigneeCompanyId: or("assigneeCompanyId", insp.companyId || undefined)
+  };
+}
+// After the item is saved: the line's photos become its before photos, and the line points to it.
+async function linkInspection(db, c, { insp, line }, item) {
+  for (const photoId of line.photoIds) {
+    await db.updateWhere("Photo", { ItemId: { eq: photoId }, linkedRecordType: { eq: "inspection" }, linkedRecordId: { eq: insp.ItemId } }, c.me.tenantRole, {
+      linkedRecordType: "punchItem", linkedRecordId: item.ItemId, linkedRecordNumber: item.number, linkedRecordLabel: text(item.title, 120), linkRole: "before"
+    }).catch(() => 0);
+  }
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const now = attempt === 1 ? insp : await loadInspection(db, c, insp.ItemId);
+    if (!now) return;
+    const lines = inspLinesOf(now);
+    if (!lines.some((l) => l.id === line.id && !l.punchItemId)) return;
+    const version = Number(now.version ?? 0);
+    const n = await db.updateWhere("Inspection", { ItemId: { eq: now.ItemId }, version: { eq: version } }, c.me.tenantRole, {
+      lines: lines.map((l) => (l.id === line.id ? { ...l, punchItemId: item.ItemId } : l)),
+      version: version + 1,
+      lastChange: { kind: "punchCreated", nonce: crypto.randomUUID(), fromStatus: now.status, toStatus: now.status, previousBallUserId: "", actorUserId: c.me.userId, reason: "", before: "", after: "" }
+    });
+    if (n === 1) break;
+  }
+  await db.audit(c.me, {
+    projectId: c.projectId,
+    recordType: "inspection",
+    recordId: insp.ItemId,
+    recordNumber: insp.number,
+    action: "punchCreated",
+    actorName: actor(c),
+    summary: `${actor(c)} made ${item.number} from "${line.text}" for ${item.assigneeCompanyName}`
+  });
 }
 
 // ---------- the CSV import (Block B, part 2) ----------
@@ -2022,20 +2113,34 @@ async function applyTemplate(db, me, args) {
   return detail(db, c, saved);
 }
 
-// A tick (or untick) by the GC or the assigned company; one history line each.
+// Ticks and unticks by the GC or the assigned company. The app sends the taps of a moment
+// together: answers: [{ entryId, done }] (one { entryId, done } still works). One history line per call.
 async function tickChecklist(db, me, args) {
   const { c, item } = await checklistContext(db, me, args);
   if (!(c.gc || (c.worker && ownCompany(item, c)))) throw new Refused("NOT_ALLOWED", "Only the assigned company and the general contractor tick the checklist.");
+  const raw = Array.isArray(args.answers) ? args.answers : [{ entryId: args.entryId, done: args.done }];
+  if (!raw.length || raw.length > CHECKLIST_MAX_LINES) throw new Refused("BAD_CHECKLIST", `Send between 1 and ${CHECKLIST_MAX_LINES} ticks.`);
+  const answers = new Map(raw.map((a) => [String(a?.entryId ?? ""), a?.done !== false]));
   const list = checklistOf(item);
-  const at = list.findIndex((e) => e.id === String(args.entryId ?? ""));
-  if (at < 0) throw new Refused("NOT_FOUND", "That checklist line is gone; the list has been reloaded.");
-  const done = args.done !== false;
-  if (list[at].done === done) return detail(db, c, item);
+  for (const id of answers.keys()) if (!list.some((e) => e.id === id)) throw new Refused("NOT_FOUND", "A checklist line is gone; the list has been reloaded.");
   const now = new Date().toISOString();
-  const next = list.map((e, i) => (i === at ? { ...e, done, doneByUserId: done ? c.me.userId : "", doneByName: done ? actor(c) : "", doneAt: done ? now : null } : e));
-  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: done ? "open" : "done", after: done ? "done" : "open" });
+  const changed = [];
+  const next = list.map((e) => {
+    if (!answers.has(e.id)) return e;
+    const done = answers.get(e.id);
+    if (e.done === done) return e;
+    changed.push({ text: e.text, done });
+    return { ...e, done, doneByUserId: done ? c.me.userId : "", doneByName: done ? actor(c) : "", doneAt: done ? now : null };
+  });
+  if (!changed.length) return detail(db, c, item);
+  const ticked = changed.filter((x) => x.done).length;
+  const unticked = changed.length - ticked;
+  const saved = await save(db, c, item, { checklist: next.map(storable) }, "checklist", { before: String(list.filter((e) => e.done).length), after: String(next.filter((e) => e.done).length) });
   const left = next.filter((e) => !e.done).length;
-  await history(db, c, saved, done ? "checklistTicked" : "checklistUnticked", `${actor(c)} ${done ? "ticked" : "unticked"} "${list[at].text}" on ${item.number}${done && !left ? " (checklist complete)" : ""}`, { before: done ? "open" : "done", after: done ? "done" : "open" });
+  const what = changed.length === 1
+    ? `${changed[0].done ? "ticked" : "unticked"} "${changed[0].text}"`
+    : [ticked ? `ticked ${ticked} line${ticked === 1 ? "" : "s"}` : "", unticked ? `unticked ${unticked} line${unticked === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ");
+  await history(db, c, saved, ticked ? "checklistTicked" : "checklistUnticked", `${actor(c)} ${what} on ${item.number}${ticked && !left ? " (checklist complete)" : ""}`, { before: String(list.length - list.filter((e) => e.done).length), after: String(left) });
   return detail(db, c, saved);
 }
 

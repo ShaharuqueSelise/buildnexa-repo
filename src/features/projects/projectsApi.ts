@@ -303,6 +303,10 @@ export type ProjectSettingsView = {
   /** True while the project has no list of its own and shows the defaults. */
   tradesAreDefault: boolean;
   punchChecklists: ChecklistTemplate[];
+  /** Daily log checklist templates (with everyDay). */
+  dailyLogChecklists: ChecklistTemplate[];
+  /** Inspection templates (Inspections, Part 2); an item "# Electrical" is a section heading. */
+  inspectionTemplates?: ChecklistTemplate[];
   places: Place[];
   changeOrderApprover: string;
 };
@@ -311,7 +315,7 @@ export type ProjectGeneralView = {
   number: string; name: string; clientName: string; projectType: string; street: string; postalCode: string; city: string; country: string;
   startDate: string; endDate: string; stage: string; currency: string; timezone: string; locale: string;
 };
-export type ProjectSettingsInput = Partial<Pick<ProjectSettingsView, "rfiDefaultDueWorkingDays" | "submittalReviewWorkingDays" | "punchDefaultDueDays" | "trades" | "punchChecklists">>;
+export type ProjectSettingsInput = Partial<Pick<ProjectSettingsView, "rfiDefaultDueWorkingDays" | "submittalReviewWorkingDays" | "punchDefaultDueDays" | "trades" | "punchChecklists" | "dailyLogChecklists" | "inspectionTemplates">>;
 type SettingsAnswer = { settings: ProjectSettingsView; canEdit: boolean; general?: ProjectGeneralView };
 
 const settingsKey = (projectId?: string) => ["projectSettings", projectId ?? ""] as const;

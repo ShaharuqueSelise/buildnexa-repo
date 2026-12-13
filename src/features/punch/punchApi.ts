@@ -72,6 +72,9 @@ export type PunchRow = {
   closedAt?: string;
   reopenCount: number;
   lastRejectReason?: string;
+  /** Made from a failed line of this inspection (Inspections Part 5). */
+  inspectionId?: string;
+  inspectionNumber?: string;
   photoExpected?: boolean;
   /** Its live pin on a drawing (moved or removed in the sheet viewer), else empty. */
   sheetId?: string;
@@ -383,7 +386,7 @@ type ActionBody =
   | { action: "comment"; itemId: string; body: string; mentionUserIds?: string[] }
   | { action: "setChecklist"; itemId: string; lines: { id?: string; text: string }[] }
   | { action: "applyTemplate"; itemId: string; templateId: string }
-  | { action: "tickChecklist"; itemId: string; entryId: string; done: boolean };
+  | { action: "tickChecklist"; itemId: string; answers: { entryId: string; done: boolean }[] };
 
 /** Runs one action on one item; the answer (the item's full detail) replaces the cached copies. */
 export function usePunchAction(projectId?: string) {

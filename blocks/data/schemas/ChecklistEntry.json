@@ -19,6 +19,11 @@
       "isArray": false
     },
     {
+      "name": "skipped",
+      "type": "Boolean",
+      "isArray": false
+    },
+    {
       "name": "doneByUserId",
       "type": "ID",
       "isArray": false

@@ -8,7 +8,8 @@
 // The tab and an open screen live in the address (?tab=punch, ?item=<id>, ?new=1, ?crew=<company>,
 // ?sheet=<id>), so a reload keeps them and the phone's back button closes a screen.
 // Parts: 1 the shell and Today; 2 Punch (FieldPunch.tsx); 3 Drawings (FieldDrawings.tsx); 4 the
-// daily log with "Speak your log" (FieldLog.tsx); 5 More (FieldMore.tsx).
+// daily log with "Speak your log" (FieldLog.tsx); 5 More (FieldMore.tsx). Inspections open as
+// screens from Today and More (FieldInspections.tsx, ?insp=all|new|<id>).
 import { Bell, Camera, ChevronRight, ClipboardCheck, HardHat, Home, Map as MapIcon, Menu, Monitor, RefreshCw, Smartphone } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
@@ -30,6 +31,7 @@ import { CaptureScreen, ItemScreen, PunchTab } from "./FieldPunch";
 import { CrewScreen, LogTab } from "./FieldLog";
 import { DrawingsTab, SheetScreen } from "./FieldDrawings";
 import { MoreTab } from "./FieldMore";
+import { InspListScreen, InspNewScreen, InspScreen, InspectionsCard, seesInspections } from "./FieldInspections";
 import "./Field.css";
 import { Sk, SkCardList } from "../../shared/m/Skeleton";
 
@@ -48,12 +50,16 @@ function readUrl(): { tab: Tab; screen: Screen } {
   const item = q.get("item");
   const crew = q.get("crew");
   const sheet = q.get("sheet");
+  const insp = q.get("insp");
   return {
     tab,
     screen: item ? { kind: "item", id: item }
       : q.get("new") ? { kind: "capture", pin: pinOf(q) }
       : crew ? { kind: "crew", companyId: crew }
       : sheet ? { kind: "sheet", id: sheet, pin: q.get("pin") ?? undefined }
+      : insp === "all" ? { kind: "inspections" }
+      : insp === "new" ? { kind: "inspNew" }
+      : insp ? { kind: "insp", id: insp }
       : null
   };
 }
@@ -85,6 +91,9 @@ function urlOf(tab: Tab, screen: Screen) {
     q.set("sheet", screen.id);
     if (screen.pin) q.set("pin", screen.pin);
   }
+  if (screen?.kind === "inspections") q.set("insp", "all");
+  if (screen?.kind === "inspNew") q.set("insp", "new");
+  if (screen?.kind === "insp") q.set("insp", screen.id);
   const s = q.toString();
   return `/field${s ? `?${s}` : ""}`;
 }
@@ -99,6 +108,7 @@ export function FieldPage({ onNavigate }: { onNavigate: (path: string) => void }
   const isSub = myRole === "field-user";
   const isGc = myRole === "superintendent" || myRole === "project-manager";
   const seesPunch = Boolean(myRole) && myRole !== "design-reviewer";
+  const seesInsp = seesInspections(myRole);
   // One read of the list, shared with the tabs (React Query's cache).
   const punch = usePunchList(seesPunch ? project?.ItemId : undefined);
   // Re-reads an item and the list when one of its photos has arrived.
@@ -119,6 +129,11 @@ export function FieldPage({ onNavigate }: { onNavigate: (path: string) => void }
   }, []);
   const open = useCallback((next: Screen) => {
     window.history.pushState({ fld: true }, "", urlOf(tab, next));
+    setState({ tab, screen: next });
+    scrollTop();
+  }, [tab]);
+  const replace = useCallback((next: Screen) => {
+    window.history.replaceState(window.history.state, "", urlOf(tab, next));
     setState({ tab, screen: next });
     scrollTop();
   }, [tab]);
@@ -156,11 +171,14 @@ export function FieldPage({ onNavigate }: { onNavigate: (path: string) => void }
       </div>
     );
   } else {
-    const ctx: Ctx = { t, project, myRole, myUserId, myCompanyName, today: todayIso(), isSub, isGc, seesPunch, photoQueue, setTab, open, back, leaveTo, toast, onNavigate };
+    const ctx: Ctx = { t, project, myRole, myUserId, myCompanyName, today: todayIso(), isSub, isGc, seesPunch, photoQueue, setTab, open, replace, back, leaveTo, toast, onNavigate };
     content = screen?.kind === "item" && seesPunch ? <ItemScreen key={screen.id} ctx={ctx} id={screen.id} />
       : screen?.kind === "capture" && seesPunch ? <CaptureScreen ctx={ctx} pin={screen.pin} />
       : screen?.kind === "crew" && seesPunch ? <CrewScreen key={screen.companyId} ctx={ctx} companyId={screen.companyId} />
       : screen?.kind === "sheet" ? <SheetScreen key={screen.id} ctx={ctx} id={screen.id} pin={screen.pin} />
+      : screen?.kind === "inspections" && seesInsp ? <InspListScreen ctx={ctx} />
+      : screen?.kind === "inspNew" && seesInsp ? <InspNewScreen ctx={ctx} />
+      : screen?.kind === "insp" && seesInsp ? <InspScreen key={screen.id} ctx={ctx} id={screen.id} />
       : shownTab === "today" ? <TodayTab ctx={ctx} firstName={firstName} />
       : shownTab === "punch" ? <PunchTab ctx={ctx} />
       : shownTab === "drawings" ? <DrawingsTab ctx={ctx} />
@@ -237,6 +255,8 @@ function TodayTab({ ctx, firstName }: { ctx: Ctx; firstName: string }) {
             {mine.length > 3 ? <button type="button" className="fld-more" onClick={() => setTab("punch")}>{fmt(t("fld.seeAll"), { count: mine.length })} <ChevronRight size={15} /></button> : null}
           </div>
         ) : null}
+
+        {seesInspections(ctx.myRole) ? <InspectionsCard ctx={ctx} /> : null}
 
         <button type="button" className="fld-card" onClick={() => onNavigate("/rfis")}>
           <h4>

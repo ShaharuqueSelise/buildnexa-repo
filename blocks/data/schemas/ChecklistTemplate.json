@@ -17,6 +17,11 @@
       "name": "items",
       "type": "String",
       "isArray": true
+    },
+    {
+      "name": "everyDay",
+      "type": "Boolean",
+      "isArray": false
     }
   ]
 }

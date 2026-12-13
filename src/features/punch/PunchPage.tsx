@@ -1279,6 +1279,9 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         <PriorityPill priority={p.priority} t={t} />
         <DueLabel due={p.dueDate} done={!isActive(p.status)} today={today} t={t} />
         {p.reopenCount ? <Badge tone="amber">{fmt(t("punch.sentBackN"), { count: p.reopenCount })}</Badge> : null}
+        {p.inspectionId && p.inspectionNumber ? (
+          <button type="button" className="m-link m-small" onClick={() => onNavigate(`/inspections/${p.inspectionId}`)}>{fmt(t("punch.fromInspection"), { number: p.inspectionNumber })}</button>
+        ) : null}
       </div>
 
       {p.status === "inProgress" && p.lastRejectReason ? <div style={{ marginBottom: 12 }}><Note tone="warn"><b>{t("punch.sentBackBecause")}</b> {p.lastRejectReason}</Note></div> : null}
@@ -1307,7 +1310,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         templates={list?.checklistTemplates ?? []}
         busy={busy}
         fmtWhen={fmtDateTime}
-        onTick={(e, done) => void run({ action: "tickChecklist", itemId: p.ItemId, entryId: e.id, done }, fmt(t(done ? "punch.checklistTicked" : "punch.checklistUnticked"), { number: p.number }))}
+        onAnswer={(answers) => action.mutateAsync({ action: "tickChecklist", itemId: p.ItemId, answers: answers.map((a) => ({ entryId: a.entryId, done: a.state === "done" })) }).then(() => true, (e) => { ctx.toast(refusalText(e, t("common.error")), "warn"); return false; })}
         onSetLines={(lines) => run({ action: "setChecklist", itemId: p.ItemId, lines }, fmt(t("punch.checklistSaved"), { number: p.number }))}
         onApplyTemplate={(templateId) => run({ action: "applyTemplate", itemId: p.ItemId, templateId }, fmt(t("punch.checklistSaved"), { number: p.number }))}
       />
