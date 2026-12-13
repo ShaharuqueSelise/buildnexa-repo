@@ -232,6 +232,11 @@
       "name": "searchText",
       "type": "String",
       "isArray": false
+    },
+    {
+      "name": "waitingRevisionId",
+      "type": "ID",
+      "isArray": false
     }
   ]
 }

@@ -227,7 +227,10 @@ const entities = {
     ...str("dueSoonNotifiedFor", "overdueNoticeLastDate"),
     f("lastChange", "LastChange"),
     ...bool("isVoided"),
-    ...str("voidReason", "searchText")
+    ...str("voidReason", "searchText"),
+    // An architect's answer that comes with a new drawing revision (docs/RFI_ANSWER_WITH_REVISION_PLAN.md):
+    // the revision waiting for approval, or rejected, while it is set. Blocks Close.
+    ...id("waitingRevisionId")
   ],
   RfiResponse: [
     ...PROJECT,
@@ -242,6 +245,7 @@ const entities = {
     ...str("source"), // app | email (R3)
     f("attachments", "Attachment", true),
     f("mentionUserIds", "ID", true), // people named with @ in the response (Block A, part 3)
+    f("revisionIds", "ID", true), // drawing revisions this response comes with (RFI_ANSWER_WITH_REVISION_PLAN)
     ...bool("isVoided"),
     ...str("voidReason")
   ],
@@ -307,7 +311,7 @@ const entities = {
   SheetRevision: [
     ...PROJECT,
     ...id("sheetId"),
-    ...str("sheetNumber", "revisionLabel", "issuedDate", "note", "status"), // status: current | superseded | void
+    ...str("sheetNumber", "revisionLabel", "issuedDate", "note", "status"), // status: current | superseded | void | pending | rejected
     ...int("revisionIndex", "sizeBytes"), // revisionIndex: 1..n in order of issue
     ...id("fileId", "thumbFileId"),
     ...str("fileName"),
@@ -325,7 +329,16 @@ const entities = {
     ...str("changesStatus"),
     f("changeAreas", "ChangeArea", true),
     ...date("changesComparedAt"),
-    ...id("changesComparedByUserId")
+    ...id("changesComparedByUserId"),
+    // Approval of a designer's revision (docs/RFI_ANSWER_WITH_REVISION_PLAN.md): a designer's upload is
+    // `pending` until the PM, superintendent or document controller approves (-> current) or rejects it
+    // (-> rejected, with the reason). basedOnRevisionIndex: the current revision when it was proposed.
+    // rfiIds: the RFIs this revision was issued for.
+    f("rfiIds", "ID", true),
+    ...int("basedOnRevisionIndex"),
+    ...id("reviewedByUserId"),
+    ...str("reviewedByName", "rejectReason"),
+    ...date("reviewedAt")
   ],
   // A pin belongs to the sheet and shows on every revision from fromRevisionIndex up to
   // toRevisionIndex (0 = still open). Moving a pin on a newer revision closes the old row.

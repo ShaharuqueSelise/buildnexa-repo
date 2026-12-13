@@ -23,7 +23,7 @@ import { useProjects } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { fileSize } from "../files/files";
 import {
-  MAX_SHEET_BYTES, disciplineFor, guessFromName, nextLabel, publishSheets, readPdf, refreshDrawings, revisionLinks, sheetKeyOf, useDrawings
+  MAX_SHEET_BYTES, disciplineFor, guessFromName, nextLabel, publishSheets, readPdf, refreshDrawings, revisionLinks, seedSheet, sheetKeyOf, useDrawings
 } from "./drawingsApi";
 import type { Discipline, PdfFacts, PublishRow, Register, RevisionSummary, SheetRow } from "./drawingsApi";
 import { SheetViewer } from "./SheetViewer";
@@ -121,6 +121,11 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
     (!needle || s.sheetNumber.toLowerCase().includes(needle) || s.title.toLowerCase().includes(needle))
   );
   const items: Item[] = filtered.flatMap((sheet) => {
+    // A new sheet whose only revision is a designer's proposal (approvers and the designer see it).
+    const p = sheet.proposal;
+    if (!sheet.revisions.length && p) {
+      return [{ sheet, rev: { ItemId: p.revisionId, revisionIndex: p.revisionIndex, revisionLabel: p.revisionLabel, issuedDate: p.uploadedAt.slice(0, 10), status: "pending", uploadedByName: p.uploadedByName, uploadedAt: p.uploadedAt, sizeBytes: 0, note: p.note }, current: false }];
+    }
     if (!showAll) {
       const cur = sheet.revisions.find((r) => r.status === "current") ?? sheet.revisions[0];
       return cur ? [{ sheet, rev: cur, current: true }] : [];
@@ -159,7 +164,7 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
     discipline: it.sheet.discipline,
     set: it.sheet.setName,
     revision: it.rev.revisionLabel,
-    status: it.current ? "Current" : "Superseded",
+    status: it.current ? "Current" : it.rev.status === "pending" ? "Waiting for approval" : "Superseded",
     issued: it.rev.issuedDate,
     uploaded_by: it.rev.uploadedByName,
     size_mb: Math.round((it.rev.sizeBytes / 1048576) * 10) / 10,
@@ -223,7 +228,8 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
               <button key={it.rev.ItemId} type="button" className={cx("m-drw-card", !it.current && "m-drw-card-old")} onClick={() => open(it)}>
                 <SheetThumb url={thumbOf(it)} alt={`${it.sheet.sheetNumber} ${it.sheet.title}`} superseded={!it.current} />
                 <span className="m-drw-card-body">
-                  <span className="m-drw-card-top"><b className="m-mono">{it.sheet.sheetNumber}</b><Badge tone={it.current ? "green" : "gray"}>{fmt(t("drw.rev"), { label: it.rev.revisionLabel })}</Badge></span>
+                  <span className="m-drw-card-top"><b className="m-mono">{it.sheet.sheetNumber}</b><Badge tone={it.current ? "green" : it.rev.status === "pending" ? "amber" : "gray"}>{fmt(t("drw.rev"), { label: it.rev.revisionLabel })}</Badge></span>
+                  {it.sheet.proposal && (it.current || it.rev.status === "pending") ? <span><Badge tone="amber">{fmt(t("drw.p.badge"), { label: it.sheet.proposal.revisionLabel })}</Badge></span> : null}
                   <span className="m-drw-card-title" title={it.sheet.title}>{it.sheet.title}</span>
                   <span className="m-drw-meta">
                     <span title={fmtDate(it.rev.issuedDate)}>{fmtShortDate(it.rev.issuedDate)}</span>
@@ -259,7 +265,7 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
                     <td className="m-mono m-strong">{it.sheet.sheetNumber}</td>
                     <td>{it.sheet.title}<div className="m-small m-muted">{it.sheet.setName}</div></td>
                     <td className="m-hide-mobile">{it.sheet.discipline}</td>
-                    <td><span className="m-row"><Badge tone={it.current ? "green" : "gray"}>{it.rev.revisionLabel}</Badge>{!it.current ? <Badge tone="red">{t("drw.superseded")}</Badge> : null}</span></td>
+                    <td><span className="m-row m-row-wrap"><Badge tone={it.current ? "green" : it.rev.status === "pending" ? "amber" : "gray"}>{it.rev.revisionLabel}</Badge>{!it.current && it.rev.status !== "pending" ? <Badge tone="red">{t("drw.superseded")}</Badge> : null}{it.sheet.proposal && (it.current || it.rev.status === "pending") ? <Badge tone="amber">{fmt(t("drw.p.badge"), { label: it.sheet.proposal.revisionLabel })}</Badge> : null}</span></td>
                     <td title={fmtDate(it.rev.issuedDate)}>{fmtShortDate(it.rev.issuedDate)}</td>
                     <td className="m-hide-mobile">{it.rev.uploadedByName}</td>
                     <td className="m-num">{it.current ? it.sheet.pinsTotal : ""}</td>
@@ -450,24 +456,28 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     setBusy(true);
     setRows((old) => old.map((r) => (todo.some((x) => x.key === r.key) ? { ...r, state: "sending", progress: 0, error: undefined } : r)));
     try {
-      const results = await publishSheets(projectId, todo.map((r) => ({ ...r, sheetNumber: r.sheetNumber.trim(), title: r.title.trim(), note: r.note.trim() })), (key, done) =>
+      const { results, detail } = await publishSheets(projectId, todo.map((r) => ({ ...r, sheetNumber: r.sheetNumber.trim(), title: r.title.trim(), note: r.note.trim() })), (key, done) =>
         setRows((old) => old.map((r) => (r.key === key ? { ...r, progress: done } : r))));
       setRows((old) => old.map((r) => {
         const res = results.find((x) => x.key === r.key);
         return res ? { ...r, state: res.ok ? "done" : "failed", error: res.error, progress: 1 } : r;
       }));
       const okIds = results.filter((x) => x.ok).map((x) => x.sheetId ?? "");
-      refreshDrawings(queryClient, projectId, okIds.filter(Boolean));
+      // The sheet came back with the answer: show it now, and reload only the register.
+      if (detail) seedSheet(queryClient, projectId, detail);
+      refreshDrawings(queryClient, projectId, okIds.filter((id) => id && id !== detail?.sheet.ItemId));
       // Revision impact: compare each new revision with the one before, from the file still in hand.
       // It goes on after the dialog closes; the sheet shows "Comparing…" meanwhile.
       for (const res of results) {
         const row = todo.find((r) => r.key === res.key);
         if (res.ok && res.sheetId && res.revisionId && res.previous && row) {
-          void compareRevision({ projectId, sheetId: res.sheetId, revisionId: res.revisionId, newFile: row.file, queryClient });
+          void compareRevision({ projectId, sheetId: res.sheetId, revisionId: res.revisionId, newFile: row.file, detail: detail?.sheet.ItemId === res.sheetId ? detail : undefined, queryClient });
         }
       }
       const failedCount = results.filter((x) => !x.ok).length;
-      if (okIds.length) toast(fmt(t(okIds.length === 1 ? "drw.up.doneOne" : "drw.up.done"), { count: okIds.length }));
+      const proposed = results.filter((x) => x.ok && x.proposed).length;
+      if (proposed) toast(fmt(t(proposed === 1 ? "drw.up.proposedOne" : "drw.up.proposed"), { count: proposed }));
+      else if (okIds.length) toast(fmt(t(okIds.length === 1 ? "drw.up.doneOne" : "drw.up.done"), { count: okIds.length }));
       if (!failedCount) onDone(okIds);
       else toast(fmt(t("drw.up.someFailed"), { count: failedCount }), "warn");
     } catch (error) {
@@ -494,6 +504,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
       </>}
     >
       <div className="m-stack-v">
+        {!register.can.approve ? <Note tone="info">{t("drw.up.needsApproval")}</Note> : null}
         <label
           className={cx("m-drw-drop", over && "m-drw-drop-on")}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }}

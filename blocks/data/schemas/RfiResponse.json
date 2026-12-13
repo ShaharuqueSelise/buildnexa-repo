@@ -84,6 +84,11 @@
       "isArray": true
     },
     {
+      "name": "revisionIds",
+      "type": "ID",
+      "isArray": true
+    },
+    {
       "name": "isVoided",
       "type": "Boolean",
       "isArray": false

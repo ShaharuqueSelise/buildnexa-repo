@@ -6,7 +6,7 @@
 // adds the rows they kept (daily-logs Function `applyVoice`).
 // Measured on Dev (spike, 8 Dec): speech-to-text ~3 s for 30 s of webm/opus; the agent 6-9 s, and
 // about one turn in four fails (Blocks rejects an answer off the schema), hence one quiet retry.
-import { blocksClient } from "../../lib/blocks/client";
+import { askAgent, postBlocks as post, replyText } from "../../lib/ai/agents";
 
 /** The Blocks Agent "Daily log from voice" (project Construction PM, Dev). */
 export const VOICE_AGENT_ID = "5b4c3f25-09ba-4c13-8f6f-27be1b1bd3f4";
@@ -39,25 +39,6 @@ export class VoiceError extends Error {
 // agent normally answers in 6-9 s; speech-to-text in a few seconds.
 const AGENT_TIMEOUT_MS = 40_000;
 const STT_TIMEOUT_MS = 60_000;
-
-async function post(path: string, body: unknown, timeoutMs: number, headers?: Record<string, string>): Promise<{ status: number; body: unknown }> {
-  const abort = new AbortController();
-  const timer = window.setTimeout(() => abort.abort(), timeoutMs);
-  try {
-    const res = await blocksClient.http.send(path, { method: "POST", body, headers: { Accept: "application/json", ...headers }, signal: abort.signal });
-    const text = await res.text();
-    try {
-      return { status: res.status, body: JSON.parse(text) };
-    } catch {
-      return { status: res.status, body: text };
-    }
-  } catch (error) {
-    if (abort.signal.aborted) return { status: 0, body: "timed out" };
-    throw error;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
 
 /** The recorder's best format for Blocks speech-to-text (webm/opus works; PCM WAV is refused). */
 export function recorderMimeType(): string | undefined {
@@ -128,11 +109,10 @@ function parseDraft(content: unknown): VoiceDraft | null {
 export async function readTranscript(message: string): Promise<VoiceDraft> {
   let last = "";
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const r = await post("/agents/v4/v1/chat/completions", { model: VOICE_AGENT_ID, messages: [{ role: "user", content: message }], stream: false }, AGENT_TIMEOUT_MS, { "x-blocks-auth-mode": "user" });
+    const r = await askAgent(VOICE_AGENT_ID, message, AGENT_TIMEOUT_MS);
     if (r.status === 402) throw new VoiceError("credits");
     if (r.status > 0 && r.status < 400) {
-      const content = (r.body as { choices?: { message?: { content?: unknown } }[] } | undefined)?.choices?.[0]?.message?.content;
-      const draft = parseDraft(content);
+      const draft = parseDraft(replyText(r.body));
       if (draft) return draft;
       last = "the answer was not the log's JSON";
     } else {

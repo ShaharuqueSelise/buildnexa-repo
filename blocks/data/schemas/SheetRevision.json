@@ -147,6 +147,36 @@
       "name": "changesComparedByUserId",
       "type": "ID",
       "isArray": false
+    },
+    {
+      "name": "rfiIds",
+      "type": "ID",
+      "isArray": true
+    },
+    {
+      "name": "basedOnRevisionIndex",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "reviewedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "reviewedByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "rejectReason",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "reviewedAt",
+      "type": "DateTime",
+      "isArray": false
     }
   ]
 }

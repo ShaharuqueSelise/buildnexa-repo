@@ -632,6 +632,9 @@ const PROJECT_PERMISSIONS = {
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
   "drawing.confirm_revision": [SUB],
+  // Approval (docs/RFI_ANSWER_WITH_REVISION_PLAN.md): a designer's new revision waits until one of
+  // these approves it (it becomes current, everyone is told) or rejects it with a reason.
+  "drawing.approve_revision": [PM, SUPT, DC],
   // Documents and photos
   "document.view": [PM, SUPT, DC, OWNER],
   "document.view_relevant": [SUB, DESIGN],

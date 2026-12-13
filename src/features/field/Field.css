@@ -86,11 +86,31 @@ button.fld-card:active { transform: scale(.985); }
 .fld-steps { display: flex; gap: 6px; justify-content: center; margin-bottom: 12px; }
 .fld-steps i { background: hsl(var(--border)); border-radius: 999px; height: 8px; width: 30px; }
 .fld-steps i.fld-step-on { background: hsl(var(--primary)); }
-.fld-viewfinder { align-items: center; aspect-ratio: 3 / 4; background: radial-gradient(circle at 50% 40%, #334155, #0f172a); border: 0; border-radius: 18px; color: #e2e8f0; cursor: pointer; display: grid; font: inherit; gap: 6px; justify-items: center; place-content: center; position: relative; width: 100%; }
-.fld-viewfinder::before { border: 2px solid rgba(255, 255, 255, .35); border-radius: 10px; content: ""; inset: 16%; position: absolute; }
-.fld-viewfinder b { font-size: 17px; }
-.fld-viewfinder span { color: #94a3b8; font-size: 13px; }
-.fld-shutter { background: #fff; border: 5px solid rgba(255, 255, 255, .4); border-radius: 999px; bottom: 20px; box-shadow: 0 0 0 3px #fff; height: 68px; left: 50%; position: absolute; transform: translateX(-50%); width: 68px; }
+/* The capture's first step: one big "take a photo" card, "upload from phone" under it. */
+.fld-capture { display: grid; gap: 10px; }
+.fld-capture-cam { align-content: center; background: hsl(var(--primary) / .07); border: 2px dashed hsl(var(--primary) / .45); border-radius: 20px; color: hsl(var(--foreground)); cursor: pointer; display: grid; font: inherit; gap: 6px; justify-items: center; min-height: 230px; padding: 24px 16px; transition: background .12s ease, border-color .12s ease, transform .12s ease; width: 100%; }
+.fld-capture-cam:hover { background: hsl(var(--primary) / .11); border-color: hsl(var(--primary)); }
+.fld-capture-cam:active { transform: scale(.985); }
+.fld-capture-cam b { font-size: 17px; }
+.fld-capture-cam > span:last-child { color: hsl(var(--muted-foreground)); font-size: 13px; }
+.fld-capture-ico { align-items: center; background: hsl(var(--primary)); border-radius: 999px; box-shadow: 0 0 0 8px hsl(var(--primary) / .14); color: hsl(var(--primary-foreground)); display: grid; height: 72px; justify-items: center; margin-bottom: 8px; width: 72px; }
+
+/* "Add a photo" sheet: take one with the camera, or upload from the phone. */
+.fld-picker { display: flex; flex-direction: column; inset: 0; justify-content: flex-end; position: absolute; z-index: 9; }
+.fld-picker-scrim { animation: fld-fade .16s ease; background: rgba(15, 23, 42, .45); border: 0; cursor: pointer; inset: 0; position: absolute; }
+.fld-picker-panel { animation: fld-rise .2s ease; background: hsl(var(--card)); border-radius: 22px 22px 0 0; display: grid; gap: 8px; padding: 8px 16px max(14px, env(safe-area-inset-bottom)); position: relative; }
+.fld-picker-grab { background: hsl(var(--border)); border-radius: 999px; height: 5px; justify-self: center; margin-bottom: 4px; width: 40px; }
+.fld-picker-panel h3 { font-size: 16px; margin: 0 0 4px; }
+.fld-picker-opt { align-items: center; background: hsl(var(--secondary)); border: 1px solid hsl(var(--border)); border-radius: 16px; color: inherit; cursor: pointer; display: flex; font: inherit; gap: 14px; min-height: 68px; padding: 10px 14px; text-align: left; width: 100%; }
+.fld-picker-opt:hover, .fld-picker-opt:focus-visible { border-color: hsl(var(--primary)); }
+.fld-picker-opt:active { transform: scale(.985); }
+.fld-picker-opt b { display: block; font-size: 15.5px; }
+.fld-picker-opt small { color: hsl(var(--muted-foreground)); display: block; font-size: 12.5px; }
+.fld-picker-ico { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 12px; color: hsl(var(--primary)); display: grid; flex: none; height: 46px; justify-items: center; width: 46px; }
+.fld-picker-cam { background: hsl(var(--primary)); border-color: transparent; color: hsl(var(--primary-foreground)); }
+@keyframes fld-fade { from { opacity: 0; } }
+@keyframes fld-rise { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) { .fld-picker-scrim, .fld-picker-panel { animation: none; } }
 .fld-shot { border-radius: 16px; overflow: hidden; position: relative; }
 .fld-shot img { display: block; max-height: 220px; object-fit: cover; width: 100%; }
 .fld-shot-none { align-items: center; background: hsl(var(--muted)); display: flex; gap: 8px; justify-content: center; min-height: 120px; }

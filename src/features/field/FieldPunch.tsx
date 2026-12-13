@@ -8,8 +8,8 @@
 // Retry) and their photo follows through the photo queue. The company hears about a new item when
 // it's saved, so the demo's "Finish walk · notify N companies" button isn't needed.
 // Desktop only: edit, reassign, void, bulk changes, the full history.
-import { AlertTriangle, Camera, CheckCircle2, ClipboardCheck, ImageOff, Loader2, MapPin, Monitor, Play, Plus, RefreshCw, RotateCcw, Send, Upload, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { AlertTriangle, Camera, CheckCircle2, ClipboardCheck, ImageOff, Images, Loader2, MapPin, Monitor, Play, Plus, RefreshCw, RotateCcw, Send, Upload, X } from "lucide-react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -27,7 +27,7 @@ import { placeTexts, placesOf } from "../../lib/places";
 import { SuggestInput } from "../../shared/m/SuggestInput";
 import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { refreshDrawings } from "../drawings/drawingsApi";
-import { AppBar, PunchLine, fmtWhen, live, sortByDue, toVerify } from "./fieldUi";
+import { AppBar, PunchLine, fmtWhen, live, sortByDue, toVerify, usePhotoSource } from "./fieldUi";
 import type { Ctx, FieldPin } from "./fieldUi";
 import { SkCardList, SkRows } from "../../shared/m/Skeleton";
 
@@ -101,7 +101,7 @@ export function CaptureScreen({ ctx, pin }: { ctx: Ctx; pin?: FieldPin }) {
   const { t, project } = ctx;
   const queryClient = useQueryClient();
   const list = usePunchList(project.ItemId);
-  const input = useRef<HTMLInputElement>(null);
+  const source = usePhotoSource(t);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>();
   const [title, setTitle] = useState("");
@@ -163,27 +163,29 @@ export function CaptureScreen({ ctx, pin }: { ctx: Ctx; pin?: FieldPin }) {
     <>
       {bar(<Badge tone={taps + (step === 2 ? 1 : 0) <= 3 ? "green" : "amber"}>{fmt(t("fld.taps"), { count: taps })}</Badge>)}
       <div className="fld-body">
-        <input ref={input} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+        {source.render((files) => pick(files?.[0]))}
         <div className="fld-steps" aria-hidden="true">{[0, 1, 2].map((i) => <i key={i} className={cx(i <= step && "fld-step-on")} />)}</div>
 
         {pin ? <div className="fld-pinned"><MapPin size={16} /> {fmt(t("fld.pinnedOn"), { label: pin.label })}</div> : null}
         {step === 0 ? (
           <>
-            <button type="button" className="fld-viewfinder" onClick={() => input.current?.click()}>
-              <Camera size={34} />
-              <b>{t("punch.takePhoto")}</b>
-              <span>{t("punch.takePhotoHint")}</span>
-              <i className="fld-shutter" />
-            </button>
+            <div className="fld-capture">
+              <button type="button" className="fld-capture-cam" onClick={source.camera}>
+                <span className="fld-capture-ico"><Camera size={30} /></span>
+                <b>{t("punch.takePhoto")}</b>
+                <span>{t("fld.captureHint")}</span>
+              </button>
+              <button type="button" className="fld-big fld-secondary" onClick={source.library}><Images size={20} /> {t("fld.uploadPhoto")}</button>
+            </div>
             {pin ? <button type="button" className="fld-link fld-skip" onClick={() => { setNoPhoto(true); setTaps((n) => n + 1); }}>{t("fld.skipPhoto")}</button> : null}
           </>
         ) : file ? (
           <div className="fld-shot">
             {preview ? <img src={preview} alt="" /> : <span className="fld-shot-none"><Camera size={22} />{file?.name}</span>}
-            <button type="button" className="fld-shot-retake" onClick={() => input.current?.click()}><RotateCcw size={14} /> {t("punch.retake")}</button>
+            <button type="button" className="fld-shot-retake" onClick={source.choose}><RotateCcw size={14} /> {t("fld.changePhoto")}</button>
           </div>
         ) : (
-          <button type="button" className="fld-link" onClick={() => input.current?.click()}><Camera size={14} /> {t("fld.addPhotoAnyway")}</button>
+          <button type="button" className="fld-link" onClick={source.choose}><Camera size={14} /> {t("fld.addPhotoAnyway")}</button>
         )}
 
         {step === 1 ? (
@@ -240,8 +242,8 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
   const [why, setWhy] = useState("");
   const [comment, setComment] = useState("");
   const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
-  const beforeInput = useRef<HTMLInputElement>(null);
-  const afterInput = useRef<HTMLInputElement>(null);
+  const beforeSource = usePhotoSource(t, { multiple: true });
+  const afterSource = usePhotoSource(t, { multiple: true });
   const d = detail.data;
   const bar = (title: ReactNode, right?: ReactNode) => <AppBar title={title} onBack={ctx.back} backLabel={t("fld.back")} right={right} />;
 
@@ -312,8 +314,8 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
     <>
       {bar(p.number, <StatusPill status={p.status} t={t} />)}
       <div className="fld-body">
-        <input ref={beforeInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { addPhotos("before", e.target.files); e.target.value = ""; }} />
-        <input ref={afterInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { addPhotos("after", e.target.files); e.target.value = ""; }} />
+        {beforeSource.render((files) => addPhotos("before", files))}
+        {afterSource.render((files) => addPhotos("after", files))}
 
         <h2 className="fld-item-title">{p.title}</h2>
         <div className="fld-muted fld-item-meta">
@@ -351,7 +353,7 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
 
         <div className="fld-actions">
           {can.start ? <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}><Play size={20} /> {t("fld.startWork")}</button> : null}
-          {can.addAfterPhoto ? <button type="button" className={cx("fld-big", after.length ? "fld-secondary" : "fld-primary")} disabled={busy} onClick={() => afterInput.current?.click()}><Camera size={20} /> {t(after.length ? "fld.anotherAfter" : "punch.addAfter")}</button> : null}
+          {can.addAfterPhoto ? <button type="button" className={cx("fld-big", after.length ? "fld-secondary" : "fld-primary")} disabled={busy} onClick={afterSource.choose}><Camera size={20} /> {t(after.length ? "fld.anotherAfter" : "punch.addAfter")}</button> : null}
           {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
           {can.close ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}><ClipboardCheck size={20} /> {t("punch.action.close")}</button> : null}
           {(can.markReady || can.close) && !can.hasAfterPhoto ? <p className="fld-muted fld-center">{afterGoingUp ? t("punch.afterUploading") : t("punch.afterFirstNote")}</p> : null}
@@ -371,7 +373,7 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
               </div>
             </div>
           ) : null}
-          {can.addBeforePhoto && !before.length ? <button type="button" className="fld-big fld-secondary" onClick={() => beforeInput.current?.click()}><Camera size={20} /> {t("punch.addBefore")}</button> : null}
+          {can.addBeforePhoto && !before.length ? <button type="button" className="fld-big fld-secondary" onClick={beforeSource.choose}><Camera size={20} /> {t("punch.addBefore")}</button> : null}
           {busy ? <p className="fld-muted fld-center"><Loader2 size={16} className="spin" /></p> : null}
           {!anything ? <Note>{PUNCH_ACTIVE.includes(p.status) ? (ctx.isSub && p.status === "readyForReview" ? t("fld.waitingGc") : t("punch.viewOnly")) : t("punch.nothingToDo")}</Note> : null}
         </div>
