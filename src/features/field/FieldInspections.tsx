@@ -44,13 +44,15 @@ export function InspectionsCard({ ctx }: { ctx: Ctx }) {
 export function InspListScreen({ ctx }: { ctx: Ctx }) {
   const { t, project } = ctx;
   const list = useInspectionList(project.ItemId);
-  const [filter, setFilter] = useState<InspStatus>("open");
+  // Until the person picks a tab: "Open", or "Signed off" when nothing is open (an owner only ever sees signed-off ones).
+  const [picked, setFilter] = useState<InspStatus | null>(null);
   const bar = <AppBar title={t("insp.title")} sub={project.name} onBack={ctx.back} backLabel={t("fld.back")} />;
   if (!list.data) {
     return <>{bar}<div className="fld-body">{list.isError ? <Note tone="warn">{refusalText(list.error, t("fld.couldNotLoad"))}</Note> : <SkCardList count={3} className="fld-card" label={t("shell.loading")} />}</div></>;
   }
   const data = list.data;
   const statuses: InspStatus[] = ["open", "signedOff"];
+  const filter: InspStatus = picked ?? (data.inspections.some((i) => i.status === "open") || !data.inspections.some((i) => i.status === "signedOff") ? "open" : "signedOff");
   const rows = data.inspections.filter((i) => i.status === filter);
   return (
     <>
