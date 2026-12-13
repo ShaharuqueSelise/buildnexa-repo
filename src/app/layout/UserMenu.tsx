@@ -40,7 +40,7 @@ export function UserMenu({ onNavigate }: { onNavigate: (path: string) => void })
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="user-menu-trigger" aria-label="Open user menu">
+      <DropdownMenuTrigger className="user-menu-trigger" aria-label={t("shell.userMenu")}>
         <span className="avatar avatar-sm">{userInitials(profile)}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-[280px]">

@@ -8,6 +8,7 @@ import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, FileUp, Loader2, X } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
+import { useT } from "../../lib/i18n/LocalizationProvider";
 import { Badge, Button, Checkbox, Dialog, Field, Note, Select, fmt } from "../../shared/m/ui";
 import type { Tone } from "../../shared/m/ui";
 import { fetchRegister, nextLabel, publishSheets, readPdf, seedSheet } from "../drawings/drawingsApi";
@@ -83,12 +84,13 @@ export function RevisionAttach({ t, projectId, drawings, value, onChange, approv
 /** Publishes the picked PDF as the next revision of the sheet, linked to the RFI. Returns its id. */
 export function usePublishForRfi(projectId: string, rfiId: string) {
   const queryClient = useQueryClient();
+  const { t } = useT();
   return async (v: AttachedRevision): Promise<string> => {
     if (v.revisionId) return v.revisionId;
-    if (!v.file || !v.facts) throw new Error("Choose the PDF first.");
+    if (!v.file || !v.facts) throw new Error(t("rfi.rev.pdfFirst"));
     const reg = await fetchRegister(queryClient, projectId);
     const row = reg.sheets.find((s) => s.ItemId === v.sheetId);
-    if (!row) throw new Error("That sheet isn't in the drawing register any more.");
+    if (!row) throw new Error(t("rfi.rev.sheetGone"));
     const { results, detail } = await publishSheets(projectId, [{
       key: v.sheetId,
       file: v.file,

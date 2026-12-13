@@ -9,7 +9,8 @@ import * as Popover from "@radix-ui/react-popover";
 import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DayPicker } from "react-day-picker";
-import { enGB } from "react-day-picker/locale";
+import { de, enGB } from "react-day-picker/locale";
+import { useT } from "../../lib/i18n/LocalizationProvider";
 import { cx, useFieldLabelId } from "./ui";
 import { dateOrder, uiLocale, weekStartsOn } from "../../lib/region";
 import type { DateOrder } from "../../lib/region";
@@ -103,6 +104,7 @@ const CLASSES = {
 
 export function DatePicker({ value, onChange, min, max, disabled, clearable = true, className, id, "aria-label": ariaLabel, placeholder, locale }: DatePickerProps) {
   const fieldLabelId = useFieldLabelId();
+  const { t, language } = useT();
   const [open, setOpen] = useState(false);
   const textRef = useRef<HTMLInputElement>(null);
   const tag = locale ?? uiLocale();
@@ -152,10 +154,10 @@ export function DatePicker({ value, onChange, min, max, disabled, clearable = tr
         />
         {/* The × unmounts itself once the value is gone, so focus moves to the text (not to the page). */}
         {clearable && value && !disabled ? (
-          <button type="button" className="m-dp-btn" aria-label="Clear date" onClick={() => { onChange(""); textRef.current?.focus(); }}><X size={14} /></button>
+          <button type="button" className="m-dp-btn" aria-label={t("dp.clear")} onClick={() => { onChange(""); textRef.current?.focus(); }}><X size={14} /></button>
         ) : null}
         <Popover.Trigger asChild>
-          <button type="button" className="m-dp-btn m-dp-open" aria-label="Open calendar" disabled={disabled}><CalendarDays size={16} /></button>
+          <button type="button" className="m-dp-btn m-dp-open" aria-label={t("dp.open")} disabled={disabled}><CalendarDays size={16} /></button>
         </Popover.Trigger>
       </div>
       </Popover.Anchor>
@@ -163,7 +165,7 @@ export function DatePicker({ value, onChange, min, max, disabled, clearable = tr
         <Popover.Content className="m-dp-pop" align="start" sideOffset={6} collisionPadding={8}>
           <DayPicker
             mode="single"
-            locale={enGB}
+            locale={language === "de" ? de : enGB}
             weekStartsOn={weekStartsOn(tag)}
             showOutsideDays
             selected={selected}

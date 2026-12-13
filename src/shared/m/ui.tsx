@@ -10,6 +10,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { X } from "lucide-react";
 import "./m.css";
 import { fmtMoneyParts } from "../../lib/region";
+import { useT } from "../../lib/i18n/LocalizationProvider";
 
 export type Tone = "blue" | "green" | "amber" | "red" | "gray" | "purple" | "teal";
 
@@ -250,6 +251,7 @@ export function SearchInput({ value, onChange, placeholder = "Search" }: { value
 }
 
 export function Dialog({ title, onClose, children, footer, size = "md" }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; size?: "sm" | "md" | "lg" | "xl" }) {
+  const { t } = useT();
   useEffect(() => {
     // A control that used Escape itself (an open @mention list) keeps the panel open.
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) onClose(); };
@@ -263,7 +265,7 @@ export function Dialog({ title, onClose, children, footer, size = "md" }: { titl
       <div className={`m-dialog m-dialog-${size}`} role="dialog" aria-modal="true">
         <div className="m-dialog-head">
           <h2>{title}</h2>
-          <button className="m-icon-btn" onClick={onClose} aria-label="Close" type="button"><X size={18} /></button>
+          <button className="m-icon-btn" onClick={onClose} aria-label={t("common.close")} type="button"><X size={18} /></button>
         </div>
         <div className="m-dialog-body">{children}</div>
         {footer ? <div className="m-dialog-foot">{footer}</div> : null}
@@ -274,6 +276,7 @@ export function Dialog({ title, onClose, children, footer, size = "md" }: { titl
 
 /** Right-hand slide-over for record details. */
 export function Drawer({ title, onClose, children, footer }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+  const { t } = useT();
   useEffect(() => {
     // A control that used Escape itself (an open @mention list) keeps the panel open.
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) onClose(); };
@@ -285,7 +288,7 @@ export function Drawer({ title, onClose, children, footer }: { title: ReactNode;
       <div className="m-drawer">
         <div className="m-dialog-head">
           <h2>{title}</h2>
-          <button className="m-icon-btn" onClick={onClose} aria-label="Close" type="button"><X size={18} /></button>
+          <button className="m-icon-btn" onClick={onClose} aria-label={t("common.close")} type="button"><X size={18} /></button>
         </div>
         <div className="m-drawer-body">{children}</div>
         {footer ? <div className="m-dialog-foot">{footer}</div> : null}

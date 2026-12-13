@@ -609,10 +609,10 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
             ><MapPin size={15} /> {addMode ? t("drw.v.tapSheet") : t("drw.v.addPin")}</button>
             <button type="button" className="m-drw-tool" disabled title={t("drw.v.compareHint")}><Columns2 size={15} /> {t("drw.v.compare")} <ReleaseTag release="R2" /></button>
             <span className="m-drw-markup" title={t("drw.v.markupHint")}>
-              <button type="button" className="m-drw-tool" disabled aria-label="Cloud"><Cloud size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled aria-label="Arrow"><MoveUpRight size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled aria-label="Text"><Type size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled aria-label="Measure"><Ruler size={15} /></button>
+              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.cloud")}><Cloud size={15} /></button>
+              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.arrow")}><MoveUpRight size={15} /></button>
+              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.text")}><Type size={15} /></button>
+              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.measure")}><Ruler size={15} /></button>
               <button type="button" className="m-drw-tool" disabled><Lock size={13} /> {t("drw.v.private")}</button>
               <ReleaseTag release="R3" />
             </span>

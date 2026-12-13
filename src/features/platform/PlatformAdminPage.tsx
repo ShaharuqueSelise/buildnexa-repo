@@ -357,7 +357,6 @@ function AdminsTab({ toast }: { toast: (text: string, tone?: "good" | "warn") =>
         </table>
         {admins.isLoading ? <div style={{ padding: "0 16px" }}><SkRows rows={3} avatar label={t("shell.loading")} /></div> : null}
       </div>
-      {rows.length === 1 ? <Note tone="warn">{t("plat.admin.onlyOne")}</Note> : null}
 
       {adding ? (
         <Dialog
