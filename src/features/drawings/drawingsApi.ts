@@ -390,6 +390,11 @@ export function seedSheet(queryClient: ReturnType<typeof useQueryClient>, projec
   queryClient.setQueryData<SheetDetail>(sheetKey(projectId, detail.sheet.ItemId), detail);
 }
 
+/** Reload the register unless a reload is already running (on Blocks one can take 5-30 s). */
+export function refreshDrawingsIfIdle(queryClient: ReturnType<typeof useQueryClient>, projectId: string) {
+  if (!queryClient.isFetching({ queryKey: listKey(projectId) })) void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+}
+
 export function refreshDrawings(queryClient: ReturnType<typeof useQueryClient>, projectId: string, sheetIds: string[] = []) {
   void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
   for (const id of sheetIds) void queryClient.invalidateQueries({ queryKey: sheetKey(projectId, id) });

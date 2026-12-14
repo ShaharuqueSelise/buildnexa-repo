@@ -23,7 +23,7 @@ import { useProjects } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { fileSize } from "../files/files";
 import {
-  MAX_SHEET_BYTES, disciplineFor, guessFromName, nextLabel, publishSheets, readPdf, refreshDrawings, revisionLinks, seedSheet, sheetKeyOf, useDrawings
+  MAX_SHEET_BYTES, disciplineFor, guessFromName, nextLabel, publishSheets, readPdf, refreshDrawings, refreshDrawingsIfIdle, revisionLinks, seedSheet, sheetKeyOf, useDrawings
 } from "./drawingsApi";
 import type { Discipline, PdfFacts, PublishRow, Register, RevisionSummary, SheetRow } from "./drawingsApi";
 import { SheetViewer } from "./SheetViewer";
@@ -100,6 +100,10 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
     try { return (localStorage.getItem("bnx.drawings.mode") as ViewMode) || "grid"; } catch { return "grid"; }
   });
   const [upload, setUpload] = useState(false);
+  // Sheets just published: the register reload on Blocks can take 5-30 s, so say so until they show.
+  const [arriving, setArriving] = useState<{ items: Arrival[]; since: number; slow: boolean } | null>(null);
+  const [arrived, setArrived] = useState<string[]>([]);
+  const queryClient = useQueryClient();
   const [extra, setExtra] = useState<Record<string, string>>({});
   const asked = useRef(new Set<string>());
 
@@ -109,6 +113,28 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
 
   const data = list.data;
   const sheets = useMemo(() => data?.sheets ?? [], [data]);
+
+  const notYet = useMemo(() => (arriving?.items ?? []).filter((a) => !sheets.some((s) => s.ItemId === a.sheetId &&
+    (s.revisions.some((r) => r.ItemId === a.revisionId) || s.proposal?.revisionId === a.revisionId))), [arriving, sheets]);
+  useEffect(() => {
+    if (!arriving) return;
+    if (!notYet.length) {
+      setArrived(arriving.items.map((a) => a.number));
+      setArriving(null);
+      return;
+    }
+    // Ask again every 5 s; after 90 s say it is slow, but keep asking.
+    const timer = window.setInterval(() => {
+      refreshDrawingsIfIdle(queryClient, projectId);
+      if (Date.now() - arriving.since > 90_000) setArriving((a) => (a && !a.slow ? { ...a, slow: true } : a));
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [arriving, notYet.length, queryClient, projectId]);
+  useEffect(() => {
+    if (!arrived.length) return;
+    const timer = window.setTimeout(() => setArrived([]), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [arrived]);
   const order = useMemo(() => {
     const known = (data?.disciplines ?? []).map((d) => d.name);
     return [...known, ...Array.from(new Set(sheets.map((s) => s.discipline))).filter((d) => !known.includes(d))];
@@ -185,6 +211,19 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
         </>}
       />
       {data.archived ? <Note tone="warn">{t("drw.archived")}</Note> : null}
+      {arriving ? (
+        <Note tone={arriving.slow ? "warn" : "info"}>
+          <span className="m-row m-row-wrap">
+            <Loader2 className="spin" size={14} />
+            <b>{fmt(t(notYet.length === 1 ? "drw.arriving.one" : "drw.arriving.many"), { count: notYet.length, numbers: notYet.map((a) => a.number).join(", ") })}</b>
+            <span>{t(arriving.slow ? "drw.arriving.slow" : "drw.arriving.wait")}</span>
+          </span>
+        </Note>
+      ) : arrived.length ? (
+        <Note tone="good">
+          <span className="m-row m-row-wrap"><CheckCircle2 size={14} /> <b>{fmt(t(arrived.length === 1 ? "drw.arrived.one" : "drw.arrived.many"), { count: arrived.length, numbers: arrived.join(", ") })}</b></span>
+        </Note>
+      ) : null}
 
       <div className="m-kpis">
         <Kpi label={t("drw.kpi.sheets")} value={sheets.length} hint={fmt(t("drw.kpi.disciplines"), { count: new Set(sheets.map((s) => s.discipline)).size })} />
@@ -282,7 +321,11 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
           projectId={projectId}
           register={data}
           onClose={() => setUpload(false)}
-          onDone={(ids) => { setUpload(false); if (ids.length === 1 && ids[0]) onNavigate(`/drawings/${ids[0]}`); }}
+          onDone={(done) => {
+            setUpload(false);
+            if (done.length === 1 && done[0]) onNavigate(`/drawings/${done[0].sheetId}`);
+            else if (done.length) { setArrived([]); setArriving({ items: done, since: Date.now(), slow: false }); }
+          }}
           toast={toast}
           t={t}
         />
@@ -344,6 +387,8 @@ function RecentRevisions({ sheets, can, t, onOpen }: { sheets: SheetRow[]; can: 
 }
 
 // ---------- upload ----------
+/** A sheet revision just published, waited for in the register. */
+export type Arrival = { sheetId: string; revisionId: string; number: string };
 type Row = Omit<PublishRow, "facts"> & { facts?: PdfFacts; state: "reading" | "ready" | "sending" | "done" | "failed"; progress: number; error?: string };
 type Refusal = { name: string; text: string };
 
@@ -356,7 +401,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
   /** "New revision" from the viewer: a single file becomes the next revision of this sheet. */
   presetSheetId?: string;
   onClose: () => void;
-  onDone: (sheetIds: string[]) => void;
+  onDone: (published: Arrival[]) => void;
   toast: Toast;
   t: T;
 }) {
@@ -463,6 +508,10 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
         return res ? { ...r, state: res.ok ? "done" : "failed", error: res.error, progress: 1 } : r;
       }));
       const okIds = results.filter((x) => x.ok).map((x) => x.sheetId ?? "");
+      const published: Arrival[] = results.flatMap((x) => {
+        const row = todo.find((r) => r.key === x.key);
+        return x.ok && x.sheetId && x.revisionId ? [{ sheetId: x.sheetId, revisionId: x.revisionId, number: row?.sheetNumber.trim() ?? "" }] : [];
+      });
       // The sheet came back with the answer: show it now, and reload only the register.
       if (detail) seedSheet(queryClient, projectId, detail);
       refreshDrawings(queryClient, projectId, okIds.filter((id) => id && id !== detail?.sheet.ItemId));
@@ -478,7 +527,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
       const proposed = results.filter((x) => x.ok && x.proposed).length;
       if (proposed) toast(fmt(t(proposed === 1 ? "drw.up.proposedOne" : "drw.up.proposed"), { count: proposed }));
       else if (okIds.length) toast(fmt(t(okIds.length === 1 ? "drw.up.doneOne" : "drw.up.done"), { count: okIds.length }));
-      if (!failedCount) onDone(okIds);
+      if (!failedCount) onDone(published);
       else toast(fmt(t("drw.up.someFailed"), { count: failedCount }), "warn");
     } catch (error) {
       setRows((old) => old.map((r) => (r.state === "sending" ? { ...r, state: "failed", error: errorText(t, error) } : r)));
@@ -554,7 +603,14 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
               </div>
               <Field label={t("drw.f.note")}><input className="m-input" value={r.note} maxLength={300} disabled={locked} onChange={(e) => update(r.key, { note: e.target.value })} placeholder={t("drw.f.notePh")} /></Field>
               {designerOnly && existing && r.state !== "done" ? <span className="m-small m-muted">{t("drw.up.designerInfo")}</span> : null}
-              {r.state === "sending" ? <ProgressBar value={r.progress * 100} /> : null}
+              {r.state === "sending" ? (
+                <div className="m-stack-v" style={{ gap: 4 }}>
+                  <span className="m-small m-muted m-row"><Loader2 className="spin" size={12} /> {r.progress < 0.9
+                    ? fmt(t("drw.up.uploading"), { pct: Math.round((r.progress / 0.9) * 100) })
+                    : t("drw.up.saving")}</span>
+                  <ProgressBar value={r.progress * 100} />
+                </div>
+              ) : null}
               {r.error ? <span className="m-small" style={{ color: "hsl(var(--m-red-fg))", fontWeight: 600 }}>{r.error}</span> : err ? <span className="m-small" style={{ color: "hsl(var(--m-red-fg))", fontWeight: 600 }}>{err}</span> : null}
             </div>
           );

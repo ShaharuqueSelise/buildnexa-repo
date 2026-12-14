@@ -245,7 +245,7 @@ function InspectionDialog({ project, list, existing, onClose, onDone, toast }: {
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{err || (!existing ? fmt(t("insp.willHave"), { count: template ? template.lines : typed.length }) : "")}</span>
         <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
-        <Button icon={existing ? <Check size={14} /> : <ClipboardList size={14} />} onClick={submit} disabled={!!err || act.isPending}>{existing ? t("common.save") : t("insp.start")}</Button>
+        <Button icon={existing ? <Check size={14} /> : <ClipboardList size={14} />} onClick={submit} disabled={!!err} busy={act.isPending}>{act.isPending ? t(existing ? "insp.saving" : "insp.fld.starting") : existing ? t("common.save") : t("insp.start")}</Button>
       </>}
     >
       <div className="m-form">
@@ -293,7 +293,7 @@ function LinesDialog({ project, insp, onClose, toast }: { project: ProjectRow; i
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{err || fmt(t("insp.linesN"), { count: next.length })}</span>
         <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
-        <Button icon={<Check size={14} />} disabled={!!err || act.isPending} onClick={() => act.mutate({ action: "setLines", inspectionId: insp.id, lines: next }, {
+        <Button icon={<Check size={14} />} disabled={!!err} busy={act.isPending} onClick={() => act.mutate({ action: "setLines", inspectionId: insp.id, lines: next }, {
           onSuccess: () => { toast(fmt(t("insp.saved"), { number: insp.number })); onClose(); },
           onError: (e) => toast(refusalText(e, t("common.error")), "warn")
         })}>{t("common.save")}</Button>
@@ -499,7 +499,7 @@ export function PunchForm({ line, companies, defaultCompanyId, needsLocation, bu
       {needsLocation ? <input className="m-input" value={location} maxLength={120} onChange={(e) => setLocation(e.target.value)} placeholder={t("insp.punchWherePh")} aria-label={t("insp.field.location")} /> : null}
       <p className="m-muted m-small" style={{ margin: 0 }}>{line.photoIds.length ? t("insp.punchPhotosMove") : t("insp.punchNoPhotos")}</p>
       <div className="m-row">
-        <Button small icon={<ClipboardCheck size={14} />} disabled={!!err || busy} title={err || undefined} onClick={() => onSave({ title: title.trim(), assigneeCompanyId: company, location: location.trim() })}>{busy ? t("insp.punchSaving") : t("insp.punchCreate")}</Button>
+        <Button small icon={<ClipboardCheck size={14} />} disabled={!!err} busy={busy} title={err || undefined} onClick={() => onSave({ title: title.trim(), assigneeCompanyId: company, location: location.trim() })}>{busy ? t("insp.punchSaving") : t("insp.punchCreate")}</Button>
         <Button small variant="ghost" onClick={onCancel}>{t("common.cancel")}</Button>
         {err ? <span className="m-small m-muted">{err}</span> : null}
       </div>
@@ -639,6 +639,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
   const can = d.can;
   const busy = answering;
   const counts = countsOfLines(shown);
+  const going = (action: string) => act.isPending && act.variables?.action === action;
   const run = (body: Parameters<typeof act.mutate>[0], done?: (x: InspDetail) => void) =>
     act.mutate(body, { onSuccess: (x) => done?.(x), onError: (e) => toast(refusalText(e, t("common.error")), "warn") });
   const answerAll = (r: LineResult, lines: InspLine[]) => { for (const l of lines) if (l.result === "open") queue({ lineId: l.id, result: r }); };
@@ -666,7 +667,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
           <Button variant="secondary" icon={<FileDown size={14} />} disabled={Boolean(pdf.busy)} onClick={() => void pdf.run()} title={t("insp.pdf.hint")}>{pdf.busy ?? t("insp.pdf.button")}</Button>
           {can.edit ? <Button variant="secondary" icon={<Pencil size={14} />} onClick={() => setDialog("edit")} disabled={!list.data}>{t("insp.editDetails")}</Button> : null}
           {can.editLines ? <Button variant="secondary" icon={<ListChecks size={14} />} onClick={() => setDialog("lines")} disabled={busy}>{t("insp.editLines")}</Button> : null}
-          {can.reInspect ? <Button icon={<RefreshCw size={15} />} disabled={act.isPending} onClick={() => run({ action: "reInspect", inspectionId: insp.id, clientRequestId: newRequestId() }, (x) => { toast(fmt(t("insp.reStarted"), { number: x.inspection.number })); onNavigate(`/inspections/${x.inspection.id}`); })}>{fmt(t("insp.reInspect"), { count: insp.counts.fail })}</Button> : null}
+          {can.reInspect ? <Button icon={<RefreshCw size={15} />} disabled={act.isPending} busy={going("reInspect")} onClick={() => run({ action: "reInspect", inspectionId: insp.id, clientRequestId: newRequestId() }, (x) => { toast(fmt(t("insp.reStarted"), { number: x.inspection.number })); onNavigate(`/inspections/${x.inspection.id}`); })}>{fmt(t("insp.reInspect"), { count: insp.counts.fail })}</Button> : null}
           {can.void ? <Button variant="ghost" icon={<Ban size={15} />} onClick={() => setDialog("void")}>{t("insp.void")}</Button> : null}
         </div>
       </div>
@@ -721,7 +722,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
               <div className="m-stack-v">
                 {counts.open ? <Note tone="info">{fmt(t("insp.stillOpen"), { count: counts.open })}</Note> : <Note tone={counts.fail ? "warn" : "good"}>{counts.fail ? fmt(t("insp.readyFail"), { count: counts.fail }) : t("insp.readyPass")}</Note>}
                 <Field label={t("insp.signNote")}><textarea className="m-input" rows={3} maxLength={INSP_NOTE_MAX} value={signNote} onChange={(e) => setSignNote(e.target.value)} placeholder={t("insp.signNotePh")} /></Field>
-                <Button variant="success" icon={<ShieldCheck size={15} />} disabled={counts.open > 0 || busy || act.isPending} title={counts.open ? fmt(t("insp.stillOpen"), { count: counts.open }) : undefined}
+                <Button variant="success" icon={<ShieldCheck size={15} />} disabled={counts.open > 0 || busy || act.isPending} busy={going("signOff")} title={counts.open ? fmt(t("insp.stillOpen"), { count: counts.open }) : undefined}
                   onClick={() => run({ action: "signOff", inspectionId: insp.id, note: signNote.trim() }, (x) => { toast(fmt(t("insp.signedToast"), { number: x.inspection.number })); setSignNote(""); })}>{t("insp.signOffBtn")}</Button>
                 <p className="m-muted m-small" style={{ margin: 0 }}>{t("insp.signLocks")}</p>
               </div>
@@ -750,7 +751,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
       {dialog === "void" ? (
         <Dialog title={fmt(t("insp.voidTitle"), { number: insp.number })} size="sm" onClose={() => setDialog(null)} footer={<>
           <Button variant="secondary" onClick={() => setDialog(null)}>{t("common.cancel")}</Button>
-          <Button variant="danger" icon={<Ban size={14} />} disabled={act.isPending || voidReason.trim().length < 3} onClick={() => run({ action: "void", inspectionId: insp.id, reason: voidReason.trim() }, () => { toast(fmt(t("insp.voidedToast"), { number: insp.number }), "warn"); setDialog(null); })}>{t("insp.void")}</Button>
+          <Button variant="danger" icon={<Ban size={14} />} disabled={act.isPending || voidReason.trim().length < 3} busy={going("void")} onClick={() => run({ action: "void", inspectionId: insp.id, reason: voidReason.trim() }, () => { toast(fmt(t("insp.voidedToast"), { number: insp.number }), "warn"); setDialog(null); })}>{t("insp.void")}</Button>
         </>}>
           <div className="m-stack-v">
             <p style={{ margin: 0 }}>{t("insp.voidText")}</p>
