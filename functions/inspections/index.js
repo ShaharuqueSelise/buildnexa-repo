@@ -1217,6 +1217,8 @@ async function linePunch(db, c, punchItemIds) {
 // - signed off with failed checks: the inspected company's people (bell + email: there is work);
 // - signed off, everything passed: the inspected company's people (bell);
 // - signed off, either way: the other PMs and superintendents on the team (bell);
+// - signed off, either way: the owner's representatives (bell + email: owners seldom open the
+//   app, and a signed-off inspection is the first time they may see it; added 2026-12-15);
 // - a re-inspection started: the inspected company's people (bell), so they know it's coming.
 // The person who did it is never told. Punch items made from failed lines tell their company
 // through the punch Function. A notice that fails never fails the change.
@@ -1224,6 +1226,7 @@ const PREF_FIELDS = "ItemId userId emailEnabled";
 const inspLink = (i) => `/inspections/${i.ItemId}`;
 const companyPeople = (c, i) => (i.companyId ? c.active.filter((m) => m.role === SUB && m.companyId === i.companyId) : []);
 const officePeople = (c) => c.active.filter((m) => m.role === PM || m.role === SUPT);
+const ownerPeople = (c) => c.active.filter((m) => m.role === OWNER);
 const whereText = (i, c) => (i.placeCode ? placePathOf(i.placeCode, c.sitePlaces) : "") || i.location || "";
 const listOf = (texts, max = 3) => texts.slice(0, max).map((x) => `“${x}”`).join(", ") + (texts.length > max ? `, +${texts.length - max} more` : "");
 
@@ -1240,6 +1243,13 @@ function noticesFor(c, insp, event, extra = {}) {
       body: `${head}${re}${insp.companyName ? ` · ${insp.companyName}` : ""}`,
       email: false
     }];
+    out.push({
+      kind: "ownerSignedOff",
+      to: ownerPeople(c),
+      title: `${insp.number} signed off: ${outcome}`,
+      body: `${head}${re}${insp.companyName ? ` · ${insp.companyName}` : ""} · signed off by ${actor(c)}`,
+      email: true
+    });
     if (failed.length) {
       out.push({
         kind: "failed",
