@@ -877,7 +877,7 @@ function placePathOf(code, places) {
 
 const RR_PROPOSED = ["pending", "rejected"];
 const RR_PREF_FIELDS = "ItemId userId emailEnabled";
-const rrHtml = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself: values go in as plain text (17 Dec 2026, "&amp;" fix).
 const rrName = (c) => c.mine?.displayName || "Someone";
 
 /** Issued to the team (current or superseded): not a proposal and not voided. */
@@ -1007,10 +1007,10 @@ async function rrSend(db, c, people, { title, body, link, kind, subject, text, b
       for (const m of people) {
         if (!m.email || off.has(m.userId)) continue;
         tasks.push(db.mail(m.email, fullSubject, {
-          DisplayName: rrHtml(m.displayName || ""),
-          Heading: rrHtml(subject),
-          Text: rrHtml(text),
-          ProjectName: rrHtml(c.project?.name || ""),
+          DisplayName: m.displayName || "",
+          Heading: subject,
+          Text: text,
+          ProjectName: c.project?.name || "",
           ButtonLabel: button,
           ButtonUrl: `${db.appUrl}${link}`,
           SettingsUrl: `${db.appUrl}/inbox?tab=settings`
@@ -1503,7 +1503,7 @@ function history(db, c, r, action, summary, extra = {}) {
 // A failure here never fails the change: it is returned as `notified.failed` for support.
 const PREF_FIELDS = "ItemId userId emailEnabled";
 // Email bodies are HTML: what people typed (subjects, names) is escaped before it goes in.
-const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself, so values go in as plain text (a second escape showed "&amp;" in emails, fixed 17 Dec 2026).
 const shortDate = (iso) => {
   try {
     return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${String(iso).slice(0, 10)}T12:00:00Z`));
@@ -1586,10 +1586,10 @@ async function tell(db, c, before, r, event, extra = {}) {
       if (!n.email || emailOff.has(u) || !m.email) continue;
       const subject = `${c.project.number ? `[${c.project.number}] ` : ""}${n.title}`;
       tasks.push(db.mail(m.email, subject, {
-        DisplayName: html(m.displayName || ""),
-        Heading: html(n.title),
-        Text: html(n.body),
-        ProjectName: html(c.project.name || ""),
+        DisplayName: m.displayName || "",
+        Heading: n.title,
+        Text: n.body,
+        ProjectName: c.project.name || "",
         ButtonLabel: "Open the RFI",
         ButtonUrl: `${db.appUrl}${link}`,
         SettingsUrl: `${db.appUrl}/inbox?tab=settings`
@@ -2057,10 +2057,10 @@ async function remindProject(db, project, rfis, now, out, options) {
       const m = memberOf(c, u);
       if (!m.email || !emailsOn(u)) continue;
       tasks.push(db.mail(m.email, `${project.number ? `[${project.number}] ` : ""}${n.title}`, {
-        DisplayName: html(m.displayName || ""),
-        Heading: html(n.title),
-        Text: html(n.body),
-        ProjectName: html(project.name || ""),
+        DisplayName: m.displayName || "",
+        Heading: n.title,
+        Text: n.body,
+        ProjectName: project.name || "",
         ButtonLabel: kind === "rfi.digest" ? "Open the overdue RFIs" : "Open the RFI",
         ButtonUrl: `${db.appUrl}${link}`,
         SettingsUrl: `${db.appUrl}/inbox?tab=settings`

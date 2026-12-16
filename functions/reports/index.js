@@ -732,7 +732,7 @@ const text = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, ma
 const longText = (v, max) => String(v ?? "").trim().slice(0, max);
 const expiry = () => new Date(Date.now() + LINK_MINUTES * 60 * 1000).toISOString();
 const actor = (c) => c.mine.displayName || "Someone";
-const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself, so values go in as plain text (a second escape showed "&amp;" in emails, fixed 17 Dec 2026).
 const count = (v) => {
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 ? n : 0;
@@ -945,10 +945,10 @@ async function deliver(db, project, messages, result) {
     if (!x.email || !x.m.email || !emailsOn(x.m.userId)) continue;
     const subject = `${project.number ? `[${project.number}] ` : ""}${x.title}`;
     tasks.push(db.mail(x.m.email, subject, {
-      DisplayName: html(x.m.displayName || ""),
-      Heading: html(x.title),
-      Text: html(x.body),
-      ProjectName: html(project.name || ""),
+      DisplayName: x.m.displayName || "",
+      Heading: x.title,
+      Text: x.body,
+      ProjectName: project.name || "",
       ButtonLabel: "Open the report",
       ButtonUrl: `${db.appUrl}${x.link}`,
       SettingsUrl: `${db.appUrl}/inbox?tab=settings`

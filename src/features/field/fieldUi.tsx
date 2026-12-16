@@ -1,6 +1,7 @@
 // Shared pieces of the Field app: the screen state, the context every tab gets, the app bar and
 // the punch row. See FieldPage.tsx for the shell.
 import { AlertTriangle, ArrowLeft, Camera, Images, Loader2 } from "lucide-react";
+import { OutboxMenu } from "../../app/layout/OutboxMenu";
 import { useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -63,6 +64,7 @@ export function AppBar({ title, sub, right, onBack, backLabel }: { title: ReactN
         <h1>{title}</h1>
         {sub ? <small>{sub}</small> : null}
       </div>
+      <OutboxMenu />
       {right}
     </header>
   );

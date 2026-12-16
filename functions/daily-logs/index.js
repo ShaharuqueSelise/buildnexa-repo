@@ -1853,7 +1853,7 @@ async function correct(db, me, args) {
 // The 18:00 "log missing" reminder runs from a scheduled workflow: see runMissing below.
 const PREF_FIELDS = "ItemId userId emailEnabled reminderEmails";
 const REMIND_EVERY_MS = 60 * 60 * 1000;
-const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself, so values go in as plain text (a second escape showed "&amp;" in emails, fixed 17 Dec 2026).
 const logLink = (c, date) => `/daily-logs/${date}?project=${c.projectId}`;
 const shortDay = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 
@@ -1881,10 +1881,10 @@ async function deliver(db, c, messages, { reminder = false } = {}) {
     for (const x of list) {
       if (!x.email || !x.m.email || !emailsOn(x.m.userId)) continue;
       tasks.push(db.mail(x.m.email, `${c.project.number ? `[${c.project.number}] ` : ""}${x.title}`, {
-        DisplayName: html(x.m.displayName || ""),
-        Heading: html(x.title),
-        Text: html(x.body),
-        ProjectName: html(c.project.name || ""),
+        DisplayName: x.m.displayName || "",
+        Heading: x.title,
+        Text: x.body,
+        ProjectName: c.project.name || "",
         ButtonLabel: "Open the daily log",
         ButtonUrl: `${db.appUrl}${x.link}`,
         SettingsUrl: `${db.appUrl}/inbox?tab=settings`

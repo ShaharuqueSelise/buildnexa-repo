@@ -1066,7 +1066,9 @@ function mentionsInput(raw, c, item) {
 }
 
 // Photos linked to items: { before: [], after: [] } per item id, newest first. After photos count
-// only from `afterPhotoSince` (sending an item back asks for a new one).
+// only from `afterPhotoSince` (sending an item back asks for a new one). The ones from before a
+// send-back are kept as `earlier`: the item still shows them as the attempts that were sent back
+// (17 Dec 2026), they just don't count as the after photo any more.
 function photosByItem(photos) {
   const m = new Map();
   for (const p of photos) {
@@ -1081,7 +1083,8 @@ function photoSummary(item, list = []) {
   const since = String(item.afterPhotoSince ?? "");
   const before = list.filter((p) => p.linkRole !== "after");
   const after = list.filter((p) => p.linkRole === "after" && String(p.uploadedAt ?? "") >= since);
-  return { before, after };
+  const earlier = since ? list.filter((p) => p.linkRole === "after" && String(p.uploadedAt ?? "") < since) : [];
+  return { before, after, earlier };
 }
 
 function abilities(item, c, photos) {
@@ -1343,11 +1346,12 @@ async function detail(db, c, itemOrId) {
   ]);
   const place = places.get(item.ItemId);
   const photos = photoSummary(item, photosByItem(photoRows).get(item.ItemId));
-  const shown = [...photos.before, ...photos.after];
+  const shown = [...photos.before, ...photos.after, ...photos.earlier];
   const links = await linksFor(db, [...shown.flatMap((p) => [p.thumbFileId, p.previewFileId || p.fileId]), place?.sheet.currentThumbFileId]);
-  const photoView = (p, role) => ({
+  const photoView = (p, role, earlier = false) => ({
     ItemId: p.ItemId,
     role,
+    ...(earlier ? { earlier: true } : {}),
     caption: p.caption ?? "",
     takenAt: p.takenAt,
     uploadedAt: p.uploadedAt,
@@ -1374,7 +1378,7 @@ async function detail(db, c, itemOrId) {
           thumbUrl: links[place.sheet.currentThumbFileId] ?? undefined
         }
       : null,
-    photos: [...photos.before.map((p) => photoView(p, "before")), ...photos.after.map((p) => photoView(p, "after"))],
+    photos: [...photos.before.map((p) => photoView(p, "before")), ...photos.after.map((p) => photoView(p, "after")), ...photos.earlier.map((p) => photoView(p, "after", true))],
     comments: comments
       .filter((x) => !x.isVoided)
       .sort((a, b) => String(a.postedAt).localeCompare(String(b.postedAt)))
@@ -1456,7 +1460,7 @@ async function get(db, me, args) {
 // A bulk change sends one notice per person ("4 punch items were closed"). Emails follow the person's settings (email off = bell only;
 // the overdue digest also follows "reminder emails").
 const PREF_FIELDS = "ItemId userId emailEnabled reminderEmails";
-const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself, so values go in as plain text (a second escape showed "&amp;" in emails, fixed 17 Dec 2026).
 const shortDate = (iso) => {
   try {
     return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${String(iso).slice(0, 10)}T12:00:00Z`));
@@ -1540,10 +1544,10 @@ async function deliver(db, project, messages, result, { reminder = false } = {})
     if (!x.email || !x.m.email || !emailsOn(x.m.userId)) continue;
     const subject = `${project.number ? `[${project.number}] ` : ""}${x.title}`;
     tasks.push(db.mail(x.m.email, subject, {
-      DisplayName: html(x.m.displayName || ""),
-      Heading: html(x.title),
-      Text: html(x.body),
-      ProjectName: html(project.name || ""),
+      DisplayName: x.m.displayName || "",
+      Heading: x.title,
+      Text: x.body,
+      ProjectName: project.name || "",
       ButtonLabel: x.link.startsWith("/punch/") ? "Open the punch item" : "Open the punch list",
       ButtonUrl: `${db.appUrl}${x.link}`,
       SettingsUrl: `${db.appUrl}/inbox?tab=settings`

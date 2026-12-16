@@ -989,7 +989,7 @@ const ROLE_WORDS = {
   "design-reviewer": "Designer / Consultant",
   "owner-viewer": "Owner"
 };
-const html = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself, so values go in as plain text (a second escape showed "&amp;" in emails, fixed 17 Dec 2026).
 const TELL_PREF_FIELDS = "ItemId userId emailEnabled";
 
 async function tellAdded(db, me, project, added, actorName) {
@@ -1011,10 +1011,10 @@ async function tellAdded(db, me, project, added, actorName) {
       result.bell += 1;
       if (!a.email || emailsOn.get(a.userId) === false) return;
       await db.mail(a.email, `[${project.number}] ${title}`, {
-        DisplayName: html(a.name || ""),
-        Heading: html(title),
-        Text: html(body),
-        ProjectName: html(project.name || ""),
+        DisplayName: a.name || "",
+        Heading: title,
+        Text: body,
+        ProjectName: project.name || "",
         ButtonLabel: "Open the project",
         ButtonUrl: `${db.appUrl}${link}`,
         SettingsUrl: `${db.appUrl}/inbox?tab=settings`

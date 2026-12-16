@@ -10,6 +10,7 @@ import { SkNav } from "./ShellSkeleton";
 import { BrandMark, BrandWord } from "../../shared/m/Brand";
 import { NAV_GROUPS, navItemFor, navItems, visibleModules } from "./navItems";
 import { NotificationsMenu } from "./NotificationsMenu";
+import { OutboxMenu } from "./OutboxMenu";
 import { UserMenu } from "./UserMenu";
 import "./Shell.css";
 import { useT } from "../../lib/i18n/LocalizationProvider";
@@ -162,6 +163,7 @@ export function AppShell({ activePath, children, onNavigate }: { activePath: str
           <div className="m-top-spacer" />
           <LanguageSwitcher />
           <ThemeSwitcher />
+          <OutboxMenu />
           <NotificationsMenu onNavigate={onNavigate} />
           <UserMenu onNavigate={onNavigate} />
         </header>

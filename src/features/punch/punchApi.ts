@@ -14,7 +14,7 @@
 // (a Function call can sit in the Blocks queue for a minute), shown in the list as "Sending…", and
 // its photo goes into the app's photo queue (features/photos) once the item has its number. A
 // failed send stays in the list with Retry; the same request id means a retry never makes two.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { blocksClient } from "../../lib/blocks/client";
@@ -22,6 +22,8 @@ import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/funct
 import { projectCan } from "../../lib/permissions";
 import { addWorkingDays, todayIso } from "../../lib/workdays";
 import { enqueuePhotos, usePhotoQueue } from "../photos/photosApi";
+import { discard, enqueue, newRequestId, outboxEntries, retry, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 import { placesOfProject, tradesOfProject, useWorkspace } from "../projects/projectsApi";
 import type { CompanyRow, ProjectRow, TeamRow } from "../projects/projectsApi";
 import { tradeCodeOf } from "../../lib/trades";
@@ -136,10 +138,10 @@ export type PunchCan = {
   hasAfterPhoto: boolean;
 };
 
-export type PunchPhoto = { ItemId: string; role: "before" | "after"; caption: string; takenAt?: string; uploadedAt: string; uploadedByName: string; thumbUrl?: string; previewUrl?: string };
+export type PunchPhoto = { ItemId: string; role: "before" | "after"; /** An after photo from before a send-back: shown, but no longer counts. */ earlier?: boolean; caption: string; takenAt?: string; uploadedAt: string; uploadedByName: string; thumbUrl?: string; previewUrl?: string };
 /** Someone a comment may mention: a person on the team who can open the item. */
 export type PunchPerson = { userId: string; displayName: string; role: string; companyName: string };
-export type PunchComment = { ItemId: string; body: string; authorUserId: string; authorName: string; postedAt: string; mentions: { userId: string; displayName: string }[] };
+export type PunchComment = { ItemId: string; body: string; authorUserId: string; authorName: string; postedAt: string; mentions: { userId: string; displayName: string }[]; /** Still in the outbox (A3): not saved yet, or refused. */ outbox?: "sending" | "failed" };
 export type PunchHistory = { ItemId: string; action: string; actorName?: string; at: string; summary?: string; reason?: string; fromStatus?: string; toStatus?: string };
 
 /** Where the item is pinned: the sheet's current thumbnail and the spot on it (0..1). */
@@ -341,10 +343,13 @@ export function usePunchList(projectId?: string) {
     const timer = window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: listKey(projectId) }), wait);
     return () => window.clearTimeout(timer);
   }, [expires, projectId, queryClient]);
-  const data = useMemo(() => {
+  const merged = useMemo(() => {
     if (!direct || !rows.data || !project || !myRole) return fn.data;
     return mergeList(rows.data, { role: myRole, project, team: ws.data?.team ?? [], companies: ws.data?.companies ?? [], myUserId }, fn.data);
   }, [direct, rows.data, fn.data, project, myRole, ws.data?.team, ws.data?.companies, myUserId]);
+  // Changes still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (merged ? rowsWithPending(merged, outbox) : merged), [merged, outbox]);
   // Staff: the gateway answer is enough to show the list; an error counts only when neither layer answered.
   const error = data ? null : direct ? rows.error ?? fn.error : fn.error;
   return {
@@ -356,13 +361,17 @@ export function usePunchList(projectId?: string) {
 }
 
 export function usePunchItem(projectId?: string, itemId?: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: detailKey(projectId, itemId),
     queryFn: () => call<PunchDetail>({ action: "get", projectId, itemId }),
     enabled: Boolean(projectId && itemId && FUNCTIONS.punch),
     retry: false,
     refetchInterval: 40 * 60_000 // photo links last an hour
   });
+  // Changes still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? withPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
 }
 
 /** The item's detail into both caches: its own, and its row in the list. */
@@ -447,7 +456,12 @@ export async function runBulk(queryClient: QueryClient, projectId: string, op: P
   return out;
 }
 
-// ---------- quick create in the background ----------
+// ---------- instant saves: the app's outbox (R2 · A3, 17 Dec 2026) ----------
+// New items and everyday changes (edit, reassign, start, mark ready, comment) go into the outbox
+// (lib/outbox.ts): the screens show them at once and the outbox sends them in the background, in
+// order per item. Close, send back, reopen and void are decisions: they still wait for the server.
+
+/** A new item on its way (shown as a row with "Sending…", or Retry / Discard when it failed). */
 export type PendingCreate = {
   clientRequestId: string;
   projectId: string;
@@ -461,82 +475,172 @@ export type PendingCreate = {
   startedAt: number;
 };
 
-let pending: PendingCreate[] = [];
-const listeners = new Set<() => void>();
-const emit = () => {
-  pending = [...pending];
-  for (const l of listeners) l();
+type CreateData = { kind: "punchCreate"; projectId: string; input: PunchInput; companyName: string; file?: File; localUrl?: string };
+
+/** The everyday changes that are shown at once. */
+export type InstantBody =
+  | { action: "edit"; itemId: string; version?: number; changes: Partial<Omit<PunchInput, "assigneeCompanyId" | "assigneeUserId">> }
+  | { action: "reassign"; itemId: string; assigneeCompanyId: string; assigneeUserId?: string }
+  | { action: "start" | "markReady"; itemId: string }
+  | { action: "comment"; itemId: string; body: string; mentionUserIds?: string[] };
+
+/** What the screen shows meanwhile: who wrote a comment, the names of a new assignee. */
+export type InstantShow = {
+  author?: { userId: string; name: string };
+  mentions?: { userId: string; displayName: string }[];
+  assigneeCompanyName?: string;
+  assigneeName?: string;
 };
-const subscribe = (l: () => void) => {
-  listeners.add(l);
-  return () => listeners.delete(l);
-};
 
-if (typeof window !== "undefined") {
-  // Leaving the app while an item is still sending: the browser asks first.
-  window.addEventListener("beforeunload", (e) => {
-    if (pending.some((p) => p.state === "sending")) e.preventDefault();
-  });
-}
+type ActionData = { kind: "punchAction"; projectId: string; itemId: string; body: InstantBody; show: InstantShow; chained: boolean };
 
-export function usePendingCreates(projectId?: string) {
-  const list = useSyncExternalStore(subscribe, () => pending);
-  return list.filter((p) => p.projectId === projectId);
-}
+const isCreate = (d: unknown): d is CreateData => (d as CreateData | undefined)?.kind === "punchCreate";
+const isAction = (d: unknown): d is ActionData => (d as ActionData | undefined)?.kind === "punchAction";
 
-const newRequestId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
-
-async function send(queryClient: QueryClient, p: PendingCreate) {
-  try {
-    const detail = await call<PunchDetail & { created: boolean }>({ action: "create", projectId: p.projectId, clientRequestId: p.clientRequestId, withPhoto: Boolean(p.file), ...p.input });
-    putDetail(queryClient, p.projectId, detail);
-    // The photo follows through the photo queue, linked as the item's before photo.
-    if (p.file && detail.created !== false && detail.item.beforePhotos === 0) {
-      enqueuePhotos(p.projectId, [p.file], { locationLabel: p.input.location || undefined, tags: ["punch"], link: { type: "punchItem", id: detail.item.ItemId, role: "before" } });
-    }
-    if (p.localUrl) URL.revokeObjectURL(p.localUrl);
-    pending = pending.filter((x) => x.clientRequestId !== p.clientRequestId);
-    emit();
-    return detail;
-  } catch (e) {
-    pending = pending.map((x) => (x.clientRequestId === p.clientRequestId ? { ...x, state: "failed", error: e instanceof Error ? e.message : "Sending failed." } : x));
-    emit();
-    throw e;
-  }
+export function usePendingCreates(projectId?: string): PendingCreate[] {
+  const entries = useOutbox();
+  return useMemo(
+    () => entries
+      .filter((e) => isCreate(e.data) && e.scope === projectId)
+      .map((e) => {
+        const d = e.data as CreateData;
+        return { clientRequestId: e.id, projectId: d.projectId, input: d.input, companyName: d.companyName, file: d.file, localUrl: d.localUrl, state: e.state === "failed" ? "failed" as const : "sending" as const, error: e.error, startedAt: e.createdAt };
+      })
+      .reverse(),
+    [entries, projectId]
+  );
 }
 
 /** Saves a new item in the background; resolves with its detail (or rejects; the row then shows Retry). */
 export function createPunch(queryClient: QueryClient, projectId: string, input: PunchInput, companyName: string, file?: File) {
-  const p: PendingCreate = {
-    clientRequestId: newRequestId(),
-    projectId,
-    input,
-    companyName,
-    file,
-    localUrl: file && /^image\/(jpeg|png|webp)$/.test(file.type) ? URL.createObjectURL(file) : undefined,
-    state: "sending",
-    startedAt: Date.now()
-  };
-  pending = [p, ...pending];
-  emit();
-  return send(queryClient, p);
+  const clientRequestId = newRequestId();
+  const localUrl = file && /^image\/(jpeg|png|webp)$/.test(file.type) ? URL.createObjectURL(file) : undefined;
+  const data: CreateData = { kind: "punchCreate", projectId, input, companyName, file, localUrl };
+  return enqueue<PunchDetail & { created: boolean }, CreateData>(
+    // Each new item is its own record: several go side by side. The request id is the outbox id,
+    // so a retry never makes two.
+    { id: clientRequestId, target: `punchCreate:${clientRequestId}`, scope: projectId, label: input.title, kind: "create", data },
+    {
+      send: () => call<PunchDetail & { created: boolean }>({ action: "create", projectId, clientRequestId, withPhoto: Boolean(file), ...input }),
+      onSaved: (detail) => {
+        putDetail(queryClient, projectId, detail);
+        // The photo follows through the photo queue, linked as the item's before photo.
+        if (file && detail.created !== false && detail.item.beforePhotos === 0) {
+          enqueuePhotos(projectId, [file], { locationLabel: input.location || undefined, tags: ["punch"], link: { type: "punchItem", id: detail.item.ItemId, role: "before" } });
+        }
+        if (localUrl) URL.revokeObjectURL(localUrl);
+      },
+      onDiscarded: () => {
+        if (localUrl) URL.revokeObjectURL(localUrl);
+      }
+    }
+  ).done;
 }
 
-export function retryCreate(queryClient: QueryClient, clientRequestId: string) {
-  const p = pending.find((x) => x.clientRequestId === clientRequestId);
-  if (!p || p.state !== "failed") return Promise.resolve(undefined);
-  const again = { ...p, state: "sending" as const, error: undefined };
-  pending = pending.map((x) => (x.clientRequestId === clientRequestId ? again : x));
-  emit();
-  return send(queryClient, again).catch(() => undefined);
+export function retryCreate(_queryClient: QueryClient, clientRequestId: string) {
+  return retry<PunchDetail & { created: boolean }>(clientRequestId);
 }
 
 export function dropCreate(clientRequestId: string) {
-  const p = pending.find((x) => x.clientRequestId === clientRequestId);
-  if (!p || p.state !== "failed") return;
-  if (p.localUrl) URL.revokeObjectURL(p.localUrl);
-  pending = pending.filter((x) => x.clientRequestId !== clientRequestId);
-  emit();
+  discard(clientRequestId);
+}
+
+/** The version to send with an edit: what the person saw, or, behind their own earlier changes, the version those saved. */
+function versionToSend(queryClient: QueryClient, projectId: string, d: ActionData): number | undefined {
+  if (d.body.action !== "edit") return undefined;
+  if (!d.chained) return d.body.version;
+  const detail = queryClient.getQueryData<PunchDetail>(detailKey(projectId, d.itemId));
+  const row = queryClient.getQueryData<PunchList>(listKey(projectId))?.items.find((i) => i.ItemId === d.itemId);
+  return detail?.item.version ?? row?.version ?? d.body.version;
+}
+
+/**
+ * An everyday change on an item, shown at once and sent in the background (after any earlier
+ * change on the same item). `done` settles when the server has answered.
+ */
+export function sendPunch(queryClient: QueryClient, projectId: string, item: Pick<PunchRow, "ItemId" | "number" | "title">, body: InstantBody, show: InstantShow = {}) {
+  const target = `punch:${item.ItemId}`;
+  const chained = outboxEntries().some((e) => e.target === target);
+  const data: ActionData = { kind: "punchAction", projectId, itemId: item.ItemId, body, show, chained };
+  return enqueue<PunchDetail, ActionData>(
+    { target, scope: projectId, label: `${item.number} · ${item.title}`, kind: body.action, data },
+    {
+      send: () => {
+        const version = versionToSend(queryClient, projectId, data);
+        return call<PunchDetail>({ ...body, ...(version !== undefined ? { version } : {}), projectId });
+      },
+      onSaved: (detail) => putDetail(queryClient, projectId, detail),
+      onFailed: () => {
+        // Someone else changed it meanwhile, or it is gone: show the current state under the failed change.
+        void queryClient.invalidateQueries({ queryKey: detailKey(projectId, item.ItemId) });
+        void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+      }
+    }
+  );
+}
+
+/** One change laid over an item (not for comments; they are added to the thread). */
+function applyChange(item: PunchRow, d: ActionData): PunchRow {
+  const b = d.body;
+  switch (b.action) {
+    case "edit":
+      return { ...item, ...b.changes };
+    case "reassign":
+      return { ...item, assigneeCompanyId: b.assigneeCompanyId, assigneeUserId: b.assigneeUserId, assigneeCompanyName: d.show.assigneeCompanyName ?? item.assigneeCompanyName, assigneeName: d.show.assigneeName };
+    case "start":
+      return { ...item, status: "inProgress" };
+    case "markReady":
+      return { ...item, status: "readyForReview" };
+    default:
+      return item;
+  }
+}
+
+/** The item as the person expects it: the server's copy with their changes not saved yet laid over it. */
+function withPending(detail: PunchDetail, entries: OutboxEntry[]): PunchDetail {
+  const mine = entries.filter((e) => isAction(e.data) && e.data.itemId === detail.item.ItemId);
+  if (!mine.length) return detail;
+  let item = detail.item;
+  let can = detail.can;
+  const comments = [...detail.comments];
+  for (const e of mine) {
+    const d = e.data as ActionData;
+    if (d.body.action === "comment") {
+      comments.push({ ItemId: e.id, body: d.body.body, authorUserId: d.show.author?.userId ?? "", authorName: d.show.author?.name ?? "", postedAt: new Date(e.createdAt).toISOString(), mentions: d.show.mentions ?? [], outbox: e.state === "failed" ? "failed" : "sending" });
+      continue;
+    }
+    // A change the server refused is not shown as done; the item's outbox note offers Retry / Discard.
+    if (e.state === "failed") continue;
+    item = applyChange(item, d);
+    // While the status is on its way, the next step waits for the server's answer.
+    if (d.body.action === "start" || d.body.action === "markReady") can = { ...can, start: false, markReady: false, close: false, sendBack: false, reopen: false, void: false };
+  }
+  return { ...detail, item, can, comments };
+}
+
+function rowsWithPending(list: PunchList, entries: OutboxEntry[]): PunchList {
+  const changes = entries.filter((e) => isAction(e.data) && e.state !== "failed" && e.data.body.action !== "comment");
+  if (!changes.length) return list;
+  return { ...list, items: list.items.map((row) => changes.reduce((r, e) => ((e.data as ActionData).itemId === r.ItemId ? applyChange(r, e.data as ActionData) : r), row)) };
+}
+
+/** Per item, its changes in the outbox (for the list's "Sending…" / "Not saved" marks). */
+export function usePunchOutboxByItem(projectId?: string): Map<string, OutboxEntry[]> {
+  const entries = usePunchOutbox(projectId);
+  return useMemo(() => {
+    const map = new Map<string, OutboxEntry[]>();
+    for (const e of entries) {
+      const id = (e.data as ActionData).itemId;
+      map.set(id, [...(map.get(id) ?? []), e]);
+    }
+    return map;
+  }, [entries]);
+}
+
+/** The item's changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function usePunchOutbox(projectId?: string, itemId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isAction(e.data) && e.scope === projectId && (!itemId || e.data.itemId === itemId)), [entries, projectId, itemId]);
 }
 
 /** A before or after photo for an item that already exists (the detail panel). */

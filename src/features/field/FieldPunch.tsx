@@ -15,9 +15,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { Badge, Empty, Note, Segmented, cx, fmt } from "../../shared/m/ui";
 import { photoRefusal, retryPhoto } from "../photos/photosApi";
-import { PUNCH_ACTIVE, addPunchPhoto, createPunch, dropCreate, refusalText, retryCreate, usePendingCreates, usePunchAction, usePunchItem, usePunchList } from "../punch/punchApi";
+import { PUNCH_ACTIVE, addPunchPhoto, createPunch, dropCreate, refusalText, retryCreate, sendPunch, usePendingCreates, usePunchAction, usePunchItem, usePunchList, usePunchOutbox } from "../punch/punchApi";
+import { OutboxNote, SendingMark } from "../../shared/m/OutboxNote";
+import { useCurrentUser, userDisplayName } from "../profile/useCurrentUser";
+import { useWorkspace } from "../projects/projectsApi";
 import type { PunchCompany, PunchPhoto } from "../punch/punchApi";
-import { StatusPill } from "../punch/PunchPage";
+import { StatusPill, StepGoing, WaitingLine, stepGoing } from "../punch/PunchPage";
 import { ChecklistBlock } from "../punch/Checklist";
 import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
 import type { MentionPerson } from "../punch/Mentions";
@@ -66,7 +69,7 @@ export function PunchTab({ ctx }: { ctx: Ctx }) {
                   <b>{p.input.title}</b>
                   <small>{p.companyName}</small>
                   {p.state === "failed"
-                    ? <small className="fld-over"><AlertTriangle size={11} /> {p.error || t("punch.sendFailed")}</small>
+                    ? <small className="fld-over"><AlertTriangle size={11} /> {p.error === "NO_CONNECTION" ? t("outbox.noConnection") : p.error || t("punch.sendFailed")}</small>
                     : <small><Loader2 size={11} className="spin" /> {t("fld.saving")}</small>}
                 </span>
                 {p.state === "failed" ? (
@@ -238,6 +241,10 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
   const detail = usePunchItem(project.ItemId, id);
   const list = usePunchList(project.ItemId);
   const action = usePunchAction(project.ItemId);
+  const queryClient = useQueryClient();
+  const pendingHere = usePunchOutbox(project.ItemId, id);
+  const me = useCurrentUser();
+  const { myUserId } = useWorkspace();
   const [reason, setReason] = useState<null | "sendBack" | "reopen">(null);
   const [why, setWhy] = useState("");
   const [comment, setComment] = useState("");
@@ -262,10 +269,19 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
   const can = d.can;
   const q = ctx.photoQueue.get(p.ItemId);
   const before = d.photos.filter((x) => x.role === "before");
-  const after = d.photos.filter((x) => x.role === "after");
+  const after = d.photos.filter((x) => x.role === "after" && !x.earlier);
+  // After photos from before a send-back: shown as the attempts that were sent back (17 Dec 2026).
+  const earlierAfter = d.photos.filter((x) => x.role === "after" && x.earlier);
   const busy = action.isPending;
   const afterGoingUp = Boolean(q && q.after > 0 && q.uploading > 0);
   const anything = can.start || can.markReady || can.close || can.sendBack || can.reopen || can.addAfterPhoto;
+  const stepping = stepGoing(pendingHere);
+  /** Start or mark ready: shown at once as "Starting work…", then confirmed when the server has it (A3). */
+  const step = (action: "start" | "markReady") =>
+    void sendPunch(queryClient, project.ItemId, p, { action, itemId: p.ItemId }).done.then(
+      () => ctx.toast(fmt(t(action === "start" ? "punch.startedToast" : "punch.readyToast"), { number: p.number })),
+      () => undefined
+    );
 
   const run = async (body: Parameters<typeof action.mutateAsync>[0], ok: string) => {
     try {
@@ -277,10 +293,17 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
       return false;
     }
   };
+  // Comments, start and mark ready are shown at once and saved in the background (R2 · A3).
   const postComment = async () => {
-    if (!comment.trim() || busy) return;
-    const ok = await run({ action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: mentionIds(comment, mentioned) }, t("punch.commentPosted"));
-    if (ok) { setComment(""); setMentioned([]); }
+    if (!comment.trim()) return;
+    const ids = mentionIds(comment, mentioned);
+    const myName = d.people.find((x) => x.userId === myUserId)?.displayName || userDisplayName(me.data?.data);
+    void sendPunch(queryClient, project.ItemId, p, { action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: ids }, {
+      author: { userId: myUserId, name: myName },
+      mentions: mentioned.filter((m) => ids.includes(m.userId)).map((m) => ({ userId: m.userId, displayName: m.displayName }))
+    });
+    setComment("");
+    setMentioned([]);
   };
   const addPhotos = (role: "before" | "after", files: FileList | null) => {
     const good = [...(files ?? [])].filter((f) => !photoRefusal(f));
@@ -325,12 +348,26 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
         {p.inspectionId && p.inspectionNumber ? (
           <button type="button" className="m-link m-small fld-inline-b" onClick={() => ctx.open({ kind: "insp", id: p.inspectionId ?? "" })}>{fmt(t("punch.fromInspection"), { number: p.inspectionNumber })}</button>
         ) : null}
+        <SendingMark entries={pendingHere} />
+        <OutboxNote entries={pendingHere} />
         {p.status === "inProgress" && p.lastRejectReason ? <Note tone="warn"><b>{t("punch.sentBackBecause")}</b> {p.lastRejectReason}</Note> : null}
 
         <div className="fld-photos">
           {photo("before", before)}
           {photo("after", after)}
         </div>
+        {earlierAfter.length ? (
+          <div className="fld-earlier">
+            <small><RotateCcw size={13} /> {fmt(t("punch.earlierAfter"), { count: earlierAfter.length })}</small>
+            <div className="fld-earlier-strip">
+              {earlierAfter.map((ph) => (
+                <button key={ph.ItemId} type="button" onClick={() => onNavigate(`/photos/${ph.ItemId}`)} title={`${ph.uploadedByName} · ${fmtWhen(ph.uploadedAt)}`}>
+                  {ph.thumbUrl || ph.previewUrl ? <img src={ph.thumbUrl ?? ph.previewUrl} alt="" loading="lazy" /> : <ImageOff size={18} />}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {q?.failed.length ? <button type="button" className="fld-big fld-secondary fld-big-sm" onClick={() => q.failed.forEach(retryPhoto)}><RefreshCw size={16} /> {t("punch.retryPhoto")}</button> : null}
 
         {d.pin ? (
@@ -355,9 +392,9 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
         />
 
         <div className="fld-actions">
-          {can.start ? <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}><Play size={20} /> {t("fld.startWork")}</button> : null}
+          {can.start ? <button type="button" className="fld-big fld-secondary" disabled={busy} onClick={() => step("start")}><Play size={20} /> {t("fld.startWork")}</button> : null}
           {can.addAfterPhoto ? <button type="button" className={cx("fld-big", after.length ? "fld-secondary" : "fld-primary")} disabled={busy} onClick={afterSource.choose}><Camera size={20} /> {t(after.length ? "fld.anotherAfter" : "punch.addAfter")}</button> : null}
-          {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
+          {can.markReady ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => step("markReady")}><CheckCircle2 size={20} /> {t("punch.action.markReady")}</button> : null}
           {can.close ? <button type="button" className="fld-big fld-success" disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0} onClick={() => void run({ action: "close", itemId: p.ItemId }, fmt(t("punch.closedToast"), { number: p.number }))}><ClipboardCheck size={20} /> {t("punch.action.close")}</button> : null}
           {(can.markReady || can.close) && !can.hasAfterPhoto ? <p className="fld-muted fld-center">{afterGoingUp ? t("punch.afterUploading") : t("punch.afterFirstNote")}</p> : null}
           {(can.markReady || can.close) && can.hasAfterPhoto && can.checklistOpen > 0 ? <p className="fld-muted fld-center">{fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 })} · {t("punch.checklistFirst")}</p> : null}
@@ -378,19 +415,19 @@ export function ItemScreen({ ctx, id }: { ctx: Ctx; id: string }) {
           ) : null}
           {can.addBeforePhoto && !before.length ? <button type="button" className="fld-big fld-secondary" onClick={beforeSource.choose}><Camera size={20} /> {t("punch.addBefore")}</button> : null}
           {busy ? <p className="fld-muted fld-center"><Loader2 size={16} className="spin" /></p> : null}
-          {!anything ? <Note>{PUNCH_ACTIVE.includes(p.status) ? (ctx.isSub && p.status === "readyForReview" ? t("fld.waitingGc") : t("punch.viewOnly")) : t("punch.nothingToDo")}</Note> : null}
+          {stepping ? <StepGoing kind={stepping} t={t} big /> : !anything ? <WaitingLine item={p} canComment={can.comment} t={t} big /> : null}
         </div>
 
         {d.comments.length || can.comment ? (
           <div className="fld-card fld-comments">
             <b>{fmt(t("punch.comments"), { count: d.comments.length })}</b>
             {d.comments.slice(-2).map((c) => (
-              <div key={c.ItemId} className="fld-comment"><small>{c.authorName} · {fmtWhen(c.postedAt)}</small><p><MentionText body={c.body} mentions={c.mentions ?? []} /></p></div>
+              <div key={c.ItemId} className={cx("fld-comment", c.outbox && "is-outbox")}><small>{c.authorName} · {c.outbox === "failed" ? <span className="m-due-over">{t("outbox.notSavedMark")}</span> : c.outbox ? t("outbox.sendingMark") : fmtWhen(c.postedAt)}</small><p><MentionText body={c.body} mentions={c.mentions ?? []} /></p></div>
             ))}
             {can.comment ? (
               <form className="fld-inline" onSubmit={(e) => { e.preventDefault(); void postComment(); }}>
-                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} disabled={busy} big up onSubmit={() => void postComment()} />
-                <button type="submit" className="fld-icon-btn fld-icon-primary" aria-label={t("punch.post")} disabled={busy || !comment.trim()}><Send size={18} /></button>
+                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} big up onSubmit={() => void postComment()} />
+                <button type="submit" className="fld-icon-btn fld-icon-primary" aria-label={t("punch.post")} disabled={!comment.trim()}><Send size={18} /></button>
               </form>
             ) : null}
           </div>

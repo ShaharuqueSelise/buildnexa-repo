@@ -87,3 +87,34 @@
 @media (max-width: 720px) {
   .m-import-source { grid-template-columns: 1fr; }
 }
+
+/* A row's changes still going out (R2 · A3). */
+.m-row-outbox { color: hsl(var(--muted-foreground)); display: block; font-size: 11px; margin-top: 3px; white-space: nowrap; }
+.m-row-outbox.is-failed { color: hsl(var(--warning-fg)); font-weight: 600; }
+
+/* Nothing for this person to do: who has the item and what happens next (17 Dec 2026). */
+.m-punch-waiting { align-items: flex-start; display: flex; flex-basis: 100%; gap: 10px; padding: 2px 2px; }
+.m-punch-waiting > svg { color: hsl(var(--muted-foreground)); flex: none; margin-top: 2px; }
+.m-punch-waiting b { display: block; font-size: 13.5px; font-weight: 600; }
+.m-punch-waiting small { color: hsl(var(--muted-foreground)); display: block; font-size: 12.5px; margin-top: 2px; }
+.m-punch-waiting.is-big { background: hsl(var(--secondary) / .5); border-radius: 12px; padding: 14px; }
+.m-punch-waiting.is-big b { font-size: 15px; }
+.m-punch-waiting.is-big small { font-size: 13.5px; }
+
+/* Before / after photos (17 Dec 2026): one large, a thumbnail row to switch, earlier attempts. */
+.m-pcol { min-width: 0; }
+.m-pcol-main { background: hsl(var(--muted)); border: 0; border-radius: 10px; cursor: zoom-in; display: block; overflow: hidden; padding: 0; position: relative; width: 100%; }
+.m-pcol-main img { aspect-ratio: 4 / 3; display: block; object-fit: cover; width: 100%; }
+.m-pcol-main.is-sending { cursor: default; }
+.m-pcol-main.is-sending img { opacity: .7; }
+.m-pcol-none { align-items: center; aspect-ratio: 4 / 3; color: hsl(var(--muted-foreground)); display: flex; justify-content: center; }
+.m-pcol-cap { align-items: center; background: linear-gradient(transparent, rgb(0 0 0 / .62)); bottom: 0; color: #fff; display: flex; font-size: 11.5px; gap: 5px; left: 0; padding: 18px 10px 7px; position: absolute; right: 0; text-align: left; }
+.m-pcol-strip { display: flex; gap: 6px; margin-top: 6px; overflow-x: auto; padding-bottom: 2px; }
+.m-pcol-thumb { align-items: center; background: hsl(var(--muted)); border: 2px solid transparent; border-radius: 8px; color: hsl(var(--muted-foreground)); cursor: pointer; display: flex; flex: none; height: 52px; justify-content: center; overflow: hidden; padding: 0; position: relative; width: 52px; }
+.m-pcol-thumb img { height: 100%; object-fit: cover; width: 100%; }
+.m-pcol-thumb.is-on { border-color: hsl(var(--primary)); }
+.m-pcol-thumb.is-sending img { opacity: .55; }
+.m-pcol-thumb.is-sending svg { color: hsl(var(--foreground)); position: absolute; }
+.m-pcol-thumb.is-earlier img { filter: grayscale(.6); opacity: .7; }
+.m-pcol-earlier { border-top: 1px dashed hsl(var(--border)); margin-top: 10px; padding-top: 8px; }
+.m-pcol-earlier > span { align-items: center; display: inline-flex; gap: 5px; }
