@@ -79,6 +79,36 @@
       "isArray": false
     },
     {
+      "name": "scaleWidthMetres",
+      "type": "Float",
+      "isArray": false
+    },
+    {
+      "name": "scaleLabel",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "scaleSource",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "scaleSetByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "scaleSetByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "scaleSetAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
       "name": "uploadedByUserId",
       "type": "ID",
       "isArray": false

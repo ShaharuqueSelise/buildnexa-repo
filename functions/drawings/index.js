@@ -20,6 +20,12 @@
 //   { action: "pin", projectId, sheetId, revisionIndex, x, y, recordType: "rfi" | "punchItem" | "photo", recordId } -> { pin }
 //   { action: "movePin", projectId, pinId, revisionIndex, x, y }    -> { pin }
 //   { action: "removePin", projectId, pinId }                        -> { pinId }
+//   { action: "setScale", projectId, revisionId, widthMetres, label?, source }  -> { revision }  (widthMetres 0 clears it)
+//   { action: "addMarkup", projectId, sheetId, revisionIndex, kind, color, points, text?, shared? } -> { markup }
+//   { action: "editMarkup", projectId, markupId, version, points?, text?, color? }               -> { markup }
+//   { action: "shareMarkup", projectId, markupId, shared }           -> { markup, notified }
+//   { action: "removeMarkup", projectId, markupId }                  -> { markupId }
+//   { action: "keepMarkup", projectId, markupId, revisionIndex, keep } -> { markup }  (on a newer revision)
 //   { action: "photoPins", projectId, photoIds }                     -> { pins: { [photoId]: { pinId, sheetId, sheetNumber } } }
 //   Revision impact (§4.7):
 //   { action: "saveChanges", projectId, revisionId, status, areas? } -> { state, areas, notified }   (the browser's comparison)
@@ -653,6 +659,15 @@ const PROJECT_PERMISSIONS = {
   "drawing.pin": [PM, SUPT, DC, SUB], // DC added 2026-11-25 (P8, client agreed)
   "drawing.upload": [PM, DC, DESIGN], // design: revisions of their own discipline
   "drawing.manage_versions": [PM, DC], // supersede, void, register
+  // Markups (F2, docs/R2_DRAWINGS_PLAN.md, decisions D1-D2 of 17 Dec 2026): everyone who opens a sheet
+  // draws private markups; the GC team and the designer share theirs with the team; the PM and the
+  // document controller may remove a shared markup that is wrong or out of date.
+  "drawing.markup": ALL,
+  "drawing.share_markup": [PM, SUPT, DC, DESIGN],
+  "drawing.remove_shared_markup": [PM, DC],
+  // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
+  // just for themselves in their browser.
+  "drawing.set_scale": [PM, SUPT, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
@@ -1094,7 +1109,7 @@ const SHEET_FIELDS =
   "currentThumbFileId currentRevisionLabel lastIssuedDate currentRevisionIndex createdByUserId createdAt updatedAt isVoided voidReason";
 const REV_FIELDS =
   "ItemId projectId sheetId sheetNumber revisionLabel issuedDate note status revisionIndex sizeBytes fileId thumbFileId fileName " +
-  "pageWidthPt pageHeightPt uploadedByUserId uploadedByCompanyId uploadedByName uploadedAt supersededAt voidedAt voidedByUserId isVoided voidReason " +
+  "pageWidthPt pageHeightPt scaleWidthMetres scaleLabel scaleSource scaleSetByName scaleSetByUserId scaleSetAt uploadedByUserId uploadedByCompanyId uploadedByName uploadedAt supersededAt voidedAt voidedByUserId isVoided voidReason " +
   "changesStatus changeAreas { x y w h } changesComparedAt changesComparedByUserId " +
   "rfiIds basedOnRevisionIndex reviewedByUserId reviewedByName reviewedAt rejectReason";
 const PIN_FIELDS =
@@ -1181,6 +1196,10 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     pinner: projectCan(role, "drawing.pin"),
     followUp: projectCan(role, "drawing.follow_up_revision"),
     approver: projectCan(role, "drawing.approve_revision"),
+    marker: projectCan(role, "drawing.markup"),
+    sharer: projectCan(role, "drawing.share_markup"),
+    tidier: projectCan(role, "drawing.remove_shared_markup"),
+    scaler: projectCan(role, "drawing.set_scale"),
     confirmer: projectCan(role, "drawing.confirm_revision") && Boolean(mine.companyId)
   };
 }
@@ -1193,7 +1212,10 @@ const can = (c) => ({
   createPunch: projectCan(c.role, "punch_item.create") && c.pinner && !c.archived,
   followUp: c.followUp && !c.archived,
   confirm: c.confirmer && !c.archived,
-  approve: c.approver && !c.archived
+  approve: c.approver && !c.archived,
+  markup: c.marker && !c.archived,
+  shareMarkup: c.sharer && !c.archived,
+  setScale: c.scaler && !c.archived
 });
 
 /** Revisions this caller sees: issued ones; proposals for approvers and their uploader; voided ones for managers. */
@@ -1492,6 +1514,9 @@ function presentRevision(r, c, links = {}) {
   if (r.reviewedAt) Object.assign(out, { reviewedByName: r.reviewedByName ?? "", reviewedAt: r.reviewedAt });
   if (r.status === "rejected") out.rejectReason = r.rejectReason ?? "";
   if (isProposal(r)) out.basedOnRevisionIndex = Number(r.basedOnRevisionIndex ?? 0);
+  if (Number(r.scaleWidthMetres) > 0) {
+    out.scale = { widthMetres: Number(r.scaleWidthMetres), label: r.scaleLabel ?? "", source: r.scaleSource ?? "", setByName: r.scaleSetByName ?? "", setAt: r.scaleSetAt ?? "" };
+  }
   if ((r.rfiIds ?? []).length) out.rfiIds = r.rfiIds;
   if (links[r.thumbFileId]) out.thumbUrl = links[r.thumbFileId];
   if (links[r.fileId] && !r.isVoided) out.pdfUrl = links[r.fileId];
@@ -1775,11 +1800,12 @@ async function links(db, me, args) {
 
 async function sheetDetail(db, c, sheetId, { markOpened = false } = {}) {
   const s = await loadSheet(db, c, sheetId);
-  const [revisions, pins, punchPins, acks] = await Promise.all([
+  const [revisions, pins, punchPins, acks, markups] = await Promise.all([
     loadRevisions(db, c, { sheetId: s.ItemId }),
     loadPins(db, c, { sheetId: s.ItemId }),
     loadPins(db, c, { linkedRecordType: "punchItem" }),
     loadAcks(db, c, { sheetId: s.ItemId }),
+    loadMarkups(db, c, { sheetId: s.ItemId }),
     loadRfis(db, c),
     loadPunch(db, c),
     loadPinPhotos(db, c)
@@ -1805,6 +1831,7 @@ async function sheetDetail(db, c, sheetId, { markOpened = false } = {}) {
     revisions: visibleRevs.map((r) => presentRevision(r, c, urls)),
     pins: shown,
     hiddenPins: hidden,
+    markups: markups.filter((m) => seesMarkup(m, c)).map((m) => markupView(m, c)),
     impact: s.isVoided ? undefined : presentImpact(s, revisions, pins, acks, c),
     rfis: c.allRfis
       .filter((r) => pinnable(r, c))
@@ -2567,6 +2594,236 @@ async function removePin(db, me, args) {
   return { ok: true, pinId: p.ItemId };
 }
 
+// ---------- actions: markups (F2, docs/R2_DRAWINGS_PLAN.md) ----------
+// A markup is a note drawn on the sheet. Everyone who opens the sheet draws private ones; the GC team
+// and the designer share theirs with the team (one bell to the team when shared, no email); the PM and
+// the document controller may remove a shared one. Only its author changes it.
+const MARKUP_FIELDS =
+  "ItemId projectId sheetId fromRevisionIndex toRevisionIndex checkedRevisionIndex version kind color text visibility points " +
+  "createdByUserId createdByCompanyId createdByName createdAt updatedAt sharedAt isVoided";
+const MARKUP_KINDS = ["cloud", "box", "arrow", "pen", "text", "distance", "path", "area"];
+const MAX_MEASURE_POINTS = 200;
+const MARKUP_COLORS = ["red", "blue", "green", "amber"];
+const MAX_PEN_POINTS = 400;
+const MAX_MARKUP_TEXT = 500;
+
+async function loadMarkups(db, c, where = {}) {
+  return db.list("DrawingMarkup", MARKUP_FIELDS, c.me.tenantRole, { projectId: c.projectId, ...where });
+}
+const isShared = (m) => m.visibility === "shared";
+const seesMarkup = (m, c) => !m.isVoided && (isShared(m) || m.createdByUserId === c.me.userId);
+function markupView(m, c) {
+  const mine = m.createdByUserId === c.me.userId;
+  const open = !c.archived;
+  return {
+    ItemId: m.ItemId,
+    sheetId: m.sheetId,
+    kind: m.kind,
+    color: m.color,
+    text: m.text ?? "",
+    shared: isShared(m),
+    points: (m.points ?? []).map(Number),
+    fromRevisionIndex: Number(m.fromRevisionIndex ?? 0),
+    toRevisionIndex: Number(m.toRevisionIndex ?? 0),
+    checkedRevisionIndex: Number(m.checkedRevisionIndex ?? 0),
+    version: Number(m.version ?? 0),
+    createdByName: m.createdByName ?? "",
+    createdAt: m.createdAt,
+    updatedAt: m.updatedAt ?? m.createdAt,
+    mine,
+    canEdit: open && mine && c.marker,
+    canShare: open && mine && c.sharer,
+    canRemove: open && ((mine && c.marker) || (isShared(m) && c.tidier))
+  };
+}
+
+/** The shape's points as page fractions, checked for the kind: 2 for text, 4 for box/cloud/arrow, 4..800 for pen. */
+function markupPoints(kind, raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const want = kind === "text" ? [2, 2] : kind === "pen" ? [4, MAX_PEN_POINTS * 2]
+    : kind === "path" ? [4, MAX_MEASURE_POINTS * 2] : kind === "area" ? [6, MAX_MEASURE_POINTS * 2] : [4, 4];
+  if (list.length < want[0] || list.length > want[1] || list.length % 2) throw new Refused("BAD_SHAPE", "Draw the markup on the sheet.");
+  return list.map((v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < -0.02 || n > 1.02) throw new Refused("BAD_SHAPE", "Draw the markup on the sheet.");
+    return Math.round(Math.min(1, Math.max(0, n)) * 100000) / 100000;
+  });
+}
+function markupText(kind, raw) {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (text.length > MAX_MARKUP_TEXT) throw new Refused("TOO_LONG", `Keep the note under ${MAX_MARKUP_TEXT} characters.`);
+  if (kind === "text" && !text) throw new Refused("NO_TEXT", "Type the text first.");
+  return text;
+}
+function markupColor(raw) {
+  const color = String(raw ?? "red");
+  if (!MARKUP_COLORS.includes(color)) throw new Refused("BAD_COLOR", "Choose one of the markup colours.");
+  return color;
+}
+const markupWhat = (m) => ({ cloud: "a cloud", box: "a box", arrow: "an arrow", pen: "a sketch", text: "a note", distance: "a measurement", path: "a measurement", area: "an area" })[m.kind] ?? "a markup";
+
+async function loadMarkup(db, c, markupId) {
+  const [m] = await loadMarkups(db, c, { ItemId: String(markupId ?? "") });
+  if (!m || !seesMarkup(m, c)) throw new Refused("NOT_FOUND", "This markup doesn't exist any more.");
+  return m;
+}
+async function saveMarkup(db, c, m, input, kind) {
+  const version = Number(m.version ?? 0);
+  const n = await db.updateWhere("DrawingMarkup", { ItemId: { eq: m.ItemId }, version: { eq: version } }, c.me.tenantRole, {
+    ...input,
+    version: version + 1,
+    updatedAt: new Date().toISOString(),
+    lastChange: { kind, nonce: crypto.randomUUID(), actorUserId: c.me.userId }
+  });
+  if (n !== 1) throw new Refused("STATE_CHANGED", "This markup was just changed somewhere else. The sheet has been reloaded.");
+  return { ...m, ...input, version: version + 1, updatedAt: new Date().toISOString() };
+}
+
+/** One bell to everyone else on the team who opens drawings. */
+async function tellMarkupShared(db, c, s, m) {
+  const to = c.active.filter((x) => x.userId !== c.me.userId && (projectCan(x.role, "drawing.view") || projectCan(x.role, "drawing.view_relevant"))).map((x) => x.userId);
+  if (!to.length) return 0;
+  const note = m.text ? `: "${m.text.length > 120 ? `${m.text.slice(0, 117)}…` : m.text}"` : "";
+  try {
+    await db.notify(to, {
+      title: `${actorName(c)} marked up ${s.sheetNumber}`,
+      body: `${actorName(c)} shared ${markupWhat(m)} on ${s.sheetNumber} rev ${s.currentRevisionLabel}${note}`,
+      link: `/drawings/${s.ItemId}?project=${c.projectId}&markup=${m.ItemId}`,
+      projectId: c.projectId,
+      kind: "drawing.markup_shared"
+    });
+    return to.length;
+  } catch {
+    return 0; // the markup is shared either way
+  }
+}
+
+async function addMarkup(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.marker) throw new Refused("NOT_ALLOWED", "Your role views drawings but doesn't mark them up.");
+  const s = await loadSheet(db, c, args.sheetId);
+  if (s.isVoided) throw new Refused("NOT_FOUND", "This sheet was removed.");
+  if (Number(args.revisionIndex) !== Number(s.currentRevisionIndex ?? 0)) {
+    throw new Refused("NOT_CURRENT", `Markups go on the current revision (rev ${s.currentRevisionLabel}). The sheet has been reloaded.`);
+  }
+  const kind = String(args.kind ?? "");
+  if (!MARKUP_KINDS.includes(kind)) throw new Refused("BAD_KIND", "Choose a markup tool.");
+  const shared = Boolean(args.shared);
+  if (shared && !c.sharer) throw new Refused("NOT_ALLOWED", "Your markups stay private: the project team (GC and designer) shares markups.");
+  const now = new Date().toISOString();
+  const row = {
+    tenantRole: me.tenantRole,
+    projectId: c.projectId,
+    sheetId: s.ItemId,
+    fromRevisionIndex: Number(s.currentRevisionIndex),
+    toRevisionIndex: 0,
+    checkedRevisionIndex: 0,
+    version: 0,
+    kind,
+    color: markupColor(args.color),
+    text: markupText(kind, args.text),
+    visibility: shared ? "shared" : "private",
+    points: markupPoints(kind, args.points),
+    createdByUserId: me.userId,
+    createdByCompanyId: c.mine.companyId ?? "",
+    createdByName: actorName(c),
+    createdAt: now,
+    updatedAt: now,
+    ...(shared ? { sharedAt: now, sharedByUserId: me.userId } : {}),
+    isVoided: false,
+    lastChange: { kind: "created", nonce: crypto.randomUUID(), actorUserId: me.userId }
+  };
+  const itemId = await db.insert("DrawingMarkup", row);
+  const m = { ...row, ItemId: itemId };
+  const notified = shared ? await tellMarkupShared(db, c, s, m) : 0;
+  return { ok: true, markup: markupView(m, c), notified };
+}
+
+async function editMarkup(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const m = await loadMarkup(db, c, args.markupId);
+  if (!markupView(m, c).canEdit) throw new Refused("NOT_ALLOWED", "Only the person who drew this markup changes it.");
+  if (args.version !== undefined && Number(args.version) !== Number(m.version ?? 0)) throw new Refused("STATE_CHANGED", "This markup was just changed somewhere else. The sheet has been reloaded.");
+  const input = {};
+  if (args.points !== undefined) input.points = markupPoints(m.kind, args.points);
+  if (args.text !== undefined) input.text = markupText(m.kind, args.text);
+  if (args.color !== undefined) input.color = markupColor(args.color);
+  if (!Object.keys(input).length) return { ok: true, markup: markupView(m, c) };
+  return { ok: true, markup: markupView(await saveMarkup(db, c, m, input, "edited"), c) };
+}
+
+async function shareMarkup(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const m = await loadMarkup(db, c, args.markupId);
+  if (!markupView(m, c).canShare) {
+    throw new Refused("NOT_ALLOWED", m.createdByUserId === me.userId ? "Your markups stay private: the project team (GC and designer) shares markups." : "Only the person who drew this markup shares it.");
+  }
+  const shared = Boolean(args.shared);
+  if (shared === isShared(m)) return { ok: true, markup: markupView(m, c), notified: 0 };
+  const now = new Date().toISOString();
+  const saved = await saveMarkup(db, c, m, shared ? { visibility: "shared", sharedAt: now, sharedByUserId: me.userId } : { visibility: "private" }, shared ? "shared" : "unshared");
+  let notified = 0;
+  if (shared) notified = await tellMarkupShared(db, c, await loadSheet(db, c, m.sheetId), saved);
+  return { ok: true, markup: markupView(saved, c), notified };
+}
+
+async function removeMarkup(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const m = await loadMarkup(db, c, args.markupId);
+  if (!markupView(m, c).canRemove) throw new Refused("NOT_ALLOWED", "Only the person who drew this markup, the project manager or the document controller removes it.");
+  await saveMarkup(db, c, m, { isVoided: true, voidedAt: new Date().toISOString(), voidedByUserId: me.userId }, "removed");
+  if (m.createdByUserId !== me.userId && isShared(m)) {
+    const s = await loadSheet(db, c, m.sheetId);
+    await history(db, c, "sheet", s.ItemId, s.sheetNumber, "markupRemoved", `${actorName(c)} removed ${m.createdByName}'s shared markup from ${s.sheetNumber}`);
+  }
+  return { ok: true, markupId: m.ItemId };
+}
+
+/**
+ * A newer revision came: the markup's author (or, for a shared one, the PM or document controller)
+ * says it still fits the current revision (keep) or ends it there, so it stays on the older ones only.
+ */
+async function keepMarkup(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  const m = await loadMarkup(db, c, args.markupId);
+  const v = markupView(m, c);
+  if (!v.canRemove) throw new Refused("NOT_ALLOWED", "Only the person who drew this markup, the project manager or the document controller decides this.");
+  const s = await loadSheet(db, c, m.sheetId);
+  const cur = Number(s.currentRevisionIndex ?? 0);
+  if (Number(args.revisionIndex) !== cur) throw new Refused("NOT_CURRENT", `Decide this on the current revision (rev ${s.currentRevisionLabel}). The sheet has been reloaded.`);
+  if (Number(m.fromRevisionIndex) >= cur || Number(m.toRevisionIndex)) throw new Refused("NOT_CARRIED", "This markup was drawn on this revision; nothing to decide.");
+  const input = args.keep
+    ? { checkedRevisionIndex: cur, checkedByUserId: me.userId, checkedAt: new Date().toISOString() }
+    : { toRevisionIndex: Math.max(Number(m.fromRevisionIndex), cur - 1) }; // inclusive, like a moved pin
+  return { ok: true, markup: markupView(await saveMarkup(db, c, m, input, args.keep ? "kept" : "ended"), c) };
+}
+
+// ---------- actions: scale (F3) ----------
+// The real width the page covers, in metres: a 1:n paper scale on a true-size PDF, or two points and a
+// known length. Set by the GC team and the designer for everyone; 0 clears it.
+const SCALE_SOURCES = ["paper", "calibrated"];
+async function setScale(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.scaler) throw new Refused("NOT_ALLOWED", "The project team (GC and designer) sets a sheet's scale for everyone. You can set one just for yourself.");
+  const [r] = await loadRevisions(db, c, { ItemId: String(args.revisionId ?? "") });
+  if (!r || r.isVoided || !seesRevision(r, c)) throw new Refused("NOT_FOUND", "This revision doesn't exist any more.");
+  const width = Number(args.widthMetres);
+  if (!Number.isFinite(width) || width < 0 || width > 100000) throw new Refused("BAD_SCALE", "That scale doesn't work out. Check the length you typed.");
+  const clear = width === 0;
+  const source = String(args.source ?? "");
+  if (!clear && !SCALE_SOURCES.includes(source)) throw new Refused("BAD_SCALE", "Choose a scale or measure a known length.");
+  const label = clear ? "" : text(args.label, 40);
+  const now = new Date().toISOString();
+  const input = clear
+    ? { scaleWidthMetres: 0, scaleLabel: "", scaleSource: "", scaleSetByName: actorName(c), scaleSetByUserId: me.userId, scaleSetAt: now }
+    : { scaleWidthMetres: Math.round(width * 1e6) / 1e6, scaleLabel: label, scaleSource: source, scaleSetByName: actorName(c), scaleSetByUserId: me.userId, scaleSetAt: now };
+  await db.updateWhere("SheetRevision", { ItemId: { eq: r.ItemId } }, c.me.tenantRole, input);
+  const s = await loadSheet(db, c, r.sheetId);
+  const what = clear ? "removed the scale of" : `set the scale${label ? ` ${label}` : ""} on`;
+  await history(db, c, "sheet", s.ItemId, s.sheetNumber, "scaleSet", `${actorName(c)} ${what} ${s.sheetNumber} rev ${r.revisionLabel}`);
+  return { ok: true, revision: presentRevision({ ...r, ...input }, c) };
+}
+
 // ---------- actions: revision impact ----------
 async function revisionFor(db, c, revisionId) {
   const [r] = await loadRevisions(db, c, { ItemId: String(revisionId ?? "") });
@@ -2826,6 +3083,12 @@ export default async function handler(input, ctx) {
     photoPins: (args, { db, me }) => photoPins(db, me, args),
     saveChanges: (args, { db, me }) => saveChanges(db, me, args),
     checkPin: (args, { db, me }) => checkPin(db, me, args),
+    setScale: (args, { db, me }) => setScale(db, me, args),
+    addMarkup: (args, { db, me }) => addMarkup(db, me, args),
+    editMarkup: (args, { db, me }) => editMarkup(db, me, args),
+    shareMarkup: (args, { db, me }) => shareMarkup(db, me, args),
+    removeMarkup: (args, { db, me }) => removeMarkup(db, me, args),
+    keepMarkup: (args, { db, me }) => keepMarkup(db, me, args),
     confirmRevision: (args, { db, me }) => confirmRevision(db, me, args),
     remindRevision: (args, { db, me }) => remindRevision(db, me, args),
     askHolders: (args, { db, me }) => askHolders(db, me, args),

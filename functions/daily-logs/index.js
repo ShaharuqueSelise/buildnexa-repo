@@ -638,6 +638,15 @@ const PROJECT_PERMISSIONS = {
   "drawing.pin": [PM, SUPT, DC, SUB], // DC added 2026-11-25 (P8, client agreed)
   "drawing.upload": [PM, DC, DESIGN], // design: revisions of their own discipline
   "drawing.manage_versions": [PM, DC], // supersede, void, register
+  // Markups (F2, docs/R2_DRAWINGS_PLAN.md, decisions D1-D2 of 17 Dec 2026): everyone who opens a sheet
+  // draws private markups; the GC team and the designer share theirs with the team; the PM and the
+  // document controller may remove a shared markup that is wrong or out of date.
+  "drawing.markup": ALL,
+  "drawing.share_markup": [PM, SUPT, DC, DESIGN],
+  "drawing.remove_shared_markup": [PM, DC],
+  // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
+  // just for themselves in their browser.
+  "drawing.set_scale": [PM, SUPT, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],

@@ -226,3 +226,24 @@
   .m-drw-set-fields { grid-template-columns: 1fr 1fr; }
   .m-drw-set-table td:nth-child(5), .m-drw-set-table th:nth-child(5) { display: none; }
 }
+
+/* Markups (F2): an SVG on the stage, in sheet units; only the shapes take the pointer, and none while a tool is drawing. */
+.m-mk-layer { left: 0; overflow: visible; pointer-events: none; position: absolute; top: 0; z-index: 1; }
+.m-mk-layer .m-mk { cursor: pointer; pointer-events: visiblePainted; }
+.m-mk-layer .m-mk.is-movable { cursor: move; }
+.m-mk-layer.is-drawing .m-mk { pointer-events: none; }
+.m-mk-text { font-family: inherit; paint-order: stroke; stroke: #fff; stroke-linejoin: round; stroke-width: 3px; user-select: none; }
+.m-mk-sel { stroke: hsl(var(--m-blue-fg)); }
+.m-mk-swatch { align-items: center; background: none; border: 1px solid transparent; border-radius: 999px; cursor: pointer; display: inline-flex; flex-shrink: 0; height: 26px; justify-content: center; padding: 0; width: 26px; }
+.m-mk-swatch span { border-radius: 999px; display: block; height: 14px; width: 14px; }
+.m-mk-swatch.is-on { border-color: hsl(var(--foreground) / .55); }
+.m-mk-swatch:disabled { cursor: not-allowed; opacity: .45; }
+.m-mk-static { cursor: default; opacity: .75; }
+.m-mk-dot { border-radius: 999px; display: inline-block; height: 12px; width: 12px; }
+
+/* Scale (F3): the 1:n chips in the Scale dialog; a scale found on the sheet is marked. */
+.m-sc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.m-sc-chip { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; padding: 4px 10px; }
+.m-sc-chip.is-found { border-color: hsl(var(--m-blue-fg) / .5); font-weight: 600; }
+.m-sc-chip.is-on { background: hsl(var(--foreground)); border-color: hsl(var(--foreground)); color: hsl(var(--background)); }
+.m-mk-reading { font-variant-numeric: tabular-nums; stroke-width: 4px; }

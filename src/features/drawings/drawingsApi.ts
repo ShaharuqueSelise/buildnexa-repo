@@ -11,6 +11,7 @@ import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { MAX_FILE_BYTES, put } from "../files/files";
 import { pdfjs } from "../files/FileViewer";
 import { bookmarkGuess, type PageText } from "./sheetReading";
+import type { SheetScale } from "./measure";
 
 export type DrawingCan = {
   upload: boolean; manage: boolean; pin: boolean; createRfi: boolean; createPunch?: boolean;
@@ -20,6 +21,12 @@ export type DrawingCan = {
   confirm?: boolean;
   /** PM, superintendent, document controller: approves or rejects a designer's revision. */
   approve?: boolean;
+  /** Everyone on the team: draws private markups (F2). */
+  markup?: boolean;
+  /** GC team and designer: shares markups with the team. */
+  shareMarkup?: boolean;
+  /** GC team and designer: sets a revision's scale for everyone (F3). */
+  setScale?: boolean;
 };
 export type Discipline = { code: string; name: string };
 
@@ -40,6 +47,8 @@ export type RevisionSummary = {
 };
 
 export type Revision = RevisionSummary & {
+  /** The revision's scale (F3), when someone set one. */
+  scale?: SheetScale;
   fileName: string;
   pageWidthPt: number;
   pageHeightPt: number;
@@ -203,13 +212,46 @@ export type SheetPin = {
   saving?: boolean;
 };
 
+/** distance, path and area are measurements (F3): their readings come from the revision's scale. */
+export type MarkupKind = "cloud" | "box" | "arrow" | "pen" | "text" | "distance" | "path" | "area";
+export type MarkupColor = "red" | "blue" | "green" | "amber";
+
+/**
+ * A markup drawn on the sheet (F2, R2_DRAWINGS_PLAN.md). points: page fractions in x,y pairs: box, cloud
+ * and arrow [x1, y1, x2, y2], pen [x, y, x, y, …], text [x, y]. Private ones reach their author only.
+ * Like a pin it shows from fromRevisionIndex until toRevisionIndex (0 = still open); on a newer
+ * revision its author says it still fits (checkedRevisionIndex) or ends it there.
+ */
+export type SheetMarkup = {
+  ItemId: string;
+  sheetId: string;
+  kind: MarkupKind;
+  color: MarkupColor;
+  text: string;
+  shared: boolean;
+  points: number[];
+  fromRevisionIndex: number;
+  toRevisionIndex: number;
+  checkedRevisionIndex: number;
+  version: number;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  mine: boolean;
+  canEdit: boolean;
+  canShare: boolean;
+  canRemove: boolean;
+  /** Only in the page: saved here, the answer is on its way. */
+  saving?: boolean;
+};
+
 export type PinnableRfi = { ItemId: string; number: string; subject: string; status: string };
 /** Active punch items without a pin yet. */
 export type PinnablePunch = { ItemId: string; number: string; title: string; status: string; companyName: string };
 
 type Common = { role: string; archived: boolean; can: DrawingCan; today: string; disciplines: Discipline[]; linksExpireAt: string };
 export type Register = Common & { sets: string[]; sheets: SheetRow[] };
-export type SheetDetail = Common & { sheet: SheetRow; revisions: Revision[]; pins: SheetPin[]; hiddenPins: number; rfis: PinnableRfi[]; punchItems?: PinnablePunch[]; impact?: Impact };
+export type SheetDetail = Common & { sheet: SheetRow; revisions: Revision[]; pins: SheetPin[]; hiddenPins: number; rfis: PinnableRfi[]; punchItems?: PinnablePunch[]; impact?: Impact; markups?: SheetMarkup[] };
 
 const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.drawings, body);
 const listKey = (projectId?: string) => ["drawings", projectId ?? "", "list"];
@@ -356,6 +398,72 @@ export function useDrawingAction(projectId?: string) {
         void queryClient.invalidateQueries({ queryKey: photoPinsKey(projectId) });
         if (body.action !== "movePin") void queryClient.invalidateQueries({ queryKey: sheetKey(projectId, body.sheetId) });
       }
+    }
+  });
+}
+
+/** Sets (or with widthMetres 0 clears) a revision's scale for everyone; the sheet shows it at once. */
+export function useScaleAction(projectId?: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sheetId: _s, ...body }: { sheetId: string; revisionId: string; widthMetres: number; label?: string; source?: string }) =>
+      call<{ revision: Revision }>({ action: "setScale", ...body, projectId }),
+    onSuccess: (answer, body) => {
+      queryClient.setQueryData<SheetDetail>(sheetKey(projectId, body.sheetId), (old) =>
+        old ? { ...old, revisions: old.revisions.map((r) => (r.ItemId === answer.revision.ItemId ? { ...r, scale: answer.revision.scale } : r)) } : old);
+    }
+  });
+}
+
+type MarkupAction =
+  | { action: "addMarkup"; sheetId: string; revisionIndex: number; kind: MarkupKind; color: MarkupColor; points: number[]; text?: string; shared?: boolean; temp: SheetMarkup }
+  | { action: "editMarkup"; sheetId: string; markupId: string; version?: number; points?: number[]; text?: string; color?: MarkupColor }
+  | { action: "shareMarkup"; sheetId: string; markupId: string; shared: boolean }
+  | { action: "removeMarkup"; sheetId: string; markupId: string }
+  | { action: "keepMarkup"; sheetId: string; markupId: string; revisionIndex: number; keep: boolean };
+
+/**
+ * Markups change on screen at once (a call can wait in the Blocks queue); the saved markup replaces
+ * the one shown. A refusal puts the sheet back as it was and loads it again.
+ */
+export function useMarkupAction(projectId?: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ temp: _t, ...body }: MarkupAction & { temp?: SheetMarkup }) =>
+      call<{ markup?: SheetMarkup; markupId?: string; notified?: number }>({ ...body, projectId }),
+    onMutate: async (body) => {
+      const k = sheetKey(projectId, body.sheetId);
+      await queryClient.cancelQueries({ queryKey: k });
+      const before = queryClient.getQueryData<SheetDetail>(k);
+      queryClient.setQueryData<SheetDetail>(k, (old) => {
+        if (!old) return old;
+        const list = old.markups ?? [];
+        const patch = (id: string, p: Partial<SheetMarkup>) => list.map((m) => (m.ItemId === id ? { ...m, ...p, saving: true } : m));
+        switch (body.action) {
+          case "addMarkup": return { ...old, markups: [...list, { ...body.temp, saving: true }] };
+          case "editMarkup": return { ...old, markups: patch(body.markupId, { ...(body.points ? { points: body.points } : {}), ...(body.text !== undefined ? { text: body.text } : {}), ...(body.color ? { color: body.color } : {}) }) };
+          case "shareMarkup": return { ...old, markups: patch(body.markupId, { shared: body.shared }) };
+          case "removeMarkup": return { ...old, markups: list.filter((m) => m.ItemId !== body.markupId) };
+          case "keepMarkup": return { ...old, markups: patch(body.markupId, body.keep ? { checkedRevisionIndex: body.revisionIndex } : { toRevisionIndex: body.revisionIndex - 1 }) };
+        }
+        return old;
+      });
+      return { before };
+    },
+    onSuccess: (answer, body) => {
+      const saved = answer.markup;
+      if (!saved) return;
+      queryClient.setQueryData<SheetDetail>(sheetKey(projectId, body.sheetId), (old) => {
+        if (!old) return old;
+        const replaces = body.action === "addMarkup" ? body.temp.ItemId : saved.ItemId;
+        const list = old.markups ?? [];
+        return { ...old, markups: list.some((m) => m.ItemId === replaces) ? list.map((m) => (m.ItemId === replaces ? saved : m)) : [...list, saved] };
+      });
+    },
+    onError: (_error, body, context) => {
+      const k = sheetKey(projectId, body.sheetId);
+      if (context?.before) queryClient.setQueryData(k, context.before);
+      void queryClient.invalidateQueries({ queryKey: k });
     }
   });
 }

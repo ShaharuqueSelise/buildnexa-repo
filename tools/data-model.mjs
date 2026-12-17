@@ -325,6 +325,13 @@ const entities = {
     ...str("fileName"),
     f("pageWidthPt", "Float"), // page size after rotation, from pdf.js in the browser
     f("pageHeightPt", "Float"),
+    // Scale (F3, docs/R2_DRAWINGS_PLAN.md): the real width in metres the whole page covers, so a length
+    // on the sheet in page fractions becomes metres. scaleSource: paper (a 1:n scale on a true-size PDF,
+    // scaleLabel "1:100") | calibrated (two points and a known length). 0 = no scale yet.
+    f("scaleWidthMetres", "Float"),
+    ...str("scaleLabel", "scaleSource", "scaleSetByName"),
+    ...id("scaleSetByUserId"),
+    ...date("scaleSetAt"),
     ...id("uploadedByUserId", "uploadedByCompanyId"),
     ...str("uploadedByName"),
     ...date("uploadedAt", "supersededAt", "voidedAt"),
@@ -368,6 +375,25 @@ const entities = {
     ...id("checkedByUserId"),
     ...str("checkedByName"),
     ...date("checkedAt")
+  ],
+  // A markup drawn on a sheet (F2, docs/R2_DRAWINGS_PLAN.md): cloud, box, arrow, pen or text, private to
+  // the person who drew it until they share it with the team. Like a pin it belongs to the sheet and
+  // shows from fromRevisionIndex up to toRevisionIndex (0 = still open); on a newer revision its author
+  // says it still fits (checkedRevisionIndex) or ends it there (toRevisionIndex).
+  // points: page fractions (0..1 of the rotated page, origin top left), x,y pairs: box/cloud/arrow
+  // [x1, y1, x2, y2], pen [x, y, x, y, …], text [x, y]. kind: cloud | box | arrow | pen | text | distance | path | area (F3 measurements: lengths from the revision scale);
+  // color: red | blue | green | amber; visibility: private | shared.
+  DrawingMarkup: [
+    ...PROJECT,
+    ...id("sheetId"),
+    ...int("fromRevisionIndex", "toRevisionIndex", "checkedRevisionIndex", "version"),
+    ...str("kind", "color", "text", "visibility"),
+    f("points", "Float", true),
+    ...id("createdByUserId", "createdByCompanyId", "sharedByUserId", "voidedByUserId", "checkedByUserId"),
+    ...str("createdByName"),
+    ...date("createdAt", "updatedAt", "sharedAt", "voidedAt", "checkedAt"),
+    f("lastChange", "LastChange"),
+    ...bool("isVoided")
   ],
   // Revision impact: one row per subcontractor company and revision. "opened" when someone of the
   // company first opens the revision, "confirmed" when they confirm they build to it.
@@ -729,6 +755,8 @@ const access = {
   SheetRevision: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   RevisionAck: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   Pin: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Markups: only through the drawings Function (private ones are their author's alone).
+  DrawingMarkup: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Photos: only through the photos Function (subcontractors see their company's photos and
   // photos on records they can open).
   Photo: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
