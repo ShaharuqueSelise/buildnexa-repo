@@ -14,6 +14,7 @@
 //   { action: "publish", projectId, sheets: [upload + ticket + { sheetNumber, title, discipline,
 //     setName, revisionLabel, issuedDate, note?, pageWidthPt, pageHeightPt }] }
 //                                                                    -> { results: [{ fileId, ok, sheetId?, code?, error? }], notified }
+//   { action: "announce", projectId, revisionIds }                   -> { notified }   (one notice for a whole set published quietly)
 //   { action: "updateSheet", projectId, sheetId, version, sheetNumber?, title?, discipline?, setName? } -> { sheet }
 //   { action: "voidRevision", projectId, revisionId, reason }        -> { sheet }
 //   { action: "pin", projectId, sheetId, revisionIndex, x, y, recordType: "rfi" | "punchItem" | "photo", recordId } -> { pin }
@@ -2173,7 +2174,9 @@ async function publish(db, me, args) {
   const issued = fresh.filter((r) => !r.proposed);
   const proposed = fresh.filter((r) => r.proposed);
   const none = { bell: 0, email: 0, failed: [] };
-  const a = issued.length ? await tellIssued(db, c, issued) : none;
+  // quiet: one batch of a whole set; the browser calls "announce" once the set is in.
+  const quiet = Boolean(args.quiet);
+  const a = issued.length && !quiet ? await tellIssued(db, c, issued) : none;
   // The RFI's history shows the revision uploaded for it.
   for (const res of fresh) {
     const rfi = rows.find((x) => x.fileId === res.fileId)?.rfi;
@@ -2181,7 +2184,7 @@ async function publish(db, me, args) {
       `${actorName(c)} ${res.proposed ? "proposed" : "issued"} ${res.sheetNumber} rev ${res.label} for ${rfi.number}`);
   }
   const rfisOf = (list) => list.map((res) => rows.find((x) => x.fileId === res.fileId)?.rfi).filter(Boolean).map((x) => ({ ItemId: x.ItemId, number: x.number }));
-  const b = proposed.length ? await tellProposed(db, c, proposed, rfisOf(proposed)) : none;
+  const b = proposed.length && !quiet ? await tellProposed(db, c, proposed, rfisOf(proposed)) : none;
   // withDetail: one sheet published, so the screen can show it at once instead of waiting
   // for a second Function call in the Blocks queue. A failed read only leaves it out.
   let sheet;
@@ -2191,6 +2194,38 @@ async function publish(db, me, args) {
 }
 
 // tellIssued, tellProposed and tellRejected come with the shared revision review code.
+
+/**
+ * One notice for a whole set (F1, R2_DRAWINGS_PLAN.md): the set's batches were published with
+ * `quiet`, so the team gets "34 drawing revisions issued" once instead of a notice per 10 sheets.
+ * Only revisions the caller uploaded in the last 6 hours count, so nobody re-announces others' work.
+ */
+const ANNOUNCE_WINDOW_MS = 6 * 3600 * 1000;
+const MAX_ANNOUNCE = 400;
+async function announce(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.upload) throw new Refused("NOT_ALLOWED", "Only the project manager, the document controller or a designer uploads drawings.");
+  const ids = new Set((Array.isArray(args.revisionIds) ? args.revisionIds : []).map(String).slice(0, MAX_ANNOUNCE));
+  const none = { bell: 0, email: 0, failed: [] };
+  if (!ids.size) return { ok: true, notified: none };
+  const [sheets, revisions] = await Promise.all([loadSheets(db, c), loadRevisions(db, c)]);
+  const since = Date.now() - ANNOUNCE_WINDOW_MS;
+  const sheetOf = new Map(sheets.map((x) => [x.ItemId, x]));
+  const mine = revisions.filter((r) => ids.has(r.ItemId) && r.uploadedByUserId === c.me.userId && !r.isVoided
+    && Date.parse(r.uploadedAt ?? "") >= since && (r.status === "current" || r.status === "pending") && sheetOf.has(r.sheetId));
+  const entry = (r) => {
+    const s = sheetOf.get(r.sheetId);
+    const before = revisions
+      .filter((x) => x.sheetId === r.sheetId && x.revisionIndex < r.revisionIndex && (x.status === "current" || x.status === "superseded"))
+      .sort((x, y) => y.revisionIndex - x.revisionIndex)[0];
+    return { sheetId: s.ItemId, revisionId: r.ItemId, revisionIndex: r.revisionIndex, sheetNumber: s.sheetNumber, title: s.title, label: r.revisionLabel, previous: before?.revisionLabel ?? "", created: !before };
+  };
+  const issued = mine.filter((r) => r.status === "current").map(entry);
+  const proposed = mine.filter((r) => r.status === "pending").map(entry);
+  const a = issued.length ? await tellIssued(db, c, issued) : none;
+  const b = proposed.length ? await tellProposed(db, c, proposed) : none;
+  return { ok: true, notified: { bell: a.bell + b.bell, email: a.email + b.email, failed: [...a.failed, ...b.failed] } };
+}
 
 /**
  * A revision uploaded as the answer to an RFI (rules 3 and 4 of RFI_ANSWER_WITH_REVISION_PLAN): the
@@ -2782,6 +2817,7 @@ export default async function handler(input, ctx) {
     sheet: (args, { db, me }) => sheet(db, me, args),
     uploadLinks: (args, { db, me }) => uploadLinks(db, me, args),
     publish: (args, { db, me }) => publish(db, me, args),
+    announce: (args, { db, me }) => announce(db, me, args),
     updateSheet: (args, { db, me }) => updateSheet(db, me, args),
     voidRevision: (args, { db, me }) => voidRevision(db, me, args),
     pin: (args, { db, me }) => pin(db, me, args),

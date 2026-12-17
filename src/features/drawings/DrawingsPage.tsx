@@ -5,11 +5,13 @@
 // (SheetViewer.tsx). Every action goes through the drawings Function, which decides who may do
 // what; the buttons follow its answer (can.upload, can.manage, can.pin).
 // Deep links: /drawings/<sheetId> opens the current revision, ?rev=<n> an older one, ?pin=<id> a pin.
-// Not real yet: drawing sets up to 500 MB with automatic split (R2), the current set as a zip
+// A multi-page PDF is a set (F1, R2_DRAWINGS_PLAN.md): split in the browser, each page's number and title
+// read from the drawing (sheetReading.ts), checked in SetTable.tsx, published 10 at a time.
+// Not real yet: the current set as a zip
 // (R2), compare (R2), markups and offline sheets (R3), punch pins (Phase 3 step 3).
 import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, FileDown, FileText, FileUp, GitCompareArrows, LayoutGrid, List, Loader2, Map as MapIcon, MapPin, ScanText, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FileDown, FileText, FileUp, GitCompareArrows, LayoutGrid, List, Loader2, Map as MapIcon, MapPin, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -23,8 +25,11 @@ import { useProjects } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { fileSize } from "../files/files";
 import {
-  MAX_SHEET_BYTES, disciplineFor, guessFromName, nextLabel, publishSheets, readPdf, refreshDrawings, refreshDrawingsIfIdle, revisionLinks, seedSheet, sheetKeyOf, useDrawings
+  LockedSetError, MAX_SET_BYTES, MAX_SET_PAGES, MAX_SHEET_BYTES, disciplineFor, guessFromName, nextLabel, pageCutter, publishSheets, readPdf, readSet, refreshDrawings, refreshDrawingsIfIdle,
+  revisionLinks, seedSheet, sheetFileName, sheetKeyOf, useDrawings
 } from "./drawingsApi";
+import { SetTable, type SetGroup } from "./SetTable";
+import { readSheet, type SheetGuess } from "./sheetReading";
 import type { Discipline, PdfFacts, PublishRow, Register, RevisionSummary, SheetRow } from "./drawingsApi";
 import { SheetViewer } from "./SheetViewer";
 import { compareRevision } from "./compare";
@@ -206,7 +211,6 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
         actions={<>
           <Button variant="secondary" icon={<FileDown size={15} />} onClick={exportCsv} disabled={items.length === 0}>{t("drw.exportCsv")}</Button>
           <Button variant="secondary" icon={<Download size={15} />} disabled title={t("drw.zipHint")}>{t("drw.zip")} <ReleaseTag release="R2" /></Button>
-          <Button variant="secondary" icon={<ScanText size={15} />} disabled title={t("drw.setHint")}>{t("drw.uploadSet")} <ReleaseTag release="R2" /></Button>
           <Button icon={<FileUp size={15} />} onClick={() => setUpload(true)} disabled={!can.upload} title={can.upload ? undefined : data.archived ? t("drw.archived") : t("drw.uploadWho")}>{t("drw.upload")}</Button>
         </>}
       />
@@ -389,7 +393,18 @@ function RecentRevisions({ sheets, can, t, onOpen }: { sheets: SheetRow[]; can: 
 // ---------- upload ----------
 /** A sheet revision just published, waited for in the register. */
 export type Arrival = { sheetId: string; revisionId: string; number: string };
-type Row = Omit<PublishRow, "facts"> & { facts?: PdfFacts; state: "reading" | "ready" | "sending" | "done" | "failed"; progress: number; error?: string };
+type Row = Omit<PublishRow, "facts" | "cut"> & {
+  facts?: PdfFacts;
+  state: "reading" | "ready" | "sending" | "done" | "failed";
+  progress: number;
+  error?: string;
+  /** A page of a set: the set's key and the page (0-based); `file` is then the whole set. */
+  group?: string;
+  page?: number;
+  numberFrom?: SheetGuess["numberFrom"];
+  thumbUrl?: string;
+};
+type Group = SetGroup & { cut: ReturnType<typeof pageCutter> };
 type Refusal = { name: string; text: string };
 
 const NUMBER_OK = /^[A-Za-z0-9][A-Za-z0-9 .\-_/]{0,29}$/;
@@ -407,6 +422,20 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
 }) {
   const queryClient = useQueryClient();
   const [rows, setRows] = useState<Row[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  // Read while a set is being read page by page (its fields may change meanwhile); closed stops the reading.
+  const groupsRef = useRef<Group[]>([]);
+  groupsRef.current = groups;
+  const closedRef = useRef(false);
+  const rowsRef = useRef<Row[]>([]);
+  rowsRef.current = rows;
+  useEffect(() => {
+    closedRef.current = false; // React's dev double mount runs the clean-up once before the real mount
+    return () => {
+    closedRef.current = true;
+    for (const r of rowsRef.current) if (r.thumbUrl) URL.revokeObjectURL(r.thumbUrl);
+    };
+  }, []);
   const [refused, setRefused] = useState<Refusal[]>([]);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
@@ -431,7 +460,8 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     for (const file of files) {
       if (!/\.pdf$/i.test(file.name)) { bad.push({ name: file.name, text: t("drw.up.notPdf") }); continue; }
       if (file.size === 0) { bad.push({ name: file.name, text: t("drw.up.empty") }); continue; }
-      if (file.size > MAX_SHEET_BYTES) { bad.push({ name: file.name, text: fmt(t("drw.up.tooBig"), { size: fileSize(file.size) }) }); continue; }
+      // A set may be up to 500 MB; a single sheet 50 MB (checked once the page count is known).
+      if (file.size > (preset ? MAX_SHEET_BYTES : MAX_SET_BYTES)) { bad.push({ name: file.name, text: fmt(t(preset ? "drw.up.tooBig" : "drw.up.setTooBig"), { size: fileSize(file.size) }) }); continue; }
       const g = guessFromName(file.name);
       const base: Row = {
         key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 7)}`,
@@ -455,11 +485,19 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     for (const r of fresh) {
       readPdf(r.file)
         .then((facts) => {
-          if (facts.pages !== 1) {
+          const refuse = (text: string) => {
             setRows((old) => old.filter((x) => x.key !== r.key));
-            setRefused((old) => [...old, { name: r.file.name, text: fmt(t("drw.up.pages"), { count: facts.pages }) }]);
+            setRefused((old) => [...old, { name: r.file.name, text }]);
+          };
+          if (facts.pages !== 1) {
+            if (preset) return refuse(fmt(t("drw.up.oneForRev"), { count: facts.pages }));
+            if (facts.pages > MAX_SET_PAGES) return refuse(fmt(t("drw.up.tooManyPages"), { count: facts.pages, max: MAX_SET_PAGES }));
+            if (facts.locked) return refuse(t("drw.up.locked"));
+            setRows((old) => old.filter((x) => x.key !== r.key));
+            startSet(r.file, facts.pages);
             return;
           }
+          if (r.file.size > MAX_SHEET_BYTES) return refuse(fmt(t("drw.up.tooBig"), { size: fileSize(r.file.size) }));
           setRows((old) => old.map((x) => (x.key === r.key ? { ...x, facts, state: "ready" } : x)));
         })
         .catch(() => {
@@ -468,6 +506,78 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
         });
     }
   };
+
+  /** A set: read page by page into the table (in small bunches, so 300 pages don't re-draw 300 times). */
+  const startSet = (file: File, pages: number) => {
+    const key = `set-${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`;
+    const group: Group = { key, file, pages, read: 0, reading: true, setName: DEFAULT_SET, issuedDate: register.today, note: "", discipline: "", revisionLabel: "", cut: pageCutter(file) };
+    setGroups((old) => [...old, group]);
+    const known = register.sheets.map((s) => s.sheetNumber);
+    const codes = disciplines.map((d) => d.code);
+    let buffer: Row[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      const add = buffer;
+      buffer = [];
+      if (!add.length || closedRef.current) return;
+      setRows((old) => [...old, ...add]);
+      setGroups((old) => old.map((g) => (g.key === key ? { ...g, read: g.read + add.length } : g)));
+    };
+    void readSet(file, (p) => {
+      const g = groupsRef.current.find((x) => x.key === key) ?? group;
+      const guess = readSheet(p.text, { known, codes, bookmark: p.bookmark });
+      const base: Row = {
+        key: `${key}-p${p.index}`, file, group: key, page: p.index, numberFrom: guess.numberFrom, facts: p.facts,
+        thumbUrl: p.facts.thumb ? URL.createObjectURL(p.facts.thumb) : undefined,
+        sheetNumber: "", title: guess.title, discipline: "", setName: g.setName, revisionLabel: g.revisionLabel, issuedDate: g.issuedDate, note: g.note, state: "ready", progress: 0
+      };
+      let row = guess.sheetNumber ? fillFrom(base, guess.sheetNumber) : base;
+      if (!byKey.has(sheetKeyOf(row.sheetNumber))) row = { ...row, discipline: row.discipline || g.discipline, setName: g.setName };
+      if (g.revisionLabel) row = { ...row, revisionLabel: g.revisionLabel };
+      else if (!row.revisionLabel) row = { ...row, revisionLabel: "0" };
+      buffer.push(row);
+      timer ??= setTimeout(flush, 150);
+    }, () => closedRef.current || !groupsRef.current.some((x) => x.key === key))
+      .then(() => {
+        flush();
+        setGroups((old) => old.map((x) => (x.key === key ? { ...x, reading: false } : x)));
+      })
+      .catch(() => {
+        flush();
+        setGroups((old) => old.filter((x) => x.key !== key));
+        setRows((old) => old.filter((x) => x.group !== key));
+        setRefused((old) => [...old, { name: file.name, text: t("drw.up.unreadable") }]);
+      });
+  };
+
+  /** The set's own fields: set, date and note for its pages; discipline and revision only where they apply. */
+  const updateGroup = (key: string, patch: Partial<SetGroup>) => {
+    const before = groups.find((g) => g.key === key);
+    setGroups((old) => old.map((g) => (g.key === key ? { ...g, ...patch } : g)));
+    setRows((old) => old.map((r) => {
+      if (r.group !== key || r.state === "done" || r.state === "sending") return r;
+      const existing = byKey.get(sheetKeyOf(r.sheetNumber));
+      let next = r;
+      if (patch.issuedDate !== undefined) next = { ...next, issuedDate: patch.issuedDate };
+      if (patch.note !== undefined) next = { ...next, note: patch.note };
+      // An existing sheet keeps its set and discipline; a new one takes the set's.
+      if (patch.setName !== undefined && !existing) next = { ...next, setName: patch.setName };
+      if (patch.discipline !== undefined && !existing && (!next.discipline || next.discipline === before?.discipline)) next = { ...next, discipline: patch.discipline };
+      if (patch.revisionLabel !== undefined) {
+        const cur = existing?.revisions.find((x) => x.status === "current");
+        next = { ...next, revisionLabel: patch.revisionLabel || (existing ? nextLabel(cur?.revisionLabel) : "0") };
+      }
+      return next;
+    }));
+  };
+
+  const removeRows = (match: (r: Row) => boolean) => setRows((old) => old.filter((r) => {
+    if (!match(r)) return true;
+    if (r.thumbUrl) URL.revokeObjectURL(r.thumbUrl);
+    return false;
+  }));
 
   const onPick = (list: FileList | null) => {
     if (list) addFiles(Array.from(list));
@@ -493,16 +603,26 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     return undefined;
   };
   const pending = rows.filter((r) => r.state !== "done");
-  const ready = pending.length > 0 && pending.every((r) => r.state !== "reading" && !problem(r));
+  const ready = pending.length > 0 && !groups.some((g) => g.reading) && pending.every((r) => r.state !== "reading" && !problem(r));
 
   async function publish() {
     const todo = pending.filter((r): r is Row & { facts: PdfFacts } => Boolean(r.facts));
     if (!todo.length) return;
+    // A set's page is cut out of the set as its batch uploads, named after its sheet.
+    const cutOf = (r: Row) => {
+      const g = groups.find((x) => x.key === r.group);
+      return g && r.page !== undefined ? () => g.cut(r.page!, sheetFileName(r.sheetNumber)) : undefined;
+    };
     setBusy(true);
     setRows((old) => old.map((r) => (todo.some((x) => x.key === r.key) ? { ...r, state: "sending", progress: 0, error: undefined } : r)));
     try {
-      const { results, detail } = await publishSheets(projectId, todo.map((r) => ({ ...r, sheetNumber: r.sheetNumber.trim(), title: r.title.trim(), note: r.note.trim() })), (key, done) =>
-        setRows((old) => old.map((r) => (r.key === key ? { ...r, progress: done } : r))));
+      const { results, detail } = await publishSheets(
+        projectId,
+        todo.map((r) => ({ ...r, sheetNumber: r.sheetNumber.trim(), title: r.title.trim(), note: r.note.trim(), cut: cutOf(r) })),
+        (key, done) => setRows((old) => old.map((r) => (r.key === key ? { ...r, progress: done } : r))),
+        // Each batch's rows show their outcome as it lands (a 120-sheet set takes a while).
+        (res) => setRows((old) => old.map((r) => (r.key === res.key ? { ...r, state: res.ok ? "done" : "failed", error: res.error, progress: 1 } : r)))
+      );
       setRows((old) => old.map((r) => {
         const res = results.find((x) => x.key === r.key);
         return res ? { ...r, state: res.ok ? "done" : "failed", error: res.error, progress: 1 } : r;
@@ -520,7 +640,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
       for (const res of results) {
         const row = todo.find((r) => r.key === res.key);
         if (res.ok && res.sheetId && res.revisionId && res.previous && row) {
-          void compareRevision({ projectId, sheetId: res.sheetId, revisionId: res.revisionId, newFile: row.file, detail: detail?.sheet.ItemId === res.sheetId ? detail : undefined, queryClient });
+          void compareRevision({ projectId, sheetId: res.sheetId, revisionId: res.revisionId, newFile: row.group ? undefined : row.file, detail: detail?.sheet.ItemId === res.sheetId ? detail : undefined, queryClient });
         }
       }
       const failedCount = results.filter((x) => !x.ok).length;
@@ -530,8 +650,9 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
       if (!failedCount) onDone(published);
       else toast(fmt(t("drw.up.someFailed"), { count: failedCount }), "warn");
     } catch (error) {
-      setRows((old) => old.map((r) => (r.state === "sending" ? { ...r, state: "failed", error: errorText(t, error) } : r)));
-      toast(errorText(t, error), "warn");
+      const text = error instanceof LockedSetError ? t("drw.up.locked") : errorText(t, error);
+      setRows((old) => old.map((r) => (r.state === "sending" ? { ...r, state: "failed", error: text } : r)));
+      toast(text, "warn");
     } finally {
       setBusy(false);
     }
@@ -543,7 +664,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
     <Dialog
       title={<span className="m-row"><FileUp size={18} /> {preset ? fmt(t("drw.up.titleRev"), { number: preset.sheetNumber }) : t("drw.up.title")}</span>}
       onClose={() => { if (!busy) onClose(); }}
-      size="lg"
+      size={groups.length ? "xl" : "lg"} // a set's table needs the width
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{t("drw.up.footer")}</span>
         <Button variant="secondary" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
@@ -571,7 +692,30 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
           <Note key={`${f.name}-${i}`} tone="danger"><AlertTriangle size={14} style={{ display: "inline", verticalAlign: -2 }} /> <b>{f.name}</b>: {f.text}</Note>
         ))}
 
-        {rows.map((r) => {
+        {groups.map((g) => (
+          <SetTable
+            key={g.key}
+            group={g}
+            rows={rows.filter((r) => r.group === g.key)}
+            existingOf={(n) => byKey.get(sheetKeyOf(n))}
+            problem={(r) => problem(r as Row)}
+            disciplines={disciplines}
+            sets={sets}
+            today={register.today}
+            busy={busy}
+            designerOnly={designerOnly}
+            onRow={(key, patch) => update(key, patch)}
+            onGroup={(patch) => updateGroup(g.key, patch)}
+            onRemoveRow={(key) => removeRows((r) => r.key === key)}
+            onRemove={() => {
+              setGroups((old) => old.filter((x) => x.key !== g.key));
+              removeRows((r) => r.group === g.key);
+            }}
+            t={t}
+          />
+        ))}
+
+        {rows.filter((r) => !r.group).map((r) => {
           const existing = r.sheetNumber ? byKey.get(sheetKeyOf(r.sheetNumber)) : undefined;
           const cur = existing?.revisions.find((x) => x.status === "current");
           const err = problem(r);
@@ -615,7 +759,7 @@ export function UploadDialog({ projectId, register, presetSheetId, onClose, onDo
             </div>
           );
         })}
-        {rows.length === 0 && !refused.length ? <Note tone="info">{t("drw.up.rules")}</Note> : null}
+        {rows.length === 0 && !groups.length && !refused.length ? <Note tone="info">{t("drw.up.rules")}</Note> : null}
       </div>
     </Dialog>
   );

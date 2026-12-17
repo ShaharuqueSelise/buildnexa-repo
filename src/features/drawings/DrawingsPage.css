@@ -198,3 +198,31 @@
 /* styles.css centres every <section> at 1100 px; these sit in the page's own grid. */
 .m-drw-recent, .m-imp section { margin: 0 0 16px; max-width: none; }
 .m-imp section { margin: 0; }
+
+/* A whole set in the upload dialog (SetTable.tsx, F1) */
+.m-drw-set { border: 1px solid hsl(var(--border)); border-radius: 10px; display: grid; gap: 10px; padding: 10px 12px; min-width: 0; }
+.m-drw-set-fields { display: grid; gap: 8px 10px; grid-template-columns: minmax(0, 1.3fr) 150px minmax(0, 1fr) 120px; }
+.m-drw-set-fields > :nth-child(5) { grid-column: 1 / -1; }
+.m-drw-set-scroll { max-height: 52vh; overflow: auto; border: 1px solid hsl(var(--border)); border-radius: 8px; }
+.m-drw-set-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.m-drw-set-table th { position: sticky; top: 0; z-index: 1; background: hsl(var(--card)); text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: hsl(var(--muted-foreground)); padding: 6px 6px; border-bottom: 1px solid hsl(var(--border)); }
+.m-drw-set-table td { padding: 4px 6px; border-bottom: 1px solid hsl(var(--border) / .6); vertical-align: middle; }
+.m-drw-set-table td:nth-child(1) { width: 34px; text-align: right; }
+.m-drw-set-table td:nth-child(3) { width: 130px; }
+.m-drw-set-table td:nth-child(4) { min-width: 200px; }
+.m-drw-set-table td:nth-child(5) { width: 150px; }
+.m-drw-set-table td:nth-child(6) { width: 64px; }
+.m-drw-set-table .m-input { height: 32px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
+.m-drw-set-table tr.is-done td { opacity: .6; }
+.m-drw-set-table tr.is-bad td { background: hsl(var(--m-red-bg, 0 80% 96%) / .5); }
+.m-drw-set-thumb { display: block; width: 52px; height: 36px; object-fit: contain; background: #fff; border: 1px solid hsl(var(--border)); border-radius: 4px; }
+.m-drw-set-unsure { border-color: hsl(var(--warning-fg, 35 90% 40%)) !important; }
+.m-drw-set-rev { text-align: center; }
+.m-drw-set-state { width: 170px; }
+.m-drw-set-x { width: 28px; text-align: center; }
+.m-drw-set-state > * { vertical-align: middle; }
+.m-drw-set-err { color: hsl(var(--m-red-fg)); font-weight: 600; display: inline-flex; gap: 4px; align-items: flex-start; }
+@media (max-width: 720px) {
+  .m-drw-set-fields { grid-template-columns: 1fr 1fr; }
+  .m-drw-set-table td:nth-child(5), .m-drw-set-table th:nth-child(5) { display: none; }
+}

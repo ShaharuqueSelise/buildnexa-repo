@@ -141,7 +141,7 @@ const sheetBy = (n) => mine("Sheet").find((s) => s.sheetNumber === n && !s.isVoi
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 // Publishes sheets the way the browser does: upload links (PDF + thumbnail), the PUTs are skipped, then publish.
-async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper, projectId = P, name, withDetail } = {}) {
+async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper, projectId = P, name, withDetail, quiet } = {}) {
   const files = list.map((x) => ({ name: name ?? x.fileName ?? `${x.sheetNumber}.pdf`, sizeBytes, ...(thumb ? { thumb: { contentType: "image/png", sizeBytes: 60_000 } } : {}) }));
   const links = await call(user, { action: "uploadLinks", files }, projectId);
   if (!links.ok) return links;
@@ -157,7 +157,7 @@ async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper
     ...list[i],
     ...(tamper ?? {})
   }));
-  return call(user, { action: "publish", sheets, ...(withDetail ? { withDetail: true } : {}) }, projectId);
+  return call(user, { action: "publish", sheets, ...(withDetail ? { withDetail: true } : {}), ...(quiet ? { quiet: true } : {}) }, projectId);
 }
 const bells = (kind) => sent.filter((s) => s.type === "bell" && s.payload.kind === kind);
 
@@ -813,6 +813,31 @@ await test("a revision uploaded for an RFI: checked, linked, approvers sent to t
   const issued = await publish("pm", [{ ...row, revisionLabel: "4" }]);
   expect(issued.results[0].ok && !issued.results[0].proposed, JSON.stringify(issued.results));
   expect((mine("SheetRevision").find((x) => x.ItemId === issued.results[0].revisionId).rfiIds ?? []).join() === "rfi-gc", "issued and linked");
+});
+
+await test("a whole set: batches publish quietly, then one notice for all of it", async () => {
+  sent.length = 0;
+  const one = await publish("pm", [{ sheetNumber: "Z-901" }, { sheetNumber: "Z-902" }], { quiet: true });
+  const two = await publish("pm", [{ sheetNumber: "Z-903" }], { quiet: true });
+  expect([...one.results, ...two.results].every((x) => x.ok), JSON.stringify([one, two]));
+  expect(!bells("drawing.revision_published").length && !sent.some((x) => x.type === "mail"), "quiet batches tell nobody");
+  const ids = [...one.results, ...two.results].map((x) => x.revisionId);
+  // Someone else can't announce the PM's revisions.
+  const other = await call("dc", { action: "announce", revisionIds: ids });
+  ok(other, "dc call");
+  expect(other.notified.bell === 0 && !bells("drawing.revision_published").length, "not dc's uploads");
+  const told = await call("pm", { action: "announce", revisionIds: [...ids, "made-up-id"] });
+  ok(told, "announce");
+  const b = bells("drawing.revision_published");
+  expect(b.length === 1 && b[0].payload.title === "3 drawing revisions issued" && b[0].payload.body.includes("Z-903"), JSON.stringify(b.map((x) => x.payload)));
+  // A designer's set: proposals, the approvers told once.
+  sent.length = 0;
+  const d = await publish("design", [{ sheetNumber: "Z-904" }, { sheetNumber: "Z-905" }], { quiet: true });
+  expect(d.results.every((x) => x.ok && x.proposed) && !bells("drawing.revision_proposed").length, JSON.stringify(d.results));
+  ok(await call("design", { action: "announce", revisionIds: d.results.map((x) => x.revisionId) }), "designer announce");
+  const p = bells("drawing.revision_proposed");
+  expect(p.length === 1 && p[0].payload.title === "Approve 2 drawing revisions", JSON.stringify(p.map((x) => x.payload)));
+  refused(await call("owner", { action: "announce", revisionIds: ids }), "NOT_ALLOWED", "owner");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

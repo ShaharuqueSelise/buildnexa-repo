@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { MAX_FILE_BYTES, put } from "../files/files";
 import { pdfjs } from "../files/FileViewer";
+import { bookmarkGuess, type PageText } from "./sheetReading";
 
 export type DrawingCan = {
   upload: boolean; manage: boolean; pin: boolean; createRfi: boolean; createPunch?: boolean;
@@ -406,35 +407,144 @@ export type PdfFacts = { pages: number; widthPt: number; heightPt: number; thumb
 const THUMB_WIDTH = 400;
 const MAX_THUMB_BYTES = 400 * 1024;
 
-/** Page count, page size (after rotation) and a 400 px thumbnail of page 1. */
-export async function readPdf(file: File): Promise<PdfFacts> {
+type PdfPage = Awaited<ReturnType<Awaited<ReturnType<Awaited<ReturnType<typeof pdfjs>>["getDocument"]>["promise"]>["getPage"]>>;
+
+/** A 400 px JPEG of the page, or nothing (the register shows a placeholder). */
+async function thumbOf(page: PdfPage, widthPt: number): Promise<Blob | undefined> {
+  try {
+    const vp = page.getViewport({ scale: THUMB_WIDTH / widthPt });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
+    const g = canvas.getContext("2d");
+    if (!g) return undefined;
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: g, viewport: vp }).promise;
+    const thumb = await new Promise<Blob | undefined>((resolve) => canvas.toBlob((b) => resolve(b ?? undefined), "image/jpeg", 0.82));
+    canvas.width = 0; // drop the bitmap now, not at the next GC (300-page sets)
+    return thumb && thumb.size <= MAX_THUMB_BYTES ? thumb : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Page count, page size (after rotation) and a 400 px thumbnail of page 1. A set (2+ pages) skips the
+ * thumbnail (readSet draws each page) and says whether it's password-protected (`locked`).
+ */
+export async function readPdf(file: File): Promise<PdfFacts & { locked?: boolean }> {
   const lib = await pdfjs();
   const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
   try {
     const page = await doc.getPage(1);
     const base = page.getViewport({ scale: 1 });
-    let thumb: Blob | undefined;
-    try {
-      const vp = page.getViewport({ scale: THUMB_WIDTH / base.width });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(vp.width);
-      canvas.height = Math.round(vp.height);
-      const g = canvas.getContext("2d");
-      if (g) {
-        g.fillStyle = "#fff";
-        g.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: g, viewport: vp }).promise;
-        thumb = await new Promise<Blob | undefined>((resolve) => canvas.toBlob((b) => resolve(b ?? undefined), "image/jpeg", 0.82));
-        if (thumb && thumb.size > MAX_THUMB_BYTES) thumb = undefined;
-      }
-    } catch {
-      thumb = undefined; // the register shows a placeholder
+    if (doc.numPages > 1) {
+      const meta = await doc.getMetadata().catch(() => undefined);
+      const locked = Boolean((meta?.info as { EncryptFilterName?: string } | undefined)?.EncryptFilterName);
+      return { pages: doc.numPages, widthPt: base.width, heightPt: base.height, locked };
     }
-    return { pages: doc.numPages, widthPt: base.width, heightPt: base.height, thumb };
+    return { pages: 1, widthPt: base.width, heightPt: base.height, thumb: await thumbOf(page, base.width) };
   } finally {
     void doc.destroy();
   }
 }
+
+// ---------- a whole set (F1, R2_DRAWINGS_PLAN.md) ----------
+export const MAX_SET_BYTES = 500 * 1024 * 1024;
+export const MAX_SET_PAGES = 300;
+
+/** One page of a set as read in the browser: its size and thumbnail, its text with positions, its bookmark. */
+export type SetPage = { index: number; facts: PdfFacts; text: PageText[]; bookmark?: string };
+
+type OutlineDoc = { getOutline: () => Promise<unknown>; getDestination: (id: string) => Promise<unknown>; getPageIndex: (ref: never) => Promise<number> };
+
+/** The PDF outline's title per page (0-based), preferring one that names a sheet over a folder like "Architecture". */
+async function bookmarksOf(doc: OutlineDoc) {
+  const out = new Map<number, string>();
+  type Node = { title?: string; dest?: unknown; items?: Node[] };
+  const outline = (await doc.getOutline().catch(() => null)) as Node[] | null;
+  let seen = 0;
+  const walk = async (nodes: Node[] | undefined) => {
+    for (const n of nodes ?? []) {
+      if ((seen += 1) > 3000) return;
+      try {
+        const dest = typeof n.dest === "string" ? await doc.getDestination(n.dest) : n.dest;
+        const ref = Array.isArray(dest) ? dest[0] : undefined;
+        const index = typeof ref === "number" ? ref : ref ? await doc.getPageIndex(ref as never) : -1;
+        const title = String(n.title ?? "").trim();
+        if (index >= 0 && title && (!out.has(index) || (!bookmarkGuess(out.get(index)!).sheetNumber && bookmarkGuess(title).sheetNumber))) out.set(index, title);
+      } catch {
+        // a broken outline entry: skip it
+      }
+      await walk(n.items);
+    }
+  };
+  await walk(outline ?? []);
+  return out;
+}
+
+/**
+ * Reads a set one page at a time: `onPage` gets each page's facts, text and bookmark as soon as it's read,
+ * so the review table fills while the rest is read. `stopped()` ends it early (the dialog closed).
+ */
+export async function readSet(file: File, onPage: (p: SetPage) => void, stopped: () => boolean): Promise<void> {
+  const lib = await pdfjs();
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+  try {
+    const marks = await bookmarksOf(doc as unknown as OutlineDoc);
+    for (let i = 0; i < doc.numPages; i += 1) {
+      if (stopped()) return;
+      const page = await doc.getPage(i + 1);
+      const base = page.getViewport({ scale: 1 });
+      const text: PageText[] = [];
+      try {
+        const content = await page.getTextContent();
+        for (const it of content.items) {
+          if (!("str" in it) || !it.str.trim()) continue;
+          const m = lib.Util.transform(base.transform, it.transform) as number[];
+          const h = Math.hypot(m[2] ?? 0, m[3] ?? 0);
+          if (!h) continue;
+          text.push({ str: it.str, x: (m[4] ?? 0) / base.width, y: ((m[5] ?? 0) - h) / base.height, w: (it.width || it.str.length * h * 0.5) / base.width, h: h / base.height });
+        }
+      } catch {
+        // no text layer: the uploader types the number
+      }
+      const thumb = await thumbOf(page, base.width);
+      page.cleanup();
+      onPage({ index: i, facts: { pages: 1, widthPt: base.width, heightPt: base.height, thumb }, text, bookmark: marks.get(i) });
+    }
+  } finally {
+    void doc.destroy();
+  }
+}
+
+/** The set's PDF is password-protected: it opens, but its pages can't be copied out. */
+export class LockedSetError extends Error {}
+
+/**
+ * Cuts single pages out of a set when they are uploaded, not all at once (a 500 MB set would be held
+ * twice). The set is parsed once, on the first page asked for.
+ */
+export function pageCutter(file: File) {
+  let source: Promise<import("pdf-lib").PDFDocument> | undefined;
+  return async (index: number, name: string): Promise<File> => {
+    const { PDFDocument } = await import("pdf-lib");
+    source ??= file.arrayBuffer().then((bytes) => PDFDocument.load(bytes, { updateMetadata: false })).catch((error: unknown) => {
+      source = undefined;
+      throw /encrypt/i.test(String((error as Error)?.message ?? error)) ? new LockedSetError("locked") : error;
+    });
+    const src = await source;
+    const out = await PDFDocument.create();
+    const [page] = await out.copyPages(src, [index]);
+    out.addPage(page!);
+    const bytes = await out.save({ useObjectStreams: true });
+    return new File([bytes as Uint8Array<ArrayBuffer>], name, { type: "application/pdf" });
+  };
+}
+
+/** "A-101.pdf" from the sheet number, safe for a file name. */
+export const sheetFileName = (sheetNumber: string) => `${sheetNumber.trim().replace(/[^A-Za-z0-9._-]+/g, "_") || "sheet"}.pdf`;
 
 /** Guesses from a file name like "A-101_RevB_Ground_floor_plan.pdf". */
 export function guessFromName(fileName: string) {
@@ -484,6 +594,8 @@ export type PublishRow = {
   note: string;
   /** Uploaded as the answer to this RFI (pinned on the sheet); a designer's upload is decided on the RFI. */
   rfiId?: string;
+  /** A page of a set: cut out of the set's PDF just before it's uploaded. `file` is then the whole set. */
+  cut?: () => Promise<File>;
 };
 
 /** `revisionId` + `previous`: a new revision of an existing sheet, to compare with the one before. */
@@ -496,59 +608,89 @@ type PublishAnswer = { sheet?: SheetDetail; results: { fileId: string; ok: boole
 export const MAX_SHEET_BYTES = MAX_FILE_BYTES;
 const BATCH = 10;
 
-/** Uploads and publishes; `onProgress(key, 0..1)` per row. Each batch of 10 is one publish call. */
 /**
- * Uploads and publishes the rows. With a single row the answer also carries the sheet as it now is
- * (`detail`), saving the reload a second Function call would cost.
+ * Uploads and publishes the rows, 10 per publish call; `onProgress(key, 0..1)` per row, `onResult` as each
+ * batch lands. With a single row the answer also carries the sheet as it now is (`detail`), saving the
+ * reload a second Function call would cost. More than one batch (a set): the batches publish quietly and
+ * the team gets one notice for all of it at the end ("announce", not awaited), also when a later batch failed.
  */
-export async function publishSheets(projectId: string, rows: PublishRow[], onProgress: (key: string, done: number) => void): Promise<{ results: PublishResult[]; detail?: SheetDetail }> {
+export async function publishSheets(
+  projectId: string,
+  rows: PublishRow[],
+  onProgress: (key: string, done: number) => void,
+  onResult?: (r: PublishResult) => void
+): Promise<{ results: PublishResult[]; detail?: SheetDetail }> {
   const out: PublishResult[] = [];
+  const quiet = rows.length > BATCH;
+  const toAnnounce: string[] = [];
+  const settle = (r: PublishResult) => {
+    out.push(r);
+    onResult?.(r);
+  };
   let detail: SheetDetail | undefined;
-  for (let i = 0; i < rows.length; i += BATCH) {
-    const batch = rows.slice(i, i + BATCH);
-    const { uploads } = await call<{ uploads: Upload[] }>({
-      action: "uploadLinks",
-      projectId,
-      files: batch.map((r) => ({ name: r.file.name, sizeBytes: r.file.size, ...(r.facts.thumb ? { thumb: { contentType: r.facts.thumb.type, sizeBytes: r.facts.thumb.size } } : {}) }))
-    });
-    const slot = (j: number) => {
-      const u = uploads[j];
-      if (!u) throw new Error("The upload could not be prepared. Please try again.");
-      return u;
-    };
-    await Promise.all(batch.map(async (r, j) => {
-      const u = slot(j);
-      await put(u.uploadUrl, r.file, "application/pdf", (d) => onProgress(r.key, d * 0.9));
-      if (u.thumbUploadUrl && r.facts.thumb) await put(u.thumbUploadUrl, r.facts.thumb, r.facts.thumb.type).catch(() => undefined);
-      onProgress(r.key, 0.92);
-    }));
-    const answer = await call<PublishAnswer>({
-      action: "publish",
-      projectId,
-      ...(rows.length === 1 ? { withDetail: true } : {}),
-      sheets: batch.map((r, j) => {
-        const { uploadUrl: _u, thumbUploadUrl: _t, ...u } = slot(j);
-        return {
-          ...u,
-          sheetNumber: r.sheetNumber,
-          title: r.title,
-          discipline: r.discipline,
-          setName: r.setName,
-          revisionLabel: r.revisionLabel,
-          issuedDate: r.issuedDate,
-          note: r.note,
-          ...(r.rfiId ? { rfiId: r.rfiId } : {}),
-          pageWidthPt: r.facts.widthPt,
-          pageHeightPt: r.facts.heightPt
-        };
-      })
-    });
-    batch.forEach((r, j) => {
-      const res = answer.results.find((x) => x.fileId === slot(j).fileId);
-      onProgress(r.key, 1);
-      out.push({ key: r.key, ok: Boolean(res?.ok), sheetId: res?.sheetId, revisionId: res?.revisionId, previous: res?.previous, proposed: Boolean(res?.proposed), error: res?.ok ? undefined : res?.error ?? "Not published." });
-    });
-    if (answer.sheet) detail = answer.sheet;
+  try {
+    for (let i = 0; i < rows.length; i += BATCH) {
+      // A set's pages are cut now, one batch at a time; a page still over 50 MB fails on its own.
+      const batch: PublishRow[] = [];
+      for (const r of rows.slice(i, i + BATCH)) {
+        try {
+          const file = r.cut ? await r.cut() : r.file;
+          if (file.size > MAX_SHEET_BYTES) settle({ key: r.key, ok: false, error: `This page is ${Math.ceil(file.size / 1048576)} MB on its own. The limit is 50 MB per sheet.` });
+          else batch.push({ ...r, file });
+        } catch (error) {
+          if (error instanceof LockedSetError) throw error;
+          settle({ key: r.key, ok: false, error: "This page couldn't be cut out of the set." });
+        }
+      }
+      if (!batch.length) continue;
+      const { uploads } = await call<{ uploads: Upload[] }>({
+        action: "uploadLinks",
+        projectId,
+        files: batch.map((r) => ({ name: r.file.name, sizeBytes: r.file.size, ...(r.facts.thumb ? { thumb: { contentType: r.facts.thumb.type, sizeBytes: r.facts.thumb.size } } : {}) }))
+      });
+      const slot = (j: number) => {
+        const u = uploads[j];
+        if (!u) throw new Error("The upload could not be prepared. Please try again.");
+        return u;
+      };
+      await Promise.all(batch.map(async (r, j) => {
+        const u = slot(j);
+        await put(u.uploadUrl, r.file, "application/pdf", (d) => onProgress(r.key, d * 0.9));
+        if (u.thumbUploadUrl && r.facts.thumb) await put(u.thumbUploadUrl, r.facts.thumb, r.facts.thumb.type).catch(() => undefined);
+        onProgress(r.key, 0.92);
+      }));
+      const answer = await call<PublishAnswer>({
+        action: "publish",
+        projectId,
+        ...(rows.length === 1 ? { withDetail: true } : {}),
+        ...(quiet ? { quiet: true } : {}),
+        sheets: batch.map((r, j) => {
+          const { uploadUrl: _u, thumbUploadUrl: _t, ...u } = slot(j);
+          return {
+            ...u,
+            sheetNumber: r.sheetNumber,
+            title: r.title,
+            discipline: r.discipline,
+            setName: r.setName,
+            revisionLabel: r.revisionLabel,
+            issuedDate: r.issuedDate,
+            note: r.note,
+            ...(r.rfiId ? { rfiId: r.rfiId } : {}),
+            pageWidthPt: r.facts.widthPt,
+            pageHeightPt: r.facts.heightPt
+          };
+        })
+      });
+      batch.forEach((r, j) => {
+        const res = answer.results.find((x) => x.fileId === slot(j).fileId);
+        onProgress(r.key, 1);
+        if (res?.ok && !res.repeated && res.revisionId) toAnnounce.push(res.revisionId);
+        settle({ key: r.key, ok: Boolean(res?.ok), sheetId: res?.sheetId, revisionId: res?.revisionId, previous: res?.previous, proposed: Boolean(res?.proposed), error: res?.ok ? undefined : res?.error ?? "Not published." });
+      });
+      if (answer.sheet) detail = answer.sheet;
+    }
+  } finally {
+    if (quiet && toAnnounce.length) void call({ action: "announce", projectId, revisionIds: toAnnounce }).catch(() => undefined);
   }
   return { results: out, detail };
 }
