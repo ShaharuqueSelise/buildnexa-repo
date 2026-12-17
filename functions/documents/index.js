@@ -628,6 +628,8 @@ const PROJECT_PERMISSIONS = {
   // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
   // just for themselves in their browser.
   "drawing.set_scale": [PM, SUPT, DC, DESIGN],
+  // Sheet links (F4): who fixes the links found on a drawing (adds one by hand, hides a wrong one).
+  "drawing.edit_links": [PM, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],

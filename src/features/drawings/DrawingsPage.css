@@ -247,3 +247,13 @@
 .m-sc-chip.is-found { border-color: hsl(var(--m-blue-fg) / .5); font-weight: 600; }
 .m-sc-chip.is-on { background: hsl(var(--foreground)); border-color: hsl(var(--foreground)); color: hsl(var(--background)); }
 .m-mk-reading { font-variant-numeric: tabular-nums; stroke-width: 4px; }
+
+/* Sheet links (F4): sheet numbers on the drawing open that sheet. Taps go through the stage (it holds the pointer); the buttons are for the keyboard. */
+.m-drw-links { inset: 0; pointer-events: none; position: absolute; }
+.m-drw-link { background: hsl(217 91% 60% / .08); border: 0; border-bottom: 2px solid hsl(217 91% 55% / .55); border-radius: 3px; padding: 0; pointer-events: none; position: absolute; }
+.m-drw-link.is-on, .m-drw-link:focus-visible { background: hsl(217 91% 60% / .22); border-bottom-color: hsl(217 91% 50%); outline: none; }
+.m-drw-links.is-editing .m-drw-link { border: 1.5px dashed hsl(217 91% 50% / .8); }
+.m-drw-link.is-manual { border-bottom-style: dotted; }
+.m-drw-links.is-editing .m-drw-link.is-hidden { background: hsl(0 0% 50% / .10); border-color: hsl(0 0% 50% / .6); }
+.m-drw-canvas.m-drw-on-link { cursor: pointer; }
+.m-drw-back-chip { align-items: center; background: hsl(217 91% 60% / .12); border: 1px solid hsl(217 91% 50% / .35); border-radius: 999px; color: inherit; cursor: pointer; display: inline-flex; font: inherit; font-size: 12px; gap: 4px; padding: 3px 10px; }

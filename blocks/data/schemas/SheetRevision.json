@@ -109,6 +109,21 @@
       "isArray": false
     },
     {
+      "name": "linkEdits",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "linksEditedByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "linksEditedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
       "name": "uploadedByUserId",
       "type": "ID",
       "isArray": false

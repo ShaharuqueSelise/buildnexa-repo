@@ -170,9 +170,9 @@ await test("company admin not on the team gets nothing; what each role may do", 
   expect(r.sheets.length === 0, "foreign sheet hidden");
   expect(r.disciplines.some((d) => d.name === "Architectural"), "default disciplines");
   const want = {
-    pm: "upload manage pin createRfi createPunch followUp approve markup shareMarkup setScale",
-    dc: "upload manage pin createRfi followUp approve markup shareMarkup setScale", // P8
-    design: "upload markup shareMarkup setScale",
+    pm: "upload manage pin createRfi createPunch followUp approve markup shareMarkup setScale editLinks",
+    dc: "upload manage pin createRfi followUp approve markup shareMarkup setScale editLinks", // P8
+    design: "upload markup shareMarkup setScale editLinks",
     supt: "pin createRfi createPunch followUp approve markup shareMarkup setScale",
     sub: "pin createRfi confirm markup", // F2: private markups only
     owner: "markup"
@@ -939,6 +939,27 @@ await test("scale and measurements: the GC team and the designer set a revision'
   ok(await call("pm", { ...at, kind: "area", points: [0.1, 0.1, 0.4, 0.1, 0.4, 0.3], shared: true }), "pm shares an area");
   refused(await call("pm", { ...at, kind: "area", points: [0.1, 0.1, 0.4, 0.1] }), "BAD_SHAPE", "area of two points");
   refused(await call("pm", { ...at, kind: "distance", points: [0.1, 0.1, 0.4, 0.1, 0.5, 0.5] }), "BAD_SHAPE", "distance of three points");
+});
+
+await test("sheet links: the PM, DC and designer keep the hand-made link changes on a revision", async () => {
+  const sheetId = sheetBy("K-101").ItemId;
+  const other = mine("Sheet").find((s) => !s.isVoided && s.ItemId !== sheetId);
+  const cur = (await call("pm", { action: "sheet", sheetId })).revisions.find((r) => r.status === "current");
+  const one = { x: 0.1, y: 0.2, w: 0.05, h: 0.02, to: other.ItemId };
+  refused(await call("sub", { action: "setLinks", revisionId: cur.ItemId, add: [one], hide: [] }), "NOT_ALLOWED", "sub");
+  refused(await call("supt", { action: "setLinks", revisionId: cur.ItemId, add: [one], hide: [] }), "NOT_ALLOWED", "supt");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [{ ...one, to: sheetId }], hide: [] }), "BAD_LINK", "to itself");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [{ ...one, to: "nope" }], hide: [] }), "BAD_LINK", "unknown sheet");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [{ ...one, x: 1.5 }], hide: [] }), "BAD_LINK", "off the sheet");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [], hide: ["<script>"] }), "BAD_LINK", "bad key");
+  const set = await call("dc", { action: "setLinks", revisionId: cur.ItemId, add: [one], hide: ["A501@512,388", "A501@512,388"] });
+  ok(set, "dc adds one and hides one");
+  expect(set.revision.linkEdits && set.revision.linkEdits.add.length === 1 && set.revision.linkEdits.hide.length === 1 && set.revision.linkEdits.byName === "DC", JSON.stringify(set.revision.linkEdits));
+  const seen = (await call("sub", { action: "sheet", sheetId })).revisions.find((r) => r.ItemId === cur.ItemId);
+  expect(seen.linkEdits && seen.linkEdits.add[0].to === other.ItemId, "sub sees the link");
+  const cleared = await call("design", { action: "setLinks", revisionId: cur.ItemId, add: [], hide: [] });
+  ok(cleared, "designer clears");
+  expect(!cleared.revision.linkEdits, "no edits after clearing");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

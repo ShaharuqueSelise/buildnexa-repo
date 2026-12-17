@@ -332,6 +332,10 @@ const entities = {
     ...str("scaleLabel", "scaleSource", "scaleSetByName"),
     ...id("scaleSetByUserId"),
     ...date("scaleSetAt"),
+    // Sheet links (F4): sheet numbers in the drawing's text are found in the browser each time; only the
+    // hand-made changes are kept here, as JSON { add: [{ x, y, w, h, to }], hide: ["A101@512,388"] }.
+    ...str("linkEdits", "linksEditedByName"),
+    ...date("linksEditedAt"),
     ...id("uploadedByUserId", "uploadedByCompanyId"),
     ...str("uploadedByName"),
     ...date("uploadedAt", "supersededAt", "voidedAt"),

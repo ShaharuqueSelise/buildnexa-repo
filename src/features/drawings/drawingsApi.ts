@@ -12,6 +12,7 @@ import { MAX_FILE_BYTES, put } from "../files/files";
 import { pdfjs } from "../files/FileViewer";
 import { bookmarkGuess, type PageText } from "./sheetReading";
 import type { SheetScale } from "./measure";
+import type { LinkEdits } from "./sheetLinks";
 
 export type DrawingCan = {
   upload: boolean; manage: boolean; pin: boolean; createRfi: boolean; createPunch?: boolean;
@@ -27,6 +28,7 @@ export type DrawingCan = {
   shareMarkup?: boolean;
   /** GC team and designer: sets a revision's scale for everyone (F3). */
   setScale?: boolean;
+  editLinks?: boolean;
 };
 export type Discipline = { code: string; name: string };
 
@@ -49,6 +51,8 @@ export type RevisionSummary = {
 export type Revision = RevisionSummary & {
   /** The revision's scale (F3), when someone set one. */
   scale?: SheetScale;
+  /** Hand-made link changes (F4); the links themselves are found in the drawing's text. */
+  linkEdits?: LinkEdits & { byName: string; at: string };
   fileName: string;
   pageWidthPt: number;
   pageHeightPt: number;
@@ -426,6 +430,25 @@ type MarkupAction =
  * Markups change on screen at once (a call can wait in the Blocks queue); the saved markup replaces
  * the one shown. A refusal puts the sheet back as it was and loads it again.
  */
+/** Saves a revision's hand-made link changes (F4) as a whole; the sheet shows them at once. */
+export function useLinksAction(projectId?: string) {
+  const queryClient = useQueryClient();
+  const show = (sheetId: string, revisionId: string, linkEdits: Revision["linkEdits"]) =>
+    queryClient.setQueryData<SheetDetail>(sheetKey(projectId, sheetId), (old) =>
+      old ? { ...old, revisions: old.revisions.map((r) => (r.ItemId === revisionId ? { ...r, linkEdits } : r)) } : old);
+  return useMutation({
+    mutationFn: ({ sheetId: _s, ...body }: { sheetId: string; revisionId: string; add: LinkEdits["add"]; hide: string[] }) =>
+      call<{ revision: Revision }>({ action: "setLinks", ...body, projectId }),
+    onMutate: (body) => {
+      const old = queryClient.getQueryData<SheetDetail>(sheetKey(projectId, body.sheetId))?.revisions.find((r) => r.ItemId === body.revisionId)?.linkEdits;
+      show(body.sheetId, body.revisionId, { ...(old ?? { byName: "", at: "" }), add: body.add, hide: body.hide });
+      return { old };
+    },
+    onError: (_e, body, ctx) => show(body.sheetId, body.revisionId, ctx?.old),
+    onSuccess: (answer, body) => show(body.sheetId, body.revisionId, answer.revision.linkEdits)
+  });
+}
+
 export function useMarkupAction(projectId?: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -605,19 +628,7 @@ export async function readSet(file: File, onPage: (p: SetPage) => void, stopped:
       if (stopped()) return;
       const page = await doc.getPage(i + 1);
       const base = page.getViewport({ scale: 1 });
-      const text: PageText[] = [];
-      try {
-        const content = await page.getTextContent();
-        for (const it of content.items) {
-          if (!("str" in it) || !it.str.trim()) continue;
-          const m = lib.Util.transform(base.transform, it.transform) as number[];
-          const h = Math.hypot(m[2] ?? 0, m[3] ?? 0);
-          if (!h) continue;
-          text.push({ str: it.str, x: (m[4] ?? 0) / base.width, y: ((m[5] ?? 0) - h) / base.height, w: (it.width || it.str.length * h * 0.5) / base.width, h: h / base.height });
-        }
-      } catch {
-        // no text layer: the uploader types the number
-      }
+      const text = await pageText(lib, page); // no text layer: the uploader types the number
       const thumb = await thumbOf(page, base.width);
       page.cleanup();
       onPage({ index: i, facts: { pages: 1, widthPt: base.width, heightPt: base.height, thumb }, text, bookmark: marks.get(i) });
@@ -625,6 +636,28 @@ export async function readSet(file: File, onPage: (p: SetPage) => void, stopped:
   } finally {
     void doc.destroy();
   }
+}
+
+/**
+ * A page's text with positions as fractions of the page (y from the top), the way sheetReading and
+ * sheetLinks read it. A scanned page has none: [].
+ */
+export async function pageText(lib: Awaited<ReturnType<typeof pdfjs>>, page: import("pdfjs-dist").PDFPageProxy): Promise<PageText[]> {
+  const base = page.getViewport({ scale: 1 });
+  const text: PageText[] = [];
+  try {
+    const content = await page.getTextContent();
+    for (const it of content.items) {
+      if (!("str" in it) || !it.str.trim()) continue;
+      const m = lib.Util.transform(base.transform, it.transform) as number[];
+      const h = Math.hypot(m[2] ?? 0, m[3] ?? 0);
+      if (!h) continue;
+      text.push({ str: it.str, x: (m[4] ?? 0) / base.width, y: ((m[5] ?? 0) - h) / base.height, w: (it.width || it.str.length * h * 0.5) / base.width, h: h / base.height });
+    }
+  } catch {
+    // no text layer
+  }
+  return text;
 }
 
 /** The set's PDF is password-protected: it opens, but its pages can't be copied out. */

@@ -21,6 +21,7 @@
 //   { action: "movePin", projectId, pinId, revisionIndex, x, y }    -> { pin }
 //   { action: "removePin", projectId, pinId }                        -> { pinId }
 //   { action: "setScale", projectId, revisionId, widthMetres, label?, source }  -> { revision }  (widthMetres 0 clears it)
+//   { action: "setLinks", projectId, revisionId, add: [{ x, y, w, h, to }], hide: [key] }  -> { revision }  (F4: the whole set of hand-made changes)
 //   { action: "addMarkup", projectId, sheetId, revisionIndex, kind, color, points, text?, shared? } -> { markup }
 //   { action: "editMarkup", projectId, markupId, version, points?, text?, color? }               -> { markup }
 //   { action: "shareMarkup", projectId, markupId, shared }           -> { markup, notified }
@@ -668,6 +669,8 @@ const PROJECT_PERMISSIONS = {
   // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
   // just for themselves in their browser.
   "drawing.set_scale": [PM, SUPT, DC, DESIGN],
+  // Sheet links (F4): who fixes the links found on a drawing (adds one by hand, hides a wrong one).
+  "drawing.edit_links": [PM, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
@@ -1109,7 +1112,7 @@ const SHEET_FIELDS =
   "currentThumbFileId currentRevisionLabel lastIssuedDate currentRevisionIndex createdByUserId createdAt updatedAt isVoided voidReason";
 const REV_FIELDS =
   "ItemId projectId sheetId sheetNumber revisionLabel issuedDate note status revisionIndex sizeBytes fileId thumbFileId fileName " +
-  "pageWidthPt pageHeightPt scaleWidthMetres scaleLabel scaleSource scaleSetByName scaleSetByUserId scaleSetAt uploadedByUserId uploadedByCompanyId uploadedByName uploadedAt supersededAt voidedAt voidedByUserId isVoided voidReason " +
+  "pageWidthPt pageHeightPt scaleWidthMetres scaleLabel scaleSource scaleSetByName scaleSetByUserId scaleSetAt linkEdits linksEditedByName linksEditedAt uploadedByUserId uploadedByCompanyId uploadedByName uploadedAt supersededAt voidedAt voidedByUserId isVoided voidReason " +
   "changesStatus changeAreas { x y w h } changesComparedAt changesComparedByUserId " +
   "rfiIds basedOnRevisionIndex reviewedByUserId reviewedByName reviewedAt rejectReason";
 const PIN_FIELDS =
@@ -1200,6 +1203,7 @@ async function projectContext(db, me, projectId, { write = false } = {}) {
     sharer: projectCan(role, "drawing.share_markup"),
     tidier: projectCan(role, "drawing.remove_shared_markup"),
     scaler: projectCan(role, "drawing.set_scale"),
+    linker: projectCan(role, "drawing.edit_links"),
     confirmer: projectCan(role, "drawing.confirm_revision") && Boolean(mine.companyId)
   };
 }
@@ -1215,7 +1219,8 @@ const can = (c) => ({
   approve: c.approver && !c.archived,
   markup: c.marker && !c.archived,
   shareMarkup: c.sharer && !c.archived,
-  setScale: c.scaler && !c.archived
+  setScale: c.scaler && !c.archived,
+  editLinks: c.linker && !c.archived
 });
 
 /** Revisions this caller sees: issued ones; proposals for approvers and their uploader; voided ones for managers. */
@@ -1517,6 +1522,8 @@ function presentRevision(r, c, links = {}) {
   if (Number(r.scaleWidthMetres) > 0) {
     out.scale = { widthMetres: Number(r.scaleWidthMetres), label: r.scaleLabel ?? "", source: r.scaleSource ?? "", setByName: r.scaleSetByName ?? "", setAt: r.scaleSetAt ?? "" };
   }
+  const le = linkEditsOf(r);
+  if (le.add.length || le.hide.length) out.linkEdits = { ...le, byName: r.linksEditedByName ?? "", at: r.linksEditedAt ?? "" };
   if ((r.rfiIds ?? []).length) out.rfiIds = r.rfiIds;
   if (links[r.thumbFileId]) out.thumbUrl = links[r.thumbFileId];
   if (links[r.fileId] && !r.isVoided) out.pdfUrl = links[r.fileId];
@@ -2824,6 +2831,52 @@ async function setScale(db, me, args) {
   return { ok: true, revision: presentRevision({ ...r, ...input }, c) };
 }
 
+// ---------- actions: sheet links (F4) ----------
+// The links themselves are found in the browser from the drawing's text and the register's numbers;
+// a revision keeps only the hand-made changes: links drawn by hand and found ones hidden as wrong.
+const MAX_LINKS_ADDED = 200;
+const MAX_LINKS_HIDDEN = 500;
+const LINK_KEY = /^[A-Z0-9]{1,24}@\d{1,4},\d{1,4}$/;
+const frac = (v) => Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1;
+/** The stored edits, read leniently: a broken value counts as none. */
+function linkEditsOf(r) {
+  try {
+    const v = JSON.parse(r.linkEdits || "{}");
+    return { add: Array.isArray(v.add) ? v.add : [], hide: Array.isArray(v.hide) ? v.hide : [] };
+  } catch {
+    return { add: [], hide: [] };
+  }
+}
+async function setLinks(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.linker) throw new Refused("NOT_ALLOWED", "The project manager, document controller and designers fix a drawing's links.");
+  const [r] = await loadRevisions(db, c, { ItemId: String(args.revisionId ?? "") });
+  if (!r || r.isVoided || !seesRevision(r, c)) throw new Refused("NOT_FOUND", "This revision doesn't exist any more.");
+  const add = Array.isArray(args.add) ? args.add : [];
+  const hide = Array.isArray(args.hide) ? args.hide : [];
+  if (add.length > MAX_LINKS_ADDED || hide.length > MAX_LINKS_HIDDEN) throw new Refused("TOO_MANY", "That's more links than one sheet can hold.");
+  const sheets = await loadSheets(db, c);
+  const live = new Set(sheets.filter((s) => !s.isVoided).map((s) => s.ItemId));
+  const cleanAdd = add.map((l) => {
+    if (!l || ![l.x, l.y, l.w, l.h].every(frac) || Number(l.w) <= 0 || Number(l.h) <= 0) throw new Refused("BAD_LINK", "Draw the link on the sheet.");
+    const to = String(l.to ?? "");
+    if (!live.has(to)) throw new Refused("BAD_LINK", "That sheet isn't in this project's register.");
+    if (to === r.sheetId) throw new Refused("BAD_LINK", "A sheet can't link to itself.");
+    const n = (v) => Math.round(Number(v) * 10000) / 10000;
+    return { x: n(l.x), y: n(l.y), w: n(l.w), h: n(l.h), to };
+  });
+  const cleanHide = [...new Set(hide.map((k) => String(k)))];
+  if (cleanHide.some((k) => !LINK_KEY.test(k))) throw new Refused("BAD_LINK", "That link can't be hidden.");
+  const before = linkEditsOf(r);
+  const now = new Date().toISOString();
+  const input = { linkEdits: JSON.stringify({ add: cleanAdd, hide: cleanHide }), linksEditedByName: actorName(c), linksEditedAt: now };
+  await db.updateWhere("SheetRevision", { ItemId: { eq: r.ItemId } }, c.me.tenantRole, input);
+  const s = await loadSheet(db, c, r.sheetId);
+  const what = cleanAdd.length > before.add.length ? "added a link on" : cleanHide.length > before.hide.length ? "hid a link on" : "changed the links on";
+  await history(db, c, "sheet", s.ItemId, s.sheetNumber, "linksEdited", `${actorName(c)} ${what} ${s.sheetNumber} rev ${r.revisionLabel}`);
+  return { ok: true, revision: presentRevision({ ...r, ...input }, c) };
+}
+
 // ---------- actions: revision impact ----------
 async function revisionFor(db, c, revisionId) {
   const [r] = await loadRevisions(db, c, { ItemId: String(revisionId ?? "") });
@@ -3084,6 +3137,7 @@ export default async function handler(input, ctx) {
     saveChanges: (args, { db, me }) => saveChanges(db, me, args),
     checkPin: (args, { db, me }) => checkPin(db, me, args),
     setScale: (args, { db, me }) => setScale(db, me, args),
+    setLinks: (args, { db, me }) => setLinks(db, me, args),
     addMarkup: (args, { db, me }) => addMarkup(db, me, args),
     editMarkup: (args, { db, me }) => editMarkup(db, me, args),
     shareMarkup: (args, { db, me }) => shareMarkup(db, me, args),
