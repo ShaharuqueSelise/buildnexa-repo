@@ -95,7 +95,7 @@ function Reading({ x, y, text, color, ls, anchor = "middle" }: { x: number; y: n
   return <text x={x} y={y} fill={color} fontSize={ls} fontWeight={700} textAnchor={anchor} dominantBaseline="middle" className="m-mk-text m-mk-reading">{text}</text>;
 }
 
-function Shape({ kind, color, points, text, W, H, sw, faded, label, ls }: { kind: MarkupKind; color: string; points: number[]; text?: string; W: number; H: number; sw: number; faded?: boolean; label?: string; ls: number }) {
+export function Shape({ kind, color, points, text, W, H, sw, faded, label, ls }: { kind: MarkupKind; color: string; points: number[]; text?: string; W: number; H: number; sw: number; faded?: boolean; label?: string; ls: number }) {
   const dash = faded ? `${sw * 3} ${sw * 2}` : undefined;
   const note = text && kind !== "text" ? (text.length > 48 ? `${text.slice(0, 46)}…` : text) : "";
   if (kind === "text") {

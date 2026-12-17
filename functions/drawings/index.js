@@ -3208,8 +3208,35 @@ async function reviewRevision(db, me, args) {
   return { ok: true, decision, notified, ...(await sheetDetail(db, c, s.ItemId)) };
 }
 
+// ---------- the sheet export's letterhead (F6) ----------
+// The company's name, colour, logo and footer line, as the reports and inspection PDFs use them
+// (functions/reports letterheadOf), for anyone on the project team who may see drawings.
+async function letterhead(db, me, args) {
+  const c = await projectContext(db, me, args.projectId);
+  const [companies, projects] = await Promise.all([
+    db.list("Company", "ItemId name legalName vatId relation address { street postalCode city } brandColor logoUrl letterheadFooter isVoided", me.tenantRole, { relation: "self" }).catch(() => []),
+    db.list("Project", "ItemId address { street postalCode city }", me.tenantRole, { ItemId: c.projectId }).catch(() => [])
+  ]);
+  const own = companies.find((x) => !x.isVoided) ?? companies[0];
+  const line = (a) => [a?.street, [a?.postalCode, a?.city].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+  return {
+    ok: true,
+    letterhead: {
+      companyName: own?.name ?? c.mine.companyName ?? "",
+      companyAddress: line(own?.address),
+      brandColor: BRAND_COLOR.test(String(own?.brandColor ?? "").trim()) ? String(own.brandColor).trim().toLowerCase() : "",
+      logoUrl: /^https:\/\/[^\s"'<>]+$/.test(String(own?.logoUrl ?? "")) ? String(own.logoUrl) : "",
+      footer: String(own?.letterheadFooter ?? "").trim() || (own ? defaultFooter(own) : ""),
+      projectNumber: c.project.number ?? "",
+      projectName: c.project.name ?? "",
+      projectAddress: line(projects[0]?.address)
+    }
+  };
+}
+
 export default async function handler(input, ctx) {
   return handle(input, ctx, "drawings", {
+    letterhead: (args, { db, me }) => letterhead(db, me, args),
     list: (args, { db, me }) => list(db, me, args),
     links: (args, { db, me }) => links(db, me, args),
     sheet: (args, { db, me }) => sheet(db, me, args),

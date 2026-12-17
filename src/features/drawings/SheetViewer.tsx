@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeft, Ban, Camera, Check, ClipboardCheck, Cloud, Columns2, Download, Eye, EyeOff, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
-  MoveUpRight, PenLine, Pencil, Pentagon, Search as SearchIcon, ChevronDown, X, QrCode as QrIcon, Printer, CheckCircle2, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
+  MoveUpRight, PenLine, Pencil, Pentagon, Search as SearchIcon, ChevronDown, X, QrCode as QrIcon, Printer, CheckCircle2, FileDown, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useQueryClient } from "@tanstack/react-query";
@@ -41,9 +41,14 @@ import { MARKUP_COLORS, MARKUP_COLOR_LIST, MarkupLayer, drawnEnough, markupAncho
 import type { MarkupDraft } from "./MarkupLayer";
 import { compareRevision, useComparing } from "./compare";
 import { ImpactPanel } from "./ImpactPanel";
-import { PrintLabels, QrLabel, type LabelData, type LabelWords } from "./qrLabels";
-import { scanState } from "./qrPath";
-import { FunctionRefused } from "../../lib/blocks/functions";
+import { PrintLabels, QrLabel, scanUrl, type LabelData, type LabelWords } from "./qrLabels";
+import { qrPath, scanState } from "./qrPath";
+import qrcode from "qrcode-generator";
+import { buildSheetPdf, imageKind, type ExportBrand, type ExportRow } from "./sheetExport";
+import { overlayPng } from "./exportOverlay";
+import { useCurrentUser, userDisplayName } from "../profile/useCurrentUser";
+import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
+import type { Letterhead } from "../reports/reportsApi";
 import type { MarkupColor, MarkupKind, Proposal, Revision, SheetDetail, SheetMarkup, SheetPin } from "./drawingsApi";
 import { DEFAULT_SET, UploadDialog, errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
@@ -328,6 +333,10 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const scan = useMemo(() => (cameScan.current ? scanState(revisions, cameScan.current) : null), [revisions]);
   const [qrOpen, setQrOpen] = useState(false);
   const [printing, setPrinting] = useState<LabelData[] | null>(null);
+  // ----- export with pins and markups (F6) -----
+  const me = useCurrentUser();
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   // Keeps the address shareable without a reload: /drawings/<id>[?rev=n].
   useEffect(() => {
@@ -899,6 +908,63 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     revLabel: r.revisionLabel, issued: fmtDate(r.issuedDate), project: project ? `${project.number ? `${project.number} · ` : ""}${project.name}` : ""
   });
 
+  const runExport = async (o: ExportChoice) => {
+    const r = viewed;
+    if (!r?.pdfUrl) return;
+    setExporting(true);
+    try {
+      const [lib, source, brand] = await Promise.all([import("pdf-lib"), fetchBytes(r.pdfUrl, () => undefined), brandFor(projectId)]);
+      const mks = markupsHere.filter((m) => (m.shared ? o.shared : o.mine));
+      const pins = o.pins ? shown : [];
+      const overlay = mks.length || pins.length
+        ? await overlayPng({
+          W: PAPER_W, H: paperH, markups: mks, measure, carried,
+          pins: pins.map((p) => ({ x: p.x, y: p.y, color: (isPunch(p) && p.tradeColour) || PIN_COLOR[p.type], label: isPhoto(p) ? "" : digitsOf(p.number), faded: p.closed }))
+        })
+        : undefined;
+      const name = userDisplayName(me.data?.data) || t("drw.ex.title");
+      const when = new Date().toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      const pinRows: ExportRow[] = pins.map((p) => ({
+        mark: labelOf(t, p), colour: (isPunch(p) && p.tradeColour) || PIN_COLOR[p.type],
+        kind: isPhoto(p) ? t("drw.photo.label") : t(isPunch(p) ? "drw.ex.kind.punchItem" : "drw.ex.kind.rfi"),
+        title: p.title || "", status: statusOf(t, p)
+      }));
+      const noteRows: ExportRow[] = mks.filter((m) => m.text || measure(m.kind, m.points)).map((m) => ({
+        mark: t(`drw.mk.kind.${m.kind}` as never), colour: MARKUP_COLORS[m.color] ?? MARKUP_COLORS.red,
+        kind: t(m.shared ? "drw.mk.shared" : "drw.mk.private"),
+        title: [measure(m.kind, m.points), m.text].filter(Boolean).join(" · "), status: m.createdByName || ""
+      }));
+      const bytes = await buildSheetPdf(lib, {
+        source, overlay,
+        qr: qrPath(qrcode, scanUrl({ projectId, sheetId: sheet.ItemId, revisionId: r.ItemId })),
+        sheet: { number: sheet.sheetNumber, title: sheet.title },
+        revLine: fmt(t("drw.qr.rev"), { label: r.revisionLabel, date: fmtDate(r.issuedDate) }),
+        state: r.status === "current" || !current ? { text: t("drw.ex.current"), warn: false }
+          : { text: fmt(t("drw.ex.superseded"), { current: current.revisionLabel, date: fmtDate(current.issuedDate) }), warn: true },
+        byLine: [project ? `${project.number ? `${project.number} · ` : ""}${project.name}` : "", fmt(t("drw.ex.exportedBy"), { when, name })].filter(Boolean).join(" · "),
+        contents: `${fmt(t(pins.length === 1 ? "drw.ex.pinOne" : "drw.ex.pins_"), { count: pins.length })} · ${fmt(t(mks.length === 1 ? "drw.ex.markupOne" : "drw.ex.markups_"), { count: mks.length })}`,
+        scanHint: t("drw.qr.scan"),
+        list: o.list ? { heading: t("drw.ex.listHeading"), columns: [t("drw.ex.col.mark"), t("drw.ex.col.kind"), t("drw.ex.col.title"), t("drw.ex.col.status")], pins: pinRows, notesHeading: t("drw.ex.notesHeading"), notes: noteRows } : undefined,
+        title: `${sheet.sheetNumber} Rev ${r.revisionLabel} · ${sheet.title}`, author: name,
+        brand
+      });
+      const file = `${sheet.sheetNumber}_Rev${r.revisionLabel}_${todayIso()}.pdf`.replace(/[\\/:*?"<>|\s]+/g, "_");
+      const href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+      const a = Object.assign(document.createElement("a"), { href, download: file });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 60_000);
+      setExportOpen(false);
+      toast(fmt(t("drw.ex.done"), { name: file }));
+    } catch (error) {
+      console.error("Sheet export failed", error);
+      toast(t("drw.ex.failed"), "warn");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const fromId = cameFrom.current;
   const fromSheet = fromId && fromId !== sheet.ItemId ? titleOf(fromId) : undefined;
 
@@ -919,6 +985,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
         <span style={{ minWidth: 200 }}><Select value={String(R)} onChange={(v) => viewRev(Number(v))} options={revOptions} /></span>
         <Button variant="secondary" small icon={<QrIcon size={14} />} onClick={() => setQrOpen(true)} title={t("drw.qr.buttonHint")}
           disabled={!viewed || (viewed.status !== "current" && viewed.status !== "superseded")}>{t("drw.qr.button")}</Button>
+        <Button variant="secondary" small icon={<FileDown size={14} />} onClick={() => setExportOpen(true)} title={t("drw.ex.buttonHint")} disabled={!viewed?.pdfUrl}>{t("drw.ex.button")}</Button>
         <Button variant="secondary" small icon={<Download size={14} />} onClick={() => download(viewed)} disabled={!viewed?.pdfUrl}>PDF</Button>
         {can.upload ? <Button small icon={<Upload size={14} />} onClick={() => setUploadOpen(true)}>{t("drw.v.newRevision")}</Button> : null}
       </div>
@@ -1550,6 +1617,12 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
         <QrDialog label={qrLabelOf(viewed)} words={qrWords} printedOn={fmtDate(todayIso())} t={t} onClose={() => setQrOpen(false)}
           onPrint={() => { setQrOpen(false); setPrinting([qrLabelOf(viewed)]); }} />
       ) : null}
+      {exportOpen && viewed ? (
+        <ExportDialog t={t} number={sheet.sheetNumber} label={viewed.revisionLabel} busy={exporting}
+          old={viewed.status !== "current" && current ? current.revisionLabel : ""}
+          counts={{ pins: shown.length, shared: markupsHere.filter((m) => m.shared).length, mine: markupsHere.filter((m) => !m.shared).length }}
+          onClose={() => setExportOpen(false)} onExport={(o) => void runExport(o)} />
+      ) : null}
       {printing ? <PrintLabels labels={printing} words={qrWords} printedOn={fmtDate(todayIso())} onDone={() => setPrinting(null)} /> : null}
 
       {voiding ? <VoidDialog revision={voiding} sheetNumber={sheet.sheetNumber} isCurrent={voiding.status === "current"} busy={action.isPending} t={t} onClose={() => setVoiding(undefined)}
@@ -1670,4 +1743,68 @@ function QrDialog({ label, words, printedOn, t, onClose, onPrint }: { label: Lab
       </div>
     </Dialog>
   );
+}
+
+type ExportChoice = { pins: boolean; shared: boolean; mine: boolean; list: boolean };
+
+/** F6: what goes into the exported PDF. Private markups are left out unless asked for. */
+function ExportDialog({ t, number, label, old, counts, busy, onClose, onExport }: {
+  t: T; number: string; label: string; old: string; counts: { pins: number; shared: number; mine: number }; busy: boolean;
+  onClose: () => void; onExport: (o: ExportChoice) => void;
+}) {
+  const [o, setO] = useState<ExportChoice>({ pins: counts.pins > 0, shared: counts.shared > 0, mine: false, list: true });
+  const set = (k: keyof ExportChoice) => (v: boolean) => setO((x) => ({ ...x, [k]: v }));
+  return (
+    <Dialog title={<span className="m-row"><FileDown size={17} /> {fmt(t("drw.ex.title"), { number, label })}</span>} onClose={busy ? () => undefined : onClose} size="md"
+      footer={<>
+        <Button variant="secondary" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
+        <Button onClick={() => onExport(o)} disabled={busy} icon={busy ? <Loader2 className="spin" size={15} /> : <Download size={15} />}>{busy ? t("drw.ex.working") : t("drw.ex.download")}</Button>
+      </>}
+    >
+      <div className="m-stack-v">
+        <p className="m-muted m-small" style={{ margin: 0 }}>{t("drw.ex.intro")}</p>
+        {old ? <Note tone="warn">{fmt(t("drw.ex.old"), { current: old })}</Note> : null}
+        <div className="m-drw-ex-opts">
+          {counts.pins ? <Checkbox checked={o.pins} onChange={set("pins")} label={fmt(t("drw.ex.pins"), { count: counts.pins })} /> : null}
+          {counts.shared ? <Checkbox checked={o.shared} onChange={set("shared")} label={fmt(t("drw.ex.shared"), { count: counts.shared })} /> : null}
+          {counts.mine ? (
+            <div>
+              <Checkbox checked={o.mine} onChange={set("mine")} label={fmt(t("drw.ex.mine"), { count: counts.mine })} />
+              <p className="m-muted m-small" style={{ margin: "2px 0 0 26px" }}>{t("drw.ex.mineHint")}</p>
+            </div>
+          ) : null}
+          <Checkbox checked={o.list} onChange={set("list")} label={t("drw.ex.list")} />
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** The company's letterhead for the export (logo, colour, legal line); none if it can't be read. */
+async function brandFor(projectId: string): Promise<ExportBrand | undefined> {
+  try {
+    const { letterhead } = await callFunction<{ letterhead: Letterhead }>(FUNCTIONS.drawings, { action: "letterhead", projectId });
+    return { name: letterhead.companyName, color: letterhead.brandColor, footer: letterhead.footer, logo: letterhead.logoUrl ? await logoBytes(letterhead.logoUrl) : undefined };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The logo as PNG or JPEG bytes; another picture type is redrawn as PNG. */
+async function logoBytes(url: string): Promise<ExportBrand["logo"]> {
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) return undefined;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const type = imageKind(bytes);
+    if (type) return { bytes, type };
+    const bitmap = await createImageBitmap(new Blob([bytes]));
+    const canvas = Object.assign(document.createElement("canvas"), { width: bitmap.width, height: bitmap.height });
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    return blob ? { bytes: new Uint8Array(await blob.arrayBuffer()), type: "png" } : undefined;
+  } catch {
+    return undefined;
+  }
 }

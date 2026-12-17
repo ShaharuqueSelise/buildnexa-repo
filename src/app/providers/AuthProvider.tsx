@@ -77,7 +77,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // An expired session keeps the page you were on, so you come back to it after signing in.
   // That page belongs to the person who was here: someone else starts on their own start page.
-  const returnPathFor = useCallback((path: string) => (personChanged.current ? "/" : path), []);
+  // A scanned drawing label is different: whoever scanned it meant to open it (the server still
+  // checks they may see it), so it is always followed.
+  const returnPathFor = useCallback(
+    (path: string) => (personChanged.current && !/[?&]scan=/.test(path) ? "/" : path),
+    []
+  );
 
   // The session's source of truth is IAM's GET /iam/v4/auth/me
   // (blocksClient.auth.userInfo()), not a token this app can inspect --

@@ -303,3 +303,6 @@
   .m-qr-sheet { display: grid; gap: 3mm 6mm; grid-auto-rows: 52mm; grid-template-columns: repeat(2, 92mm); }
   .m-qr-label { break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ---------- export with pins and markups (R2 drawings F6) ---------- */
+.m-drw-ex-opts { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
