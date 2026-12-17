@@ -31,6 +31,7 @@ import {
 import { SetTable, type SetGroup } from "./SetTable";
 import { readSheet, type SheetGuess } from "./sheetReading";
 import type { Discipline, PdfFacts, PublishRow, Register, RevisionSummary, SheetRow } from "./drawingsApi";
+import { makeSearchable, useDrawingSearch } from "./drawingsApi";
 import { SheetViewer } from "./SheetViewer";
 import { compareRevision } from "./compare";
 import "./DrawingsPage.css";
@@ -146,10 +147,32 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
   }, [data, sheets]);
 
   const needle = q.trim().toLowerCase();
+  // Search inside drawings (F7): 3+ characters also look through the drawings' own text, after a pause.
+  const [textQ, setTextQ] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setTextQ(needle.length >= 3 ? needle : ""), 450);
+    return () => window.clearTimeout(timer);
+  }, [needle]);
+  const textSearch = useDrawingSearch(projectId, textQ);
+  const textHits = useMemo(() => new Map((textQ && textQ === needle ? textSearch.data?.hits ?? [] : []).map((h) => [h.sheetId, h])), [textSearch.data, textQ, needle]);
+  const [reading, setReading] = useState<{ done: number; total: number } | null>(null);
+  const readStop = useRef(false);
+  useEffect(() => () => { readStop.current = true; }, []);
+  const readAll = () => {
+    readStop.current = false;
+    setReading({ done: 0, total: 0 });
+    makeSearchable(projectId, (done, total) => setReading({ done, total }), () => readStop.current)
+      .then((n) => {
+        toast(fmt(t(n === 1 ? "drw.find.readOne" : "drw.find.readMany"), { count: n }));
+        void queryClient.invalidateQueries({ queryKey: ["drawings", projectId, "search"] });
+      })
+      .catch((error) => toast(errorText(t, error), "warn"))
+      .finally(() => setReading(null));
+  };
   const filtered = sheets.filter((s) =>
     (!disc || s.discipline === disc) &&
     (!set || s.setName === set) &&
-    (!needle || s.sheetNumber.toLowerCase().includes(needle) || s.title.toLowerCase().includes(needle))
+    (!needle || s.sheetNumber.toLowerCase().includes(needle) || s.title.toLowerCase().includes(needle) || textHits.has(s.ItemId))
   );
   const items: Item[] = filtered.flatMap((sheet) => {
     // A new sheet whose only revision is a designer's proposal (approvers and the designer see it).
@@ -187,7 +210,10 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
   const openPins = sheets.reduce((n, s) => n + s.pins, 0);
   const hidden = sheets.reduce((n, s) => n + s.hiddenPins, 0);
   const thumbOf = (it: Item) => (it.current ? it.sheet.current?.thumbUrl : extra[it.rev.ItemId]);
-  const open = (it: Item) => onNavigate(it.current ? `/drawings/${it.sheet.ItemId}` : `/drawings/${it.sheet.ItemId}?rev=${it.rev.revisionIndex}`);
+  const hitOf = (it: Item) => (it.current ? textHits.get(it.sheet.ItemId) : undefined);
+  const open = (it: Item) => onNavigate(it.current
+    ? `/drawings/${it.sheet.ItemId}${hitOf(it) ? `?find=${encodeURIComponent(textQ)}` : ""}`
+    : `/drawings/${it.sheet.ItemId}?rev=${it.rev.revisionIndex}`);
 
   const exportCsv = () => downloadCsv(`${projectNumber || "project"}-drawing-register.csv`, items.map((it) => ({
     number: it.sheet.sheetNumber,
@@ -259,6 +285,22 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
         ]} />
       </div>
 
+      {textQ ? (
+        <div className="m-drw-find-note m-small">
+          {textSearch.isFetching ? <span className="m-row"><Loader2 className="spin" size={13} /> {t("drw.find.searching")}</span>
+            : textSearch.data ? <span>{fmt(t(textHits.size === 1 ? "drw.find.foundOne" : "drw.find.found"), { count: textHits.size, q: textQ })}{textSearch.data.more ? ` ${fmt(t("drw.find.more"), { count: textSearch.data.more })}` : ""}</span>
+            : textSearch.error ? <span>{errorText(t, textSearch.error)}</span> : null}
+          {textSearch.data?.unread ? (
+            <span className="m-row m-row-wrap">
+              <span className="m-muted">{fmt(t(textSearch.data.unread === 1 ? "drw.find.unreadOne" : "drw.find.unread"), { count: textSearch.data.unread })}</span>
+              {can.upload ? (reading
+                ? <span className="m-row"><Loader2 className="spin" size={13} /> {fmt(t("drw.find.reading"), { done: reading.done, total: reading.total || "…" })} <button type="button" className="m-link m-small" onClick={() => { readStop.current = true; }}>{t("common.cancel")}</button></span>
+                : <button type="button" className="m-link m-small" onClick={readAll}>{t("drw.find.readNow")}</button>) : null}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {sheets.length === 0 ? (
         <Panel><Empty icon={<MapIcon size={26} />} title={t("drw.noneTitle")}>{can.upload ? t("drw.noneUpload") : t("drw.noneText")}</Empty></Panel>
       ) : groups.length === 0 ? (
@@ -274,6 +316,7 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
                   <span className="m-drw-card-top"><b className="m-mono">{it.sheet.sheetNumber}</b><Badge tone={it.current ? "green" : it.rev.status === "pending" ? "amber" : "gray"}>{fmt(t("drw.rev"), { label: it.rev.revisionLabel })}</Badge></span>
                   {it.sheet.proposal && (it.current || it.rev.status === "pending") ? <span><Badge tone="amber">{fmt(t("drw.p.badge"), { label: it.sheet.proposal.revisionLabel })}</Badge></span> : null}
                   <span className="m-drw-card-title" title={it.sheet.title}>{it.sheet.title}</span>
+                  {hitOf(it) ? <span className="m-drw-card-hit" title={hitOf(it)!.snippet}>{hitOf(it)!.snippet}</span> : null}
                   <span className="m-drw-meta">
                     <span title={fmtDate(it.rev.issuedDate)}>{fmtShortDate(it.rev.issuedDate)}</span>
                     {it.current ? <span title={t("drw.pinsOpen")}><MapPin size={12} /> {it.sheet.pins}</span> : null}
@@ -306,7 +349,7 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
                   <tr key={it.rev.ItemId} className="m-clickable" onClick={() => open(it)} style={it.current ? undefined : { opacity: 0.75 }}>
                     <td><span className="m-drw-mini">{thumbOf(it) ? <img src={thumbOf(it)} alt="" loading="lazy" /> : <FileText size={14} />}</span></td>
                     <td className="m-mono m-strong">{it.sheet.sheetNumber}</td>
-                    <td>{it.sheet.title}<div className="m-small m-muted">{it.sheet.setName}</div></td>
+                    <td>{it.sheet.title}<div className="m-small m-muted">{it.sheet.setName}</div>{hitOf(it) ? <div className="m-drw-card-hit">{hitOf(it)!.snippet}</div> : null}</td>
                     <td className="m-hide-mobile">{it.sheet.discipline}</td>
                     <td><span className="m-row m-row-wrap"><Badge tone={it.current ? "green" : it.rev.status === "pending" ? "amber" : "gray"}>{it.rev.revisionLabel}</Badge>{!it.current && it.rev.status !== "pending" ? <Badge tone="red">{t("drw.superseded")}</Badge> : null}{it.sheet.proposal && (it.current || it.rev.status === "pending") ? <Badge tone="amber">{fmt(t("drw.p.badge"), { label: it.sheet.proposal.revisionLabel })}</Badge> : null}</span></td>
                     <td title={fmtDate(it.rev.issuedDate)}>{fmtShortDate(it.rev.issuedDate)}</td>

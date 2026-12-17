@@ -962,5 +962,35 @@ await test("sheet links: the PM, DC and designer keep the hand-made link changes
   expect(!cleared.revision.linkEdits, "no edits after clearing");
 });
 
+await test("search inside drawings: text kept at upload or read later; a search finds sheets by their words", async () => {
+  ok(await publish("pm", [{ sheetNumber: "Q-101", title: "Fire plan", pageText: "FIRE DAMPER FD-1\n  see  detail 3/Q-501\nfire   damper FD-2\u0007" }]), "with text");
+  ok(await publish("pm", [{ sheetNumber: "Q-102", title: "Scan" }]), "without text");
+  ok(await publish("pm", [{ sheetNumber: "Q-103", title: "Encoded", pageText64: Buffer.from("Brandschutzklappe BSK-7", "utf8").toString("base64") }]), "text sent base64 at upload");
+  expect((await call("pm", { action: "search", q: "bsk-7" })).hits.some((h) => h.sheetId === sheetBy("Q-103").ItemId), "found from base64 upload");
+  const q101 = sheetBy("Q-101").ItemId;
+  const found = await call("sub", { action: "search", q: "Fire Damper" });
+  ok(found, "sub searches");
+  const hit = found.hits.find((h) => h.sheetId === q101);
+  expect(hit && hit.count === 2 && /FIRE DAMPER/.test(hit.snippet), JSON.stringify(found.hits));
+  expect(found.unread >= 1, "unread counts the sheet without text");
+  refused(await call("pm", { action: "search", q: "x" }), "BAD_SEARCH", "too short");
+  const rev = (await call("pm", { action: "sheet", sheetId: q101 })).revisions.find((r) => r.status === "current");
+  expect(rev.textRead === true, "textRead on the revision");
+  refused(await call("sub", { action: "textTodo" }), "NOT_ALLOWED", "sub gets no todo");
+  const todo = await call("dc", { action: "textTodo" });
+  ok(todo, "dc todo");
+  const scan = todo.todo.find((x) => x.sheetNumber === "Q-102");
+  expect(scan && scan.pdfUrl && !todo.todo.some((x) => x.sheetNumber === "Q-101"), JSON.stringify(todo.todo.map((x) => x.sheetNumber)));
+  refused(await call("sub", { action: "saveText", items: [{ revisionId: scan.revisionId, text: "x" }] }), "NOT_ALLOWED", "sub saves no text");
+  const saved = await call("design", { action: "saveText", items: [{ revisionId: scan.revisionId, text: "Sprinkler riser SR-3" }] });
+  expect(saved.ok && saved.saved === 1, JSON.stringify(saved));
+  const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+  ok(await call("pm", { action: "saveText", items: [{ revisionId: scan.revisionId, text64: b64("Client: Western Refinery GmbH\nSprinkler riser SR-3 · Lüftung") }] }), "text sent base64");
+  const enc = await call("sub", { action: "search", q64: b64("LÜFTUNG") });
+  expect(enc.hits.some((h) => h.sheetId === sheetBy("Q-102").ItemId), "base64 search words, umlauts kept");
+  const again = await call("owner", { action: "search", q: "sprinkler riser" });
+  expect(again.hits.some((h) => h.sheetId === sheetBy("Q-102").ItemId), "found after reading later");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

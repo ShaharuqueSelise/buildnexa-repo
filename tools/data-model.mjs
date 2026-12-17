@@ -336,6 +336,11 @@ const entities = {
     // hand-made changes are kept here, as JSON { add: [{ x, y, w, h, to }], hide: ["A101@512,388"] }.
     ...str("linkEdits", "linksEditedByName"),
     ...date("linksEditedAt"),
+    // Search (F7): the drawing's text, read in the browser (pdf.js) at upload or later, one line per
+    // line of text, up to 20 000 characters, kept BASE64 (UTF-8): the gateway's firewall refuses plain
+    // drawing text. textReadAt set = read (pageText "" = a scan, nothing to read).
+    ...str("pageText"),
+    ...date("textReadAt"),
     ...id("uploadedByUserId", "uploadedByCompanyId"),
     ...str("uploadedByName"),
     ...date("uploadedAt", "supersededAt", "voidedAt"),

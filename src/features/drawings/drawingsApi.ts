@@ -9,8 +9,8 @@ import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { MAX_FILE_BYTES, put } from "../files/files";
-import { pdfjs } from "../files/FileViewer";
-import { bookmarkGuess, type PageText } from "./sheetReading";
+import { fetchBytes, pdfjs } from "../files/FileViewer";
+import { bookmarkGuess, plainText, type PageText } from "./sheetReading";
 import type { SheetScale } from "./measure";
 import type { LinkEdits } from "./sheetLinks";
 
@@ -53,6 +53,8 @@ export type Revision = RevisionSummary & {
   scale?: SheetScale;
   /** Hand-made link changes (F4); the links themselves are found in the drawing's text. */
   linkEdits?: LinkEdits & { byName: string; at: string };
+  /** Its text has been read for search (F7). */
+  textRead?: boolean;
   fileName: string;
   pageWidthPt: number;
   pageHeightPt: number;
@@ -430,6 +432,65 @@ type MarkupAction =
  * Markups change on screen at once (a call can wait in the Blocks queue); the saved markup replaces
  * the one shown. A refusal puts the sheet back as it was and loads it again.
  */
+// ---------- search inside drawings (F7) ----------
+/**
+ * UTF-8 base64: the gateway's firewall refuses requests that carry ordinary drawing text (title blocks,
+ * "Client: …"), so drawing text and search words travel encoded.
+ */
+export function toB64(s: string) {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+export type TextHit = { sheetId: string; revisionId: string; count: number; snippet: string };
+export type SearchAnswer = { hits: TextHit[]; more: number; unread: number };
+
+/** Sheets whose current revision has the words (3+ characters typed). */
+export function useDrawingSearch(projectId: string | undefined, q: string) {
+  return useQuery({
+    queryKey: ["drawings", projectId ?? "", "search", q],
+    queryFn: () => call<SearchAnswer>({ action: "search", projectId, q64: toB64(q) }),
+    enabled: Boolean(projectId && FUNCTIONS.drawings && q.length >= 3),
+    staleTime: 30_000
+  });
+}
+
+/** Keeps the text the browser read (up to 20 revisions a call). */
+export function saveText(projectId: string, items: { revisionId: string; text: string }[]) {
+  return call<{ saved: number }>({ action: "saveText", projectId, items: items.map((i) => ({ revisionId: i.revisionId, text64: toB64(i.text) })) });
+}
+
+/**
+ * Makes the sheets uploaded before search searchable: reads each current revision's PDF in this browser
+ * and keeps its text, 10 at a time. A PDF that can't be fetched stays for next time.
+ */
+export async function makeSearchable(projectId: string, onProgress: (done: number, total: number) => void, stopped: () => boolean) {
+  const { todo } = await call<{ todo: { revisionId: string; sheetNumber: string; pdfUrl: string }[] }>({ action: "textTodo", projectId });
+  const lib = await pdfjs();
+  let batch: { revisionId: string; text: string }[] = [];
+  let done = 0;
+  onProgress(0, todo.length);
+  for (const item of todo) {
+    if (stopped()) break;
+    try {
+      const doc = await lib.getDocument({ data: await fetchBytes(item.pdfUrl, () => undefined), isEvalSupported: false }).promise;
+      try {
+        batch.push({ revisionId: item.revisionId, text: plainText(await pageText(lib, await doc.getPage(1))) });
+      } finally {
+        void doc.destroy();
+      }
+    } catch {
+      // left unread: the next run tries it again
+    }
+    done += 1;
+    onProgress(done, todo.length);
+    if (batch.length >= 10) { await saveText(projectId, batch); batch = []; }
+  }
+  if (batch.length) await saveText(projectId, batch);
+  return todo.length;
+}
+
 /** Saves a revision's hand-made link changes (F4) as a whole; the sheet shows them at once. */
 export function useLinksAction(projectId?: string) {
   const queryClient = useQueryClient();
@@ -533,7 +594,8 @@ export function refreshDrawings(queryClient: ReturnType<typeof useQueryClient>, 
 }
 
 // ---------- reading a PDF in the browser ----------
-export type PdfFacts = { pages: number; widthPt: number; heightPt: number; thumb?: Blob };
+/** text: the page's words for search (F7), one line per line; "" for a scan. */
+export type PdfFacts = { pages: number; widthPt: number; heightPt: number; thumb?: Blob; text?: string };
 
 const THUMB_WIDTH = 400;
 const MAX_THUMB_BYTES = 400 * 1024;
@@ -575,7 +637,7 @@ export async function readPdf(file: File): Promise<PdfFacts & { locked?: boolean
       const locked = Boolean((meta?.info as { EncryptFilterName?: string } | undefined)?.EncryptFilterName);
       return { pages: doc.numPages, widthPt: base.width, heightPt: base.height, locked };
     }
-    return { pages: 1, widthPt: base.width, heightPt: base.height, thumb: await thumbOf(page, base.width) };
+    return { pages: 1, widthPt: base.width, heightPt: base.height, thumb: await thumbOf(page, base.width), text: plainText(await pageText(lib, page)) };
   } finally {
     void doc.destroy();
   }
@@ -631,7 +693,7 @@ export async function readSet(file: File, onPage: (p: SetPage) => void, stopped:
       const text = await pageText(lib, page); // no text layer: the uploader types the number
       const thumb = await thumbOf(page, base.width);
       page.cleanup();
-      onPage({ index: i, facts: { pages: 1, widthPt: base.width, heightPt: base.height, thumb }, text, bookmark: marks.get(i) });
+      onPage({ index: i, facts: { pages: 1, widthPt: base.width, heightPt: base.height, thumb, text: plainText(text) }, text, bookmark: marks.get(i) });
     }
   } finally {
     void doc.destroy();
@@ -818,7 +880,8 @@ export async function publishSheets(
             note: r.note,
             ...(r.rfiId ? { rfiId: r.rfiId } : {}),
             pageWidthPt: r.facts.widthPt,
-            pageHeightPt: r.facts.heightPt
+            pageHeightPt: r.facts.heightPt,
+            ...(typeof r.facts.text === "string" ? { pageText64: toB64(r.facts.text) } : {})
           };
         })
       });

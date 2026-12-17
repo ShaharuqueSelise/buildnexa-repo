@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeft, Ban, Camera, Check, ClipboardCheck, Cloud, Columns2, Download, Eye, EyeOff, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
-  MoveUpRight, PenLine, Pencil, Pentagon, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
+  MoveUpRight, PenLine, Pencil, Pentagon, Search as SearchIcon, ChevronDown, X, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,10 +30,10 @@ import { fileSize } from "../files/files";
 import { fetchBytes, pdfjs, saveUrlAs } from "../files/FileViewer";
 import { RfiFormDialog, makeRfiCtx } from "../rfis/RfisPage";
 import { PunchHereDialog } from "../punch/PunchPage";
-import { addPendingPin, pageText, refreshDrawings, showSavingPin, useDrawingAction, useDrawings, useLinksAction, useMarkupAction, useScaleAction, useSheet } from "./drawingsApi";
+import { addPendingPin, pageText, refreshDrawings, saveText, showSavingPin, useDrawingAction, useDrawings, useLinksAction, useMarkupAction, useScaleAction, useSheet } from "./drawingsApi";
 import { editsOf, findLinks, linkAt, linksShown } from "./sheetLinks";
 import type { LinkEdits, SheetLink } from "./sheetLinks";
-import type { PageText } from "./sheetReading";
+import { findText, plainText, type PageText } from "./sheetReading";
 import { ScaleDialog } from "./ScaleDialog";
 import { calibratedWidth, isMeasure, measureText, readLocalScale, writeLocalScale } from "./measure";
 import type { SheetScale } from "./measure";
@@ -300,6 +300,13 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const [linkTo, setLinkTo] = useState("");
   const [pickedLink, setPickedLink] = useState<SheetLink | null>(null);
   const [hoverLink, setHoverLink] = useState("");
+  // ----- find on the sheet (F7) -----
+  const cameFind = useRef(query().get("find"));
+  const [findOpen, setFindOpen] = useState(Boolean(cameFind.current));
+  const [findQ, setFindQ] = useState(cameFind.current ?? "");
+  const [findAt, setFindAt] = useState(0);
+  const [wordsRead, setWordsRead] = useState("");
+  const textSaved = useRef(new Set<string>());
   const canvasRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const ptrs = useRef(new Map<number, { x: number; y: number }>());
@@ -346,7 +353,34 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const links = useMemo(() => linksShown(found, linkEdits, targets, linkEdit), [found, viewed?.linkEdits, targets, linkEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   const editsLinks = Boolean(can.editLinks && viewed && viewed.status !== "void");
   const titleOf = (id: string) => targets.find((x) => x.id === id);
-  useEffect(() => { setPageWords([]); setPickedLink(null); setNewLinkBox(null); setAddingLink(false); }, [viewed?.ItemId]);
+  useEffect(() => { setPageWords([]); setWordsRead(""); setPickedLink(null); setNewLinkBox(null); setAddingLink(false); }, [viewed?.ItemId]);
+  const onPageText = useCallback((words: PageText[]) => { setPageWords(words); setWordsRead(viewed?.ItemId ?? ""); }, [viewed?.ItemId]);
+  const found7 = useMemo(() => (findOpen ? findText(pageWords, findQ) : []), [findOpen, pageWords, findQ]);
+  useEffect(() => { setFindAt(0); findStepped.current = false; }, [findQ, viewed?.ItemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Arriving from a search: zoom to the first place once the words are read.
+  const findZoomed = useRef(false);
+  const findStepped = useRef(false); // Enter: the first press shows the current place, the next ones move on
+  useEffect(() => {
+    if (!cameFind.current || findZoomed.current || !found7.length) return;
+    findZoomed.current = true;
+    const m = found7[0]!;
+    focusOn(m.x + m.w / 2, m.y + m.h / 2);
+  }, [found7]); // eslint-disable-line react-hooks/exhaustive-deps
+  const goFind = (i: number) => {
+    if (!found7.length) return;
+    const n = (i + found7.length) % found7.length;
+    setFindAt(n);
+    findStepped.current = true;
+    const m = found7[n]!;
+    focusOn(m.x + m.w / 2, m.y + m.h / 2);
+  };
+  // A sheet uploaded before search: the people who upload keep its text the first time they open it.
+  useEffect(() => {
+    const id = viewed?.ItemId;
+    if (!id || wordsRead !== id || viewed?.textRead || !can.upload || textSaved.current.has(id)) return;
+    textSaved.current.add(id);
+    saveText(projectId, [{ revisionId: id, text: plainText(pageWords) }]).catch(() => textSaved.current.delete(id));
+  }, [wordsRead]); // eslint-disable-line react-hooks/exhaustive-deps
   const openLink = (l: SheetLink) => onNavigate(`/drawings/${encodeURIComponent(l.to)}?project=${encodeURIComponent(projectId)}&from=${encodeURIComponent(data.sheet.ItemId)}`);
   const saveLinks = (next: LinkEdits, done: string) => {
     if (!viewed) return;
@@ -974,6 +1008,10 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                 {effScale ? (effScale.label || t("drw.sc.calibratedShort")) : t("drw.sc.set")}
               </button>
             </span>
+            <button type="button" className={cx("m-drw-tool", findOpen && "m-drw-tool-on")} aria-pressed={findOpen} title={t("drw.find.onSheet")}
+              onClick={() => { setFindOpen((v) => !v); setTool(null); }}>
+              <SearchIcon size={15} />
+            </button>
             {editsLinks ? (
               <button type="button" className={cx("m-drw-tool", linkEdit && "m-drw-tool-on")} aria-pressed={linkEdit} title={t("drw.ln.editHint")}
                 onClick={() => { setLinkEdit((v) => !v); setTool(null); setPickedLink(null); setNewLinkBox(null); setAddingLink(false); }}>
@@ -994,7 +1032,7 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
             onDoubleClick={(e) => { if (isPoly(tool) && mkDraftRef.current) { finishPoly(); return; } if (tool || calibrating) return; const r = e.currentTarget.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, 1.6); }}
           >
             <div ref={stageRef} className="m-drw-stage" style={{ width: PAPER_W, height: paperH, transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.s})` }}>
-              {viewed?.pdfUrl ? <PdfSheet key={viewed.ItemId} url={viewed.pdfUrl} paperW={PAPER_W} paperH={paperH} scale={view.s} t={t} onText={setPageWords} /> : (
+              {viewed?.pdfUrl ? <PdfSheet key={viewed.ItemId} url={viewed.pdfUrl} paperW={PAPER_W} paperH={paperH} scale={view.s} t={t} onText={onPageText} /> : (
                 <div className="m-drw-sheet-wait" style={{ width: PAPER_W, height: paperH }}><Ban size={30} /><span>{t(viewed?.status === "void" ? "drw.v.voidNoPdf" : "drw.v.noPdf")}</span></div>
               )}
               {clouds.map((a, i) => (
@@ -1002,6 +1040,14 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                   <b style={{ transform: `scale(${1 / view.s})` }}>{i + 1}</b>
                 </span>
               ))}
+              {found7.length ? (
+                <div className="m-drw-finds" aria-hidden>
+                  {found7.map((m, i) => (
+                    <span key={i} className={cx("m-drw-found", i === findAt && "is-current")}
+                      style={{ left: m.x * PAPER_W - 2, top: m.y * paperH - 2, width: m.w * PAPER_W + 4, height: m.h * paperH + 4 }} />
+                  ))}
+                </div>
+              ) : null}
               <div className={cx("m-drw-links", linkEdit && "is-editing")} aria-label={t("drw.ln.links")}>
                 {links.map((l) => {
                   const target = titleOf(l.to);
@@ -1041,6 +1087,17 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                 <span>{mkDraft ? fmt(t("drw.ms.points"), { count: mkDraft.points.length / 2 }) : t(tool === "area" ? "drw.ms.areaHint" : "drw.ms.pathHint")}{!effScale ? ` ${t("drw.ms.noScaleHint")}` : ""}</span>
                 {mkDraft ? <button type="button" className="m-link m-small" onClick={undoPoint}><Undo2 size={12} style={{ display: "inline", verticalAlign: -2 }} /> {t("drw.ms.undo")}</button> : null}
                 {mkDraft ? <button type="button" className="m-link m-small" onClick={finishPoly}>{t("drw.ms.finish")}</button> : null}
+              </div>
+            ) : null}
+            {findOpen && !tool && !calibrating && !addingLink && !linkEdit ? (
+              <div className="m-drw-findbar" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+                <SearchIcon size={14} />
+                <input className="m-drw-findbar-input" value={findQ} autoFocus={!cameFind.current} placeholder={t("drw.find.placeholder")} aria-label={t("drw.find.onSheet")}
+                  onChange={(e) => setFindQ(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goFind(e.shiftKey ? findAt - 1 : findStepped.current ? findAt + 1 : findAt); } if (e.key === "Escape") setFindOpen(false); }} />
+                <span className="m-small">{findQ.trim().length < 2 ? "" : !wordsRead ? t("drw.find.readingSheet") : found7.length ? fmt(t("drw.find.place"), { at: findAt + 1, count: found7.length }) : pageWords.length ? t("drw.find.notHere") : t("drw.find.noText")}</span>
+                {found7.length > 1 ? <button type="button" className="m-link m-small" aria-label={t("drw.find.next")} onClick={() => goFind(findAt + 1)}><ChevronDown size={14} /></button> : null}
+                <button type="button" className="m-link m-small" aria-label={t("common.close")} onClick={() => setFindOpen(false)}><X size={14} /></button>
               </div>
             ) : null}
             {calibrating ? <div className="m-drw-hint">{t("drw.sc.calHint")}</div> : null}

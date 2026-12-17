@@ -194,3 +194,31 @@ export function bookmarkGuess(title: string): { sheetNumber: string; title: stri
   const after = tidy(text.slice(at + (m?.[0].length ?? 0)));
   return { sheetNumber: tok.toUpperCase(), title: clip(after || before) };
 }
+
+// ---------- search inside drawings (F7) ----------
+
+/** A page's text as kept for search: one line per line of text on the drawing. */
+export function plainText(items: PageText[]): string {
+  return linesOf(items).map((l) => l.text).join("\n").slice(0, 20000);
+}
+
+export type FoundText = { x: number; y: number; w: number; h: number };
+
+/**
+ * Where the words are on the page: searched line by line (a word split over pieces of text is found),
+ * case and spacing ignored; the box is cut out of the line in proportion to the characters.
+ * Top to bottom, left to right.
+ */
+export function findText(items: PageText[], q: string): FoundText[] {
+  const needle = q.toLowerCase().replace(/\s+/g, " ").trim();
+  if (needle.length < 2) return [];
+  const out: FoundText[] = [];
+  for (const l of linesOf(items)) {
+    const hay = l.text.toLowerCase();
+    const span = l.x2 - l.x;
+    for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) {
+      out.push({ x: l.x + (span * i) / hay.length, y: l.y, w: (span * needle.length) / hay.length, h: l.h });
+    }
+  }
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+}

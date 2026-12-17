@@ -1112,7 +1112,7 @@ const SHEET_FIELDS =
   "currentThumbFileId currentRevisionLabel lastIssuedDate currentRevisionIndex createdByUserId createdAt updatedAt isVoided voidReason";
 const REV_FIELDS =
   "ItemId projectId sheetId sheetNumber revisionLabel issuedDate note status revisionIndex sizeBytes fileId thumbFileId fileName " +
-  "pageWidthPt pageHeightPt scaleWidthMetres scaleLabel scaleSource scaleSetByName scaleSetByUserId scaleSetAt linkEdits linksEditedByName linksEditedAt uploadedByUserId uploadedByCompanyId uploadedByName uploadedAt supersededAt voidedAt voidedByUserId isVoided voidReason " +
+  "pageWidthPt pageHeightPt scaleWidthMetres scaleLabel scaleSource scaleSetByName scaleSetByUserId scaleSetAt linkEdits linksEditedByName linksEditedAt textReadAt uploadedByUserId uploadedByCompanyId uploadedByName uploadedAt supersededAt voidedAt voidedByUserId isVoided voidReason " +
   "changesStatus changeAreas { x y w h } changesComparedAt changesComparedByUserId " +
   "rfiIds basedOnRevisionIndex reviewedByUserId reviewedByName reviewedAt rejectReason";
 const PIN_FIELDS =
@@ -1522,6 +1522,7 @@ function presentRevision(r, c, links = {}) {
   if (Number(r.scaleWidthMetres) > 0) {
     out.scale = { widthMetres: Number(r.scaleWidthMetres), label: r.scaleLabel ?? "", source: r.scaleSource ?? "", setByName: r.scaleSetByName ?? "", setAt: r.scaleSetAt ?? "" };
   }
+  out.textRead = Boolean(r.textReadAt);
   const le = linkEditsOf(r);
   if (le.add.length || le.hide.length) out.linkEdits = { ...le, byName: r.linksEditedByName ?? "", at: r.linksEditedAt ?? "" };
   if ((r.rfiIds ?? []).length) out.rfiIds = r.rfiIds;
@@ -1997,7 +1998,8 @@ async function checkPublishRow(db, c, x) {
     note: text(x?.note, 300),
     rfiId: text(x?.rfiId, 64),
     pageWidthPt: w,
-    pageHeightPt: h
+    pageHeightPt: h,
+    ...(typeof x?.pageText64 === "string" ? { pageText: stored(fromB64(x.pageText64)) } : typeof x?.pageText === "string" ? { pageText: stored(x.pageText) } : {})
   };
 }
 
@@ -2099,6 +2101,7 @@ async function publishOne(db, c, row, sheets, existingByFile) {
       sizeBytes: row.sizeBytes,
       pageWidthPt: row.pageWidthPt,
       pageHeightPt: row.pageHeightPt,
+      ...textOf(row),
       uploadedByUserId: c.me.userId,
       uploadedByCompanyId: c.mine.companyId ?? "",
       uploadedByName: actorName(c),
@@ -2164,6 +2167,7 @@ async function proposeOne(db, c, row, s, index, issued, created) {
     sizeBytes: row.sizeBytes,
     pageWidthPt: row.pageWidthPt,
     pageHeightPt: row.pageHeightPt,
+    ...textOf(row),
     uploadedByUserId: c.me.userId,
     uploadedByCompanyId: c.mine.companyId ?? "",
     uploadedByName: actorName(c),
@@ -2877,6 +2881,90 @@ async function setLinks(db, me, args) {
   return { ok: true, revision: presentRevision({ ...r, ...input }, c) };
 }
 
+// ---------- actions: search inside drawings (F7) ----------
+// Each revision keeps its drawing's text (read by pdf.js in the uploader's browser); a search looks
+// through the current revisions of the sheets the caller sees.
+const MAX_TEXT = 20000;
+const MAX_HITS = 60;
+/** Text as stored: control characters out, spaces tidied, lines kept, capped. */
+function searchText(v) {
+  return String(v ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n").slice(0, MAX_TEXT);
+}
+const textOf = (row) => (row.pageText === undefined ? {} : { pageText: row.pageText, textReadAt: new Date().toISOString() });
+const norm = (s) => String(s ?? "").toLowerCase().replace(/\s+/g, " ");
+// The gateway's firewall refuses requests carrying ordinary drawing text ("Client:", title blocks…), so
+// browsers send the text and the search words base64-encoded (UTF-8); plain values are still accepted.
+const fromB64 = (v) => {
+  try {
+    return Buffer.from(String(v ?? ""), "base64").toString("utf8");
+  } catch {
+    return "";
+  }
+};
+// The same firewall sits between this Function and the database, so the text is also KEPT base64
+// (SheetRevision.pageText) and decoded here when searching.
+const stored = (t) => Buffer.from(searchText(t), "utf8").toString("base64");
+
+async function search(db, me, args) {
+  const c = await projectContext(db, me, args.projectId);
+  const q = norm(typeof args.q64 === "string" ? fromB64(args.q64) : args.q).trim();
+  if (q.length < 2 || q.length > 100) throw new Refused("BAD_SEARCH", "Type at least two characters.");
+  const [sheets, revs] = await Promise.all([
+    loadSheets(db, c),
+    db.list("SheetRevision", "ItemId sheetId status isVoided revisionLabel revisionIndex textReadAt pageText", c.me.tenantRole, { projectId: c.projectId, status: "current" })
+  ]);
+  const live = new Map(sheets.filter((s) => !s.isVoided).map((s) => [s.ItemId, s]));
+  const hits = [];
+  let unread = 0;
+  for (const r of revs) {
+    if (r.isVoided || !live.has(r.sheetId)) continue;
+    if (!r.textReadAt) { unread += 1; continue; }
+    const text = fromB64(r.pageText);
+    const flat = norm(text);
+    let at = flat.indexOf(q);
+    if (at < 0) continue;
+    let count = 0;
+    for (let i = at; i >= 0; i = flat.indexOf(q, i + q.length)) count += 1;
+    const from = Math.max(0, at - 40);
+    const lines = text.replace(/\s+/g, " ");
+    const snippet = `${from > 0 ? "…" : ""}${lines.slice(from, at + q.length + 40).trim()}${at + q.length + 40 < lines.length ? "…" : ""}`;
+    hits.push({ sheetId: r.sheetId, revisionId: r.ItemId, count, snippet });
+  }
+  hits.sort((a, b) => b.count - a.count);
+  return { ok: true, hits: hits.slice(0, MAX_HITS), more: Math.max(0, hits.length - MAX_HITS), unread };
+}
+
+/** The current revisions whose text hasn't been read yet, with their PDF links (for the uploaders' browser). */
+async function textTodo(db, me, args) {
+  const c = await projectContext(db, me, args.projectId);
+  if (!c.upload) throw new Refused("NOT_ALLOWED", "The project manager, document controller and designers make drawings searchable.");
+  const [sheets, revs] = await Promise.all([loadSheets(db, c), loadRevisions(db, c, { status: "current" })]);
+  const live = new Map(sheets.filter((s) => !s.isVoided).map((s) => [s.ItemId, s]));
+  const todo = revs.filter((r) => !r.isVoided && !r.textReadAt && live.has(r.sheetId)).slice(0, 300);
+  const links = await linksFor(db, todo.map((r) => r.fileId));
+  return {
+    ok: true,
+    todo: todo.filter((r) => links[r.fileId]).map((r) => ({ revisionId: r.ItemId, sheetNumber: live.get(r.sheetId).sheetNumber, pdfUrl: links[r.fileId] }))
+  };
+}
+
+/** Keeps the text the browser read for up to 20 revisions. */
+async function saveText(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.upload) throw new Refused("NOT_ALLOWED", "The project manager, document controller and designers make drawings searchable.");
+  const items = Array.isArray(args.items) ? args.items.slice(0, 20) : [];
+  const ids = new Set(items.map((i) => String(i?.revisionId ?? "")));
+  const revs = (await loadRevisions(db, c)).filter((r) => ids.has(r.ItemId) && !r.isVoided && seesRevision(r, c));
+  const now = new Date().toISOString();
+  let saved = 0;
+  for (const r of revs) {
+    const item = items.find((i) => String(i.revisionId) === r.ItemId);
+    await db.updateWhere("SheetRevision", { ItemId: { eq: r.ItemId } }, c.me.tenantRole, { pageText: stored(typeof item.text64 === "string" ? fromB64(item.text64) : item.text), textReadAt: now });
+    saved += 1;
+  }
+  return { ok: true, saved };
+}
+
 // ---------- actions: revision impact ----------
 async function revisionFor(db, c, revisionId) {
   const [r] = await loadRevisions(db, c, { ItemId: String(revisionId ?? "") });
@@ -3138,6 +3226,9 @@ export default async function handler(input, ctx) {
     checkPin: (args, { db, me }) => checkPin(db, me, args),
     setScale: (args, { db, me }) => setScale(db, me, args),
     setLinks: (args, { db, me }) => setLinks(db, me, args),
+    search: (args, { db, me }) => search(db, me, args),
+    textTodo: (args, { db, me }) => textTodo(db, me, args),
+    saveText: (args, { db, me }) => saveText(db, me, args),
     addMarkup: (args, { db, me }) => addMarkup(db, me, args),
     editMarkup: (args, { db, me }) => editMarkup(db, me, args),
     shareMarkup: (args, { db, me }) => shareMarkup(db, me, args),

@@ -124,6 +124,16 @@
       "isArray": false
     },
     {
+      "name": "pageText",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "textReadAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
       "name": "uploadedByUserId",
       "type": "ID",
       "isArray": false

@@ -1,5 +1,6 @@
 // Sheet links (src/features/drawings/sheetLinks.ts). Run: node tools/test-sheet-links.mjs
 import { editsOf, findLinks, linkAt, linkKey, linksShown } from "../src/features/drawings/sheetLinks.ts";
+import { findText, plainText } from "../src/features/drawings/sheetReading.ts";
 
 let passed = 0;
 let failed = 0;
@@ -45,6 +46,15 @@ same(linksShown(found, editsOf(undefined), reg.filter((s) => s.id !== "a101")).m
 same(linkAt(shown, 0.302, 0.31)?.to, "s301", "tap inside");
 same(linkAt(shown, 0.298, 0.299)?.to, "s301", "tap just outside, within slack");
 same(linkAt(shown, 0.9, 0.9), undefined, "tap on nothing");
+
+// Search (F7): words found line by line, also across pieces of text.
+const words = [at("FIRE", 0.1, 0.5, 0.04, 0.01), at("DAMPER FD-1", 0.146, 0.5, 0.11, 0.01), at("fire damper", 0.1, 0.1, 0.11, 0.01), at("Sprinkler", 0.6, 0.8, 0.09, 0.01)];
+same(plainText(words), "fire damper\nFIRE DAMPER FD-1\nSprinkler", "plain text, top to bottom");
+const fd = findText(words, " Fire  Damper ");
+same(fd.length, 2, "found twice, across pieces");
+yes(fd[0].y === 0.1 && Math.abs(fd[1].x - 0.1) < 1e-9 && fd[1].w > 0.09 && fd[1].w < 0.12, `boxes ${JSON.stringify(fd)}`);
+same(findText(words, "x"), [], "one letter finds nothing");
+same(findText(words, "valve"), [], "not there");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
