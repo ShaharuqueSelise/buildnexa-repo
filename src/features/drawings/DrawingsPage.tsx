@@ -11,7 +11,7 @@
 // (R2), compare (R2), markups and offline sheets (R3), punch pins (Phase 3 step 3).
 import { DatePicker } from "../../shared/m/DatePicker";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, FileDown, FileText, FileUp, GitCompareArrows, LayoutGrid, List, Loader2, Map as MapIcon, MapPin, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, QrCode as QrIcon, FileDown, FileText, FileUp, GitCompareArrows, LayoutGrid, List, Loader2, Map as MapIcon, MapPin, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -33,6 +33,8 @@ import { readSheet, type SheetGuess } from "./sheetReading";
 import type { Discipline, PdfFacts, PublishRow, Register, RevisionSummary, SheetRow } from "./drawingsApi";
 import { makeSearchable, useDrawingSearch } from "./drawingsApi";
 import { SheetViewer } from "./SheetViewer";
+import { PrintLabels, type LabelData } from "./qrLabels";
+import { todayIso } from "../../lib/workdays";
 import { compareRevision } from "./compare";
 import "./DrawingsPage.css";
 import { SkeletonPage } from "../../shared/m/Skeleton";
@@ -98,6 +100,8 @@ export function SheetThumb({ url, alt, superseded }: { url?: string; alt: string
 
 function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { projectId: string; projectNumber: string; onNavigate: (path: string) => void; toast: Toast; t: T }) {
   const list = useDrawings(projectId);
+  const { project } = useProjects();
+  const [printing, setPrinting] = useState<LabelData[] | null>(null);
   const [disc, setDisc] = useState("");
   const [q, setQ] = useState("");
   const [set, setSet] = useState("");
@@ -229,13 +233,36 @@ function RegisterView({ projectId, projectNumber, onNavigate, toast, t }: { proj
     pins: it.current ? it.sheet.pinsTotal : ""
   })));
 
+  // QR labels (F5): one per sheet shown, for its current revision, ten to an A4 page.
+  const printLabels = () => {
+    const seen = new Set<string>();
+    const labels: LabelData[] = [];
+    for (const it of items) {
+      if (!it.current || seen.has(it.sheet.ItemId)) continue;
+      seen.add(it.sheet.ItemId);
+      labels.push({
+        projectId, sheetId: it.sheet.ItemId, revisionId: it.rev.ItemId, number: it.sheet.sheetNumber, title: it.sheet.title,
+        revLabel: it.rev.revisionLabel, issued: fmtDate(it.rev.issuedDate),
+        project: project ? `${project.number ? `${project.number} · ` : ""}${project.name}` : projectNumber
+      });
+    }
+    if (!labels.length) {
+      toast(t("drw.qr.none"), "warn");
+      return;
+    }
+    toast(fmt(t("drw.qr.printing"), { count: labels.length, pages: Math.ceil(labels.length / 10) }));
+    setPrinting(labels);
+  };
+
   return (
     <div>
+      {printing ? <PrintLabels labels={printing} words={{ rev: t("drw.qr.rev"), scan: t("drw.qr.scan"), printed: t("drw.qr.printed") }} printedOn={fmtDate(todayIso())} onDone={() => setPrinting(null)} /> : null}
       <PageTitle
         title={t("drw.title")}
         subtitle={fmt(t(sheets.length === 1 ? "drw.subtitleOne" : "drw.subtitle"), { count: sheets.length })}
         actions={<>
           <Button variant="secondary" icon={<FileDown size={15} />} onClick={exportCsv} disabled={items.length === 0}>{t("drw.exportCsv")}</Button>
+          <Button variant="secondary" icon={<QrIcon size={15} />} onClick={printLabels} disabled={!items.some((it) => it.current)} title={t("drw.qr.labelsHint")}>{t("drw.qr.labels")}</Button>
           <Button variant="secondary" icon={<Download size={15} />} disabled title={t("drw.zipHint")}>{t("drw.zip")} <ReleaseTag release="R2" /></Button>
           <Button icon={<FileUp size={15} />} onClick={() => setUpload(true)} disabled={!can.upload} title={can.upload ? undefined : data.archived ? t("drw.archived") : t("drw.uploadWho")}>{t("drw.upload")}</Button>
         </>}

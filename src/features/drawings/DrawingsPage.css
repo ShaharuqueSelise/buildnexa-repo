@@ -266,3 +266,40 @@
 .m-drw-found.is-current { background: hsl(32 100% 55% / .55); outline: 2px solid hsl(32 100% 45%); }
 .m-drw-findbar { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 999px; box-shadow: 0 4px 14px hsl(0 0% 0% / .12); display: flex; gap: 8px; left: 50%; padding: 4px 8px 4px 12px; position: absolute; top: 10px; transform: translateX(-50%); z-index: 5; }
 .m-drw-findbar-input { background: transparent; border: 0; color: inherit; font: inherit; min-width: 180px; outline: none; }
+
+/* ---------- QR labels (R2 drawings F5) ---------- */
+/* What a scanned label means: green = the print is current; red = out of date or withdrawn; amber = unknown. */
+.m-drw-scan { align-items: center; border-radius: 10px; display: flex; flex-wrap: wrap; font-weight: 600; gap: 10px; margin-bottom: 10px; padding: 10px 14px; }
+.m-drw-scan > span { flex: 1 1 260px; }
+.m-drw-scan button { border-radius: 7px; cursor: pointer; font-weight: 600; padding: 5px 10px; }
+.m-drw-scan.is-current { background: hsl(var(--m-green-bg)); border: 1px solid hsl(var(--m-green-fg) / 0.35); color: hsl(var(--m-green-fg)); }
+.m-drw-scan.is-old, .m-drw-scan.is-void { background: hsl(var(--m-red-fg)); color: #fff; }
+.m-drw-scan.is-old button, .m-drw-scan.is-void button { background: #fff; border: 0; color: hsl(var(--m-red-fg)); }
+.m-drw-scan.is-unknown { background: hsl(var(--m-amber-bg)); border: 1px solid hsl(var(--m-amber-fg) / 0.35); color: hsl(var(--m-amber-fg)); }
+.m-drw-scan.is-current button, .m-drw-scan.is-unknown button { background: transparent; border: 0; color: inherit; }
+.m-drw-scan button.m-drw-scan-x { align-items: center; background: transparent; color: inherit; display: inline-flex; padding: 4px; }
+.m-drw-scan button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.m-drw-scan-cant { align-items: center; display: flex; font-weight: 600; gap: 8px; margin: 10px 0 6px; }
+
+/* The label itself, in millimetres so the print is the same size on every printer. */
+.m-qr-label { background: #fff; border: 0.3mm dashed #9a9a9a; border-radius: 2mm; box-sizing: border-box; color: #000; display: flex; gap: 4mm; height: 52mm; overflow: hidden; padding: 4mm; width: 92mm; }
+.m-qr-code { flex: 0 0 38mm; height: 38mm; width: 38mm; }
+.m-qr-text { display: flex; flex-direction: column; font-family: inherit; gap: 0.8mm; min-width: 0; }
+.m-qr-number { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15pt; font-weight: 700; line-height: 1.1; }
+.m-qr-title { font-size: 9pt; font-weight: 600; line-height: 1.2; max-height: 2.4em; overflow: hidden; }
+.m-qr-rev { font-size: 8.5pt; font-weight: 700; }
+.m-qr-project { color: #444; font-size: 7pt; line-height: 1.2; max-height: 2.4em; overflow: hidden; }
+.m-qr-scan { font-size: 7pt; line-height: 1.2; margin-top: auto; }
+.m-qr-printed { color: #666; font-size: 6.5pt; }
+.m-qr-preview { display: flex; justify-content: center; overflow-x: auto; padding: 4px 0; }
+
+/* Printing: only the labels, ten to an A4 page (two across, five down). */
+.m-qr-print { display: none; }
+@media print {
+  @page { margin: 10mm; size: A4 portrait; }
+  body.m-printing-qr > *:not(.m-qr-print) { display: none !important; }
+  body.m-printing-qr { background: #fff !important; }
+  body.m-printing-qr .m-qr-print { display: block; }
+  .m-qr-sheet { display: grid; gap: 3mm 6mm; grid-auto-rows: 52mm; grid-template-columns: repeat(2, 92mm); }
+  .m-qr-label { break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

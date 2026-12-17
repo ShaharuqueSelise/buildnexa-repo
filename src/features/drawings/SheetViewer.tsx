@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeft, Ban, Camera, Check, ClipboardCheck, Cloud, Columns2, Download, Eye, EyeOff, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
-  MoveUpRight, PenLine, Pencil, Pentagon, Search as SearchIcon, ChevronDown, X, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
+  MoveUpRight, PenLine, Pencil, Pentagon, Search as SearchIcon, ChevronDown, X, QrCode as QrIcon, Printer, CheckCircle2, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useQueryClient } from "@tanstack/react-query";
@@ -41,6 +41,9 @@ import { MARKUP_COLORS, MARKUP_COLOR_LIST, MarkupLayer, drawnEnough, markupAncho
 import type { MarkupDraft } from "./MarkupLayer";
 import { compareRevision, useComparing } from "./compare";
 import { ImpactPanel } from "./ImpactPanel";
+import { PrintLabels, QrLabel, type LabelData, type LabelWords } from "./qrLabels";
+import { scanState } from "./qrPath";
+import { FunctionRefused } from "../../lib/blocks/functions";
 import type { MarkupColor, MarkupKind, Proposal, Revision, SheetDetail, SheetMarkup, SheetPin } from "./drawingsApi";
 import { DEFAULT_SET, UploadDialog, errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
@@ -223,6 +226,8 @@ export function SheetViewer({ projectId, sheetId, onNavigate, toast, t }: { proj
       return (
         <div>
           <Button variant="ghost" small icon={<ArrowLeft size={15} />} onClick={() => onNavigate("/drawings")}>{t("drw.title")}</Button>
+          {query().get("scan") && sheetQuery.error instanceof FunctionRefused && ["NOT_ON_PROJECT", "NOT_FOUND", "NOT_ALLOWED"].includes(sheetQuery.error.code)
+            ? <p className="m-drw-scan-cant"><QrIcon size={16} /> {t("drw.qr.cannotOpen")}</p> : null}
           <Note tone="danger">{errorText(t, sheetQuery.error)}</Note>
         </div>
       );
@@ -317,6 +322,12 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
 
   // Opened from a link on another sheet (F4): read once, before the address is tidied below.
   const cameFrom = useRef(query().get("from"));
+  // ----- QR labels (F5): opened by scanning a printed sheet's label; read once like "from" -----
+  const cameScan = useRef(query().get("scan"));
+  const [scanShown, setScanShown] = useState(Boolean(cameScan.current));
+  const scan = useMemo(() => (cameScan.current ? scanState(revisions, cameScan.current) : null), [revisions]);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [printing, setPrinting] = useState<LabelData[] | null>(null);
 
   // Keeps the address shareable without a reload: /drawings/<id>[?rev=n].
   useEffect(() => {
@@ -882,6 +893,12 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     ? t("drw.v.roleManager")
     : can.upload ? t("drw.v.roleDesigner") : can.pin ? t("drw.v.rolePinner") : t("drw.v.roleViewer");
 
+  const qrWords: LabelWords = { rev: t("drw.qr.rev"), scan: t("drw.qr.scan"), printed: t("drw.qr.printed") };
+  const qrLabelOf = (r: Revision): LabelData => ({
+    projectId, sheetId: sheet.ItemId, revisionId: r.ItemId, number: sheet.sheetNumber, title: sheet.title,
+    revLabel: r.revisionLabel, issued: fmtDate(r.issuedDate), project: project ? `${project.number ? `${project.number} · ` : ""}${project.name}` : ""
+  });
+
   const fromId = cameFrom.current;
   const fromSheet = fromId && fromId !== sheet.ItemId ? titleOf(fromId) : undefined;
 
@@ -900,10 +917,26 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
         {viewed ? <StatusBadge status={viewed.status} t={t} /> : null}
         <span className="m-drw-spacer" />
         <span style={{ minWidth: 200 }}><Select value={String(R)} onChange={(v) => viewRev(Number(v))} options={revOptions} /></span>
+        <Button variant="secondary" small icon={<QrIcon size={14} />} onClick={() => setQrOpen(true)} title={t("drw.qr.buttonHint")}
+          disabled={!viewed || (viewed.status !== "current" && viewed.status !== "superseded")}>{t("drw.qr.button")}</Button>
         <Button variant="secondary" small icon={<Download size={14} />} onClick={() => download(viewed)} disabled={!viewed?.pdfUrl}>PDF</Button>
         {can.upload ? <Button small icon={<Upload size={14} />} onClick={() => setUploadOpen(true)}>{t("drw.v.newRevision")}</Button> : null}
       </div>
 
+      {scan && scanShown && (isCurrent || scan.kind === "unknown") ? (
+        <div className={`m-drw-scan is-${scan.kind}`} role={scan.kind === "current" ? "status" : "alert"}>
+          {scan.kind === "current" ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
+          <span>
+            {scan.kind === "current" ? fmt(t("drw.qr.upToDate"), { label: scan.printed.revisionLabel })
+              : scan.kind === "old" ? fmt(t("drw.qr.outOfDate"), { printed: scan.printed.revisionLabel, current: scan.current.revisionLabel, date: fmtDate(scan.current.issuedDate) })
+              : scan.kind === "void" ? `${fmt(t("drw.qr.voided"), { printed: scan.printed.revisionLabel })}${scan.current ? ` ${fmt(t("drw.qr.voidedCurrent"), { current: scan.current.revisionLabel })}` : ""}`
+              : t("drw.qr.unknown")}
+          </span>
+          {scan.kind === "old" && data.impact ? <button type="button" onClick={() => setTab("changes")}>{t("drw.qr.whatChanged")}</button> : null}
+          {scan.kind === "old" ? <button type="button" onClick={() => viewRev(scan.printed.revisionIndex)}>{fmt(t("drw.qr.viewPrint"), { label: scan.printed.revisionLabel })}</button> : null}
+          <button type="button" className="m-drw-scan-x" onClick={() => setScanShown(false)} aria-label={t("drw.qr.dismiss")} title={t("drw.qr.dismiss")}><X size={15} /></button>
+        </div>
+      ) : null}
       {viewed && viewed.status === "superseded" && current ? (
         <div className="m-drw-banner" role="alert">
           <span>{fmt(t("drw.v.banner"), { current: current.revisionLabel, date: fmtDate(current.issuedDate), viewing: viewed.revisionLabel })}</span>
@@ -1513,6 +1546,12 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
           })
           .catch((error) => toast(errorText(t, error), "warn"))} /> : null}
 
+      {qrOpen && viewed ? (
+        <QrDialog label={qrLabelOf(viewed)} words={qrWords} printedOn={fmtDate(todayIso())} t={t} onClose={() => setQrOpen(false)}
+          onPrint={() => { setQrOpen(false); setPrinting([qrLabelOf(viewed)]); }} />
+      ) : null}
+      {printing ? <PrintLabels labels={printing} words={qrWords} printedOn={fmtDate(todayIso())} onDone={() => setPrinting(null)} /> : null}
+
       {voiding ? <VoidDialog revision={voiding} sheetNumber={sheet.sheetNumber} isCurrent={voiding.status === "current"} busy={action.isPending} t={t} onClose={() => setVoiding(undefined)}
         onSave={(reason) => action.mutateAsync({ action: "voidRevision", sheetId: sheet.ItemId, revisionId: voiding.ItemId, reason })
           .then((answer) => {
@@ -1612,6 +1651,22 @@ function VoidDialog({ revision, sheetNumber, isCurrent, busy, t, onClose, onSave
       <div className="m-stack-v">
         <Note tone="warn">{isCurrent ? t("drw.v.voidCurrent") : t("drw.v.voidOld")}</Note>
         <Field label={t("drw.v.reason")}><input className="m-input" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} placeholder={t("drw.v.reasonPh")} autoFocus /></Field>
+      </div>
+    </Dialog>
+  );
+}
+/** F5: preview of the QR label for the revision in view, and Print. */
+function QrDialog({ label, words, printedOn, t, onClose, onPrint }: { label: LabelData; words: LabelWords; printedOn: string; t: T; onClose: () => void; onPrint: () => void }) {
+  return (
+    <Dialog title={<span className="m-row"><QrIcon size={17} /> {fmt(t("drw.qr.title"), { number: label.number })}</span>} onClose={onClose} size="md"
+      footer={<>
+        <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
+        <Button onClick={onPrint} icon={<Printer size={15} />}>{t("drw.qr.print")}</Button>
+      </>}
+    >
+      <div className="m-stack-v">
+        <p className="m-muted m-small" style={{ margin: 0 }}>{fmt(t("drw.qr.intro"), { number: label.number, label: label.revLabel })}</p>
+        <div className="m-qr-preview"><QrLabel label={label} words={words} printedOn={printedOn} /></div>
       </div>
     </Dialog>
   );
