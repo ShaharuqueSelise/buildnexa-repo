@@ -19,7 +19,9 @@ import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { useRfiList } from "../rfis/rfisApi";
 import { coBadge, coStatusKey } from "../budget/BudgetPage";
 import { money, signed } from "../budget/budgetApi";
-import { CO_ORIGINS, CO_STATUSES, coTotal, coUploadLinks, mayViewChangeOrders, refusalText, useChangeOrder, useChangeOrderAction, useChangeOrderList } from "./changeOrdersApi";
+import { CO_ORIGINS, CO_STATUSES, coTotal, coUploadLinks, mayViewChangeOrders, refusalText, saveCoDraft, useChangeOrder, useChangeOrderAction, useChangeOrderList, useCoCreates, useCoOutbox } from "./changeOrdersApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { OutboxNote, PendingCreates, SendingMark } from "../../shared/m/OutboxNote";
 import type { ChangeOrderRow, CoDetail, CoList, CoOrigin, CoStatus, CoType, SaveInput } from "./changeOrdersApi";
 import "./ChangeOrdersPage.css";
 import { uiLocale } from "../../lib/region";
@@ -68,6 +70,8 @@ function CoLogPage({ project, onNavigate, search }: { project: ProjectRow } & Na
   const [status, setStatus] = useState(() => new URLSearchParams(search).get("status") ?? "");
   const [type, setType] = useState("");
   const [showNew, setShowNew] = useState(false);
+  // New drafts saved a moment ago and still on their way to the server (A3).
+  const creating = useCoCreates(project.ItemId);
 
   // Deep link from the budget page: /change-orders?new=1
   useEffect(() => {
@@ -152,7 +156,9 @@ function CoLogPage({ project, onNavigate, search }: { project: ProjectRow } & Na
         <Button small variant="secondary" icon={<Download size={14} />} onClick={exportCsv} disabled={rows.length === 0}>{t("bud.exportCsv")}</Button>
       </div>
 
+      <PendingCreates entries={creating} />
       {cos.length === 0 ? (
+        creating.length ? null :
         <Panel><Empty icon={<Receipt size={28} />} title={t("co.empty.title")}>{isOwner ? t("co.empty.owner") : t("co.empty.text")}</Empty></Panel>
       ) : rows.length === 0 ? (
         <Panel><Empty title={t("co.empty.filtered")} /></Panel>
@@ -185,7 +191,7 @@ function CoLogPage({ project, onNavigate, search }: { project: ProjectRow } & Na
         </div>
       )}
 
-      {showNew ? <CoDialog project={project} list={data} onClose={() => setShowNew(false)} onDone={(id) => { setShowNew(false); onNavigate(`/change-orders/${id}`); }} toast={toast} /> : null}
+      {showNew ? <CoDialog project={project} list={data} onClose={() => setShowNew(false)} onDone={(id) => { setShowNew(false); if (id) onNavigate(`/change-orders/${id}`); }} toast={toast} /> : null}
       <Toasts items={toasts} />
     </div>
   );
@@ -194,9 +200,10 @@ function CoLogPage({ project, onNavigate, search }: { project: ProjectRow } & Na
 // ---------- the editor (new order, edit draft) ----------
 type LineDraft = { key: number; costCodeId: string; description: string; amount: string };
 
-function CoDialog({ project, list, existing, onClose, onDone, toast }: { project: ProjectRow; list: CoList; existing?: ChangeOrderRow; onClose: () => void; onDone: (id: string) => void; toast: Toast }) {
+function CoDialog({ project, list, existing, onClose, onDone, toast }: { project: ProjectRow; list: CoList; existing?: ChangeOrderRow; onClose: () => void; onDone: (id?: string) => void; toast: Toast }) {
   const { t } = useT();
   const act = useChangeOrderAction(project.ItemId);
+  const queryClient = useQueryClient();
   const rfis = useRfiList(project.ItemId);
   const currency = list.budget?.currency || project.currency || "EUR";
   const codes = list.costCodes;
@@ -253,6 +260,15 @@ function CoDialog({ project, list, existing, onClose, onDone, toast }: { project
       attachments: files,
       submit
     };
+    // A draft is saved in the background and the form closes at once (A3). Sending it for approval waits for the server.
+    if (!submit) {
+      saveCoDraft(queryClient, project.ItemId, body,
+        { lines: parsed.map((l) => ({ costCodeId: l.costCodeId, costCode: codes.find((c) => c.ItemId === l.costCodeId)?.code ?? "", description: l.description, amount: l.amount })), total, approverName: approverOpts.find((p) => p.userId === approver)?.displayName },
+        existing ? `${existing.number} · ${body.title}` : body.title,
+        (d) => toast(fmt(t("co.savedDraft"), { number: d.changeOrder.number })));
+      onDone(existing?.ItemId);
+      return;
+    }
     act.mutate({ action: "save", ...body }, {
       onSuccess: (d) => {
         toast(submit ? fmt(t("co.submitted"), { number: d.changeOrder.number, who: d.changeOrder.approverName ?? "" }) : fmt(t("co.savedDraft"), { number: d.changeOrder.number }));
@@ -361,6 +377,9 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
   const detail = useChangeOrder(project.ItemId, id);
   const list = useChangeOrderList(project.ItemId);
   const act = useChangeOrderAction(project.ItemId);
+  // This draft's changes still on their way to the server (A3); sending it for approval waits for them.
+  const pendingHere = useCoOutbox(project.ItemId, id);
+  const sendingHere = pendingHere.some((e) => e.state !== "failed");
   const [comment, setComment] = useState("");
   const [edit, setEdit] = useState(false);
   const [confirm, setConfirm] = useState<"void" | null>(null);
@@ -396,18 +415,19 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
       <div className="m-co-head">
         <div>
           <button className="m-co-back" onClick={() => onNavigate("/change-orders")}><ArrowLeft size={14} /> {t("co.title")}</button>
-          <h1><span className="m-mono" style={{ fontSize: 20 }}>{co.number}</span>{co.revision ? <Badge tone="gray">R{co.revision}</Badge> : null} {co.title} <StatusBadge status={coBadge(co.status)} label={t(coStatusKey(co.status))} /> <Badge tone={co.type === "owner" ? "purple" : "teal"}>{t(typeKey(co.type))}</Badge></h1>
+          <h1><span className="m-mono" style={{ fontSize: 20 }}>{co.number}</span>{co.revision ? <Badge tone="gray">R{co.revision}</Badge> : null} {co.title} <StatusBadge status={coBadge(co.status)} label={t(coStatusKey(co.status))} /> <SendingMark entries={pendingHere} /> <Badge tone={co.type === "owner" ? "purple" : "teal"}>{t(typeKey(co.type))}</Badge></h1>
           <div className="m-muted">{signed(co.total, currency)} · {fmt(t(co.lines.length === 1 ? "co.lineCount1" : "co.lineCount"), { count: co.lines.length })} · {co.scheduleImpactDays ? fmt(t("co.daysPlus"), { days: co.scheduleImpactDays }) : t("co.noSchedule")}</div>
         </div>
         <div className="m-actions">
           {can.edit ? <Button variant="secondary" onClick={() => setEdit(true)}>{t("co.editDraft")}</Button> : null}
-          {can.submit ? <Button icon={<Send size={15} />} disabled={act.isPending} busy={going("submit")} onClick={() => run({ action: "submit", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.submitted"), { number: x.changeOrder.number, who: x.changeOrder.approverName ?? "" })))}>{t("co.submit")}</Button> : null}
+          {can.submit ? <Button icon={<Send size={15} />} disabled={act.isPending || sendingHere} busy={going("submit")} onClick={() => run({ action: "submit", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.submitted"), { number: x.changeOrder.number, who: x.changeOrder.approverName ?? "" })))}>{t("co.submit")}</Button> : null}
           {can.withdraw ? <Button variant="secondary" icon={<Undo2 size={15} />} disabled={act.isPending} busy={going("withdraw")} onClick={() => run({ action: "withdraw", changeOrderId: co.ItemId }, () => toast(fmt(t("co.withdrawn"), { number: co.number })))}>{t("co.withdraw")}</Button> : null}
           {can.revise ? <Button icon={<RefreshCw size={15} />} disabled={act.isPending} busy={going("revise")} onClick={() => run({ action: "revise", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.revised"), { number: x.changeOrder.number, rev: x.changeOrder.revision })))}>{t("co.revise")}</Button> : null}
           {can.retryApply ? <Button variant="danger" icon={<RefreshCw size={15} />} disabled={act.isPending} busy={going("retryApply")} onClick={() => run({ action: "retryApply", changeOrderId: co.ItemId }, (x) => toast(x.changeOrder.budgetState === "applied" ? t("co.budgetApplied") : t("co.budgetStillFailed"), x.changeOrder.budgetState === "applied" ? undefined : "warn"))}>{t("co.retryApply")}</Button> : null}
-          {can.void ? <Button variant="ghost" icon={<Ban size={15} />} onClick={() => setConfirm("void")} title={t("co.voidHint")}>{t("co.void")}</Button> : null}
+          {can.void ? <Button variant="ghost" icon={<Ban size={15} />} disabled={sendingHere} onClick={() => setConfirm("void")} title={t("co.voidHint")}>{t("co.void")}</Button> : null}
         </div>
       </div>
+      <OutboxNote entries={pendingHere} />
 
       <Stepper status={co.status} />
       {co.budgetState === "failed" ? <Note tone="danger">{fmt(t("co.budgetFailedNote"), { error: co.budgetError ?? "" })}</Note> : null}

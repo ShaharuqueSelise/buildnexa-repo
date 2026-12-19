@@ -10,6 +10,10 @@
 // the submittal's full detail, which goes straight into the cache, so the screen updates without a
 // second call.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { enqueue, outboxEntries, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { projectCan } from "../../lib/permissions";
@@ -127,7 +131,7 @@ export type SubmittalStep = {
   dueDate: string;
 };
 
-export type SubmittalComment = { ItemId: string; body: string; attachments: Attachment[]; authorUserId: string; authorName: string; postedAt: string; mentions?: { userId: string; displayName: string }[] };
+export type SubmittalComment = { /** Still in the outbox (A3): not saved yet, or refused. */ outbox?: "sending" | "failed"; ItemId: string; body: string; attachments: Attachment[]; authorUserId: string; authorName: string; postedAt: string; mentions?: { userId: string; displayName: string }[] };
 export type SubmittalHistory = { ItemId: string; action: string; actorName?: string; at: string; summary?: string; reason?: string; fromStatus?: string; toStatus?: string };
 export type SubmittalNotified = { bell: number; email: number; failed: string[] };
 
@@ -258,7 +262,7 @@ export function useSubmittalList(projectId?: string) {
   const direct = isStaff && Boolean(project) && Boolean(myRole) && projectCan(myRole, "submittal.view") && projectCan(myRole, "submittal.see_internal");
   // Staff wait for the workspace read (the fast one) before choosing a path, so the choice is final.
   const ready = Boolean(projectId && FUNCTIONS.submittals) && roles !== undefined && (!isStaff || ws.isFetched);
-  return useQuery({
+  const query = useQuery({
     queryKey: listKey(projectId),
     queryFn: () =>
       direct && projectId && project && myRole
@@ -266,16 +270,34 @@ export function useSubmittalList(projectId?: string) {
         : call<SubmittalList>({ action: "list", projectId }),
     enabled: ready
   });
+  // Edits still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? listWithPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
 }
 
 export function useSubmittal(projectId?: string, submittalId?: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: detailKey(projectId, submittalId),
     queryFn: () => call<SubmittalDetail>({ action: "get", projectId, submittalId }),
     enabled: Boolean(projectId && submittalId && FUNCTIONS.submittals),
     retry: false,
     // File links last about an hour: read the submittal again before they run out.
     refetchInterval: 40 * 60_000
+  });
+  // Changes still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? detailWithPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
+}
+
+/** The submittal's detail into both caches: its own, and its row at the top of the register. */
+function putDetail(queryClient: QueryClient, projectId: string | undefined, detail: SubmittalDetail) {
+  queryClient.setQueryData(detailKey(projectId, detail.submittal.ItemId), detail);
+  queryClient.setQueryData<SubmittalList>(listKey(projectId), (old) => {
+    if (!old) return old;
+    const others = old.submittals.filter((s) => s.ItemId !== detail.submittal.ItemId);
+    return { ...old, submittals: [detail.submittal, ...others] };
   });
 }
 
@@ -296,14 +318,7 @@ export function useSubmittalAction(projectId?: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: ActionBody) => call<SubmittalDetail & { created?: boolean; notified?: SubmittalNotified; sentTo?: number }>({ ...body, projectId }),
-    onSuccess: (detail) => {
-      queryClient.setQueryData(detailKey(projectId, detail.submittal.ItemId), detail);
-      queryClient.setQueryData<SubmittalList>(listKey(projectId), (old) => {
-        if (!old) return old;
-        const others = old.submittals.filter((s) => s.ItemId !== detail.submittal.ItemId);
-        return { ...old, submittals: [detail.submittal, ...others] };
-      });
-    },
+    onSuccess: (detail) => putDetail(queryClient, projectId, detail),
     onError: (_error, body) => {
       // Someone else changed it meanwhile (STATE_CHANGED) or it is gone: show the current state.
       if ("submittalId" in body) void queryClient.invalidateQueries({ queryKey: detailKey(projectId, body.submittalId) });
@@ -311,6 +326,105 @@ export function useSubmittalAction(projectId?: string) {
     }
   });
 }
+
+// ---------- instant saves: the app's outbox (R2 · A3, part 4) ----------
+// A new submittal (draft or sent), an edit and a comment go into the outbox (lib/outbox.ts): the
+// screens show them at once and the outbox sends them in the background, in order per submittal.
+// The steps of the review chain (send, submit the package, forward, return, decide, new revision,
+// void, distribute) move the ball or lock a decision: they still wait for the server.
+
+type SubCreateData = { kind: "subCreate"; projectId: string; input: Record<string, unknown>; send: boolean; companyName?: string };
+/** The everyday changes that are shown at once. */
+export type InstantSubBody =
+  | { action: "edit"; submittalId: string; version?: number; changes: Partial<SubmittalInput> }
+  | { action: "comment"; submittalId: string; body: string; attachments?: NewAttachment[]; mentionUserIds?: string[] };
+export type InstantSubShow = { author?: { userId: string; name: string }; mentions?: { userId: string; displayName: string }[] };
+type SubActionData = { kind: "subAction"; projectId: string; submittalId: string; body: InstantSubBody; show: InstantSubShow; chained: boolean };
+const isSubCreate = (d: unknown): d is SubCreateData => (d as SubCreateData | undefined)?.kind === "subCreate";
+const isSubAction = (d: unknown): d is SubActionData => (d as SubActionData | undefined)?.kind === "subAction";
+
+type CreatedSub = SubmittalDetail & { created?: boolean; notified?: SubmittalNotified };
+
+/** Saves a new submittal in the background. The request id is the outbox id, so a retry never makes two. */
+export function createSubmittal(queryClient: QueryClient, projectId: string, clientRequestId: string, input: Record<string, unknown> & { title: string }, send: boolean, companyName: string | undefined, onSaved?: (detail: CreatedSub) => void) {
+  const data: SubCreateData = { kind: "subCreate", projectId, input, send, companyName };
+  return enqueue<CreatedSub, SubCreateData>(
+    { id: clientRequestId, target: `subCreate:${clientRequestId}`, scope: projectId, label: input.title, kind: send ? "subCreate" : "subDraft", data },
+    {
+      send: () => call<CreatedSub>({ action: "create", projectId, clientRequestId, send, ...input }),
+      onSaved: (detail) => {
+        putDetail(queryClient, projectId, detail);
+        onSaved?.(detail);
+      }
+    }
+  );
+}
+
+/** An edit or a comment, shown at once and sent in the background (after any earlier change on the same submittal). */
+export function sendSubmittal(queryClient: QueryClient, projectId: string, s: Pick<SubmittalRow, "ItemId" | "number" | "title">, body: InstantSubBody, show: InstantSubShow = {}) {
+  const target = `submittal:${s.ItemId}`;
+  const chained = outboxEntries().some((e) => e.target === target);
+  const data: SubActionData = { kind: "subAction", projectId, submittalId: s.ItemId, body, show, chained };
+  return enqueue<SubmittalDetail, SubActionData>(
+    { target, scope: projectId, label: `${s.number} · ${s.title}`, kind: body.action === "comment" ? "comment" : "edit", data },
+    {
+      send: () => {
+        // Behind the person's own earlier changes, an edit goes with the version those saved.
+        const held = chained && body.action === "edit" ? queryClient.getQueryData<SubmittalDetail>(detailKey(projectId, s.ItemId))?.submittal.version : undefined;
+        return call<SubmittalDetail>({ ...body, ...(held !== undefined ? { version: held } : {}), projectId });
+      },
+      onSaved: (detail) => putDetail(queryClient, projectId, detail),
+      onFailed: () => {
+        // Someone else changed it meanwhile, or it moved on: show the current state under the failed change.
+        void queryClient.invalidateQueries({ queryKey: detailKey(projectId, s.ItemId) });
+        void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+      }
+    }
+  );
+}
+
+/** An edit laid over the row: its own words and dates. Companies, people and derived dates follow with the server's answer. */
+function applySubEdit<T extends SubmittalRow>(row: T, changes: Partial<SubmittalInput>): T {
+  const shown = Object.fromEntries(Object.entries(changes).filter(([k]) => !/(UserId|CompanyId|Days)$/.test(k)));
+  return { ...row, ...shown };
+}
+
+function detailWithPending(detail: SubmittalDetail, entries: OutboxEntry[]): SubmittalDetail {
+  const mine = entries.filter((e) => isSubAction(e.data) && e.data.submittalId === detail.submittal.ItemId);
+  if (!mine.length) return detail;
+  let submittal = detail.submittal;
+  const comments = [...detail.comments];
+  for (const e of mine) {
+    const d = e.data as SubActionData;
+    if (d.body.action === "comment") {
+      comments.push({ ItemId: e.id, body: d.body.body, attachments: [], authorUserId: d.show.author?.userId ?? "", authorName: d.show.author?.name ?? "", postedAt: new Date(e.createdAt).toISOString(), mentions: d.show.mentions ?? [], outbox: e.state === "failed" ? "failed" : "sending" });
+      continue;
+    }
+    // A change the server refused is not shown as done; the submittal's outbox note offers Retry / Discard.
+    if (e.state !== "failed") submittal = applySubEdit(submittal, d.body.changes);
+  }
+  return { ...detail, submittal, comments };
+}
+
+function listWithPending(list: SubmittalList, entries: OutboxEntry[]): SubmittalList {
+  const edits = entries.filter((e) => isSubAction(e.data) && e.state !== "failed" && e.data.body.action === "edit");
+  if (!edits.length) return list;
+  return { ...list, submittals: list.submittals.map((row) => edits.reduce((r, e) => { const d = e.data as SubActionData; return d.submittalId === r.ItemId && d.body.action === "edit" ? applySubEdit(r, d.body.changes) : r; }, row)) };
+}
+
+/** One submittal's changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function useSubmittalOutbox(projectId?: string, submittalId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isSubAction(e.data) && e.data.projectId === projectId && e.data.submittalId === submittalId), [entries, projectId, submittalId]);
+}
+
+/** New submittals of this project still on their way, newest first. */
+export function useSubmittalCreates(projectId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isSubCreate(e.data) && e.data.projectId === projectId).reverse(), [entries, projectId]);
+}
+/** The company a new submittal on its way goes to (for its row above the register). */
+export const subCreateCompany = (e: OutboxEntry) => (isSubCreate(e.data) ? e.data.companyName : undefined);
 
 /** Upload links for the package, the markups or a comment's files on one submittal. */
 export function submittalUploadLinks(projectId: string, submittalId: string) {

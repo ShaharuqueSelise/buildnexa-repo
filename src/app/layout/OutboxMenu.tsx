@@ -3,7 +3,7 @@
 import { CloudUpload, CloudOff, Loader2, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
-import { discard, retry, useOutbox } from "../../lib/outbox";
+import { canRetry, discard, retry, useOutbox } from "../../lib/outbox";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 import { fmt } from "../../shared/m/ui";
 import { useOutboxError } from "../../shared/m/OutboxNote";
@@ -74,7 +74,7 @@ export function OutboxMenu() {
                   </span>
                   {e.state === "failed" ? (
                     <span className="m-row" style={{ gap: 12, marginTop: 4 }}>
-                      <button className="m-link m-small" onClick={() => void retry(e.id)}>{t("outbox.retry")}</button>
+                      {canRetry(e) ? <button className="m-link m-small" onClick={() => void retry(e.id)}>{t("outbox.retry")}</button> : null}
                       <button className="m-link m-small" onClick={() => discard(e.id)}>{t("outbox.discard")}</button>
                     </span>
                   ) : null}

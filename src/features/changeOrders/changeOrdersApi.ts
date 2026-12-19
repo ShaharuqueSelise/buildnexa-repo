@@ -4,6 +4,10 @@
 // sees what: the contractor's roles see every order, the owner's representative sees owner orders
 // once submitted. Every change answers the order's fresh detail, which goes straight into the cache.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { enqueue, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
 import { projectCan } from "../../lib/permissions";
 import type { Attachment, FileLinks, NewAttachment, UploadRequest, UploadSlot } from "../files/files";
@@ -120,11 +124,68 @@ export function useChangeOrderList(projectId?: string) {
 }
 
 export function useChangeOrder(projectId?: string, changeOrderId?: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: oneKey(projectId, changeOrderId),
     queryFn: () => call<CoDetail>({ action: "get", projectId, changeOrderId }),
     enabled: Boolean(projectId && changeOrderId && FUNCTIONS.changeOrders)
   });
+  // A draft's changes still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? coWithPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
+}
+
+// ---------- instant saves: the app's outbox (R2 · A3, part 5) ----------
+// Saving a draft (a new one, or changes to one) goes into the outbox (lib/outbox.ts): the form
+// closes at once and the outbox sends it in the background. Everything that moves money or asks
+// someone to decide (submit for approval, withdraw, approve, reject, revise, void) waits for the server.
+
+/** What the screens show of a draft before the server answers (the form has the cost codes' names). */
+export type CoDraftShow = { lines: CoLine[]; total: number; approverName?: string };
+type CoDraftData = { kind: "coDraft"; projectId: string; changeOrderId?: string; input: SaveInput; show: CoDraftShow };
+const isCoDraft = (d: unknown): d is CoDraftData => (d as CoDraftData | undefined)?.kind === "coDraft";
+
+/** Saves a draft in the background. A new draft's request id is its outbox id, so a retry never makes two. */
+export function saveCoDraft(queryClient: QueryClient, projectId: string, input: SaveInput, show: CoDraftShow, label: string, onSaved?: (detail: CoDetail) => void) {
+  const data: CoDraftData = { kind: "coDraft", projectId, changeOrderId: input.changeOrderId, input, show };
+  return enqueue<CoDetail, CoDraftData>(
+    { ...(input.changeOrderId ? {} : { id: input.clientRequestId }), target: input.changeOrderId ? `changeOrder:${input.changeOrderId}` : `coCreate:${input.clientRequestId}`, scope: projectId, label, kind: "coDraft", data },
+    {
+      send: () => call<CoDetail>({ action: "save", ...input, submit: false, projectId }),
+      onSaved: (detail) => {
+        queryClient.setQueryData(oneKey(projectId, detail.changeOrder.ItemId), detail);
+        void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+        onSaved?.(detail);
+      },
+      onFailed: () => {
+        if (input.changeOrderId) void queryClient.invalidateQueries({ queryKey: oneKey(projectId, input.changeOrderId) });
+      }
+    }
+  );
+}
+
+function coWithPending(detail: CoDetail, entries: OutboxEntry[]): CoDetail {
+  const mine = entries.filter((e) => isCoDraft(e.data) && e.data.changeOrderId === detail.changeOrder.ItemId && e.state !== "failed");
+  if (!mine.length) return detail;
+  let co = detail.changeOrder;
+  for (const e of mine) {
+    const { input: i, show } = e.data as CoDraftData;
+    co = { ...co, title: i.title, type: i.type, origin: i.origin, rfiId: i.rfiId, reason: i.reason, description: i.description, internalNote: i.internalNote ?? co.internalNote,
+      scheduleImpactDays: i.scheduleImpactDays, approverUserId: i.approverUserId, approverName: show.approverName ?? co.approverName, lines: show.lines, total: show.total };
+  }
+  return { ...detail, changeOrder: co };
+}
+
+/** One draft's changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function useCoOutbox(projectId?: string, changeOrderId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isCoDraft(e.data) && e.data.projectId === projectId && e.data.changeOrderId === changeOrderId), [entries, projectId, changeOrderId]);
+}
+
+/** New drafts of this project still on their way, newest first. */
+export function useCoCreates(projectId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isCoDraft(e.data) && e.data.projectId === projectId && !e.data.changeOrderId).reverse(), [entries, projectId]);
 }
 
 type ActionBody =

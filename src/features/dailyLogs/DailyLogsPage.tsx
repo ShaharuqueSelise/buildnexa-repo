@@ -39,6 +39,10 @@ import { projectCan } from "../../lib/permissions";
 import { usePhotoPins } from "../drawings/drawingsApi";
 import { PinPhotoDialog, PinnedChip } from "../drawings/PhotoPin";
 import "./DailyLogsPage.css";
+import { useQueryClient } from "@tanstack/react-query";
+import { sendLog, useLogOutbox } from "./dailyLogsApi";
+import type { InstantLogBody } from "./dailyLogsApi";
+import { OutboxNote, SendingMark } from "../../shared/m/OutboxNote";
 import { VoiceLogDialog } from "./VoiceLogDialog";
 import { ChecklistBlock } from "../punch/Checklist";
 import { Sk, SkPanel, SkStatus, SkeletonPage } from "../../shared/m/Skeleton";
@@ -559,9 +563,18 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
   const fix = Boolean(fixReason) && Boolean(can.correct);
   const correctBody = { action: "correct" as const, reason: fixReason ?? "", notify: !fixTold };
   const corrected = (after?: () => void) => () => { setFixTold(true); after?.(); };
-  const saveSection = (section: SectionKey, value: unknown, base: unknown, done?: string, after?: () => void) => fix
+  // Filling in a draft is shown at once and sent in the background (A3); a correction of a submitted
+  // log is audited, so it waits for the server's answer.
+  const queryClient = useQueryClient();
+  const pending = useLogOutbox(projectId, detail.date);
+  const sendNow = (body: InstantLogBody, after?: () => void, companyName?: string) => {
+    if (!projectId) return;
+    sendLog(queryClient, projectId, detail.date, `${t("dlog.title")} · ${fmtDate(detail.date)}`, body, companyName);
+    after?.();
+  };
+  const saveSection = (section: SectionKey, value: unknown, base: unknown, _done?: string, after?: () => void) => fix
     ? run({ ...correctBody, section, value }, t("dlog.correctionSaved"), corrected(after))
-    : run({ action: "saveSection", section, value, base }, done, after);
+    : sendNow({ action: "saveSection", section, value, base }, after);
   const edit = can.editSections || fix;
 
   const readOnly = fix ? ""
@@ -593,17 +606,19 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
               {fix ? <Badge tone="purple"><Pencil size={11} />{t("dlog.fixing")}</Badge> : !draft ? <Badge><Lock size={11} />{t("dlog.readOnly")}</Badge> : null}
               {!log.isWorkingDay ? <Badge>{t("dlog.weekend")}</Badge> : null}
               {busy ? <span className="m-small m-muted"><Loader2 className="spin" size={12} /> {t("dlog.saving")}</span> : null}
+              <SendingMark entries={pending} />
             </div>
           </div>
           <div className="m-actions">
             {can.editSections ? <Button variant="secondary" icon={<Copy size={16} />} disabled title={t("dlog.copyLater")}>{t("dlog.copy")} <ReleaseTag release="R2" /></Button> : null}
             {draft && can.editSections && !fix ? <Button variant="secondary" icon={<Mic size={16} />} onClick={() => setVoiceOpen(true)} disabled={busy} title={t("dlog.voiceHint")}>{t("dlog.voice")}</Button> : null}
-            {can.submit ? <Button icon={<Send size={16} />} onClick={() => setSubmitOpen(true)} disabled={busy || log.date > detail.today} title={log.date > detail.today ? t("dlog.submitFuture") : t("dlog.submitHint")}>{t("dlog.submit")}</Button> : null}
+            {can.submit ? <Button icon={<Send size={16} />} onClick={() => setSubmitOpen(true)} disabled={busy || pending.length > 0 || log.date > detail.today} title={log.date > detail.today ? t("dlog.submitFuture") : pending.length ? t("dlog.submitAfterSending") : t("dlog.submitHint")}>{t("dlog.submit")}</Button> : null}
             {fix ? <Button icon={<Check size={16} />} disabled={busy} onClick={() => { setFixReason(null); setFixTold(false); }}>{t("dlog.fixDone")}</Button>
               : role === "project-manager" && !draft ? <Button variant="secondary" icon={<Pencil size={16} />} onClick={() => setCorrectOpen(true)} disabled={!can.correct || busy} title={t("dlog.correctHint")}>{t("dlog.correct")}</Button> : null}
           </div>
         </div>
         {readOnly ? <Note tone={draft ? "info" : "warn"}>{readOnly}</Note> : null}
+        <OutboxNote entries={pending} />
         {fix ? (
           <Note tone="info">
             {fmt(t("dlog.fixingNote"), { reason: fixReason ?? "", name: log.submittedByName || t("dlog.theSubmitter") })}{" "}
@@ -708,7 +723,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
         <Dialog title={<><Send size={18} /> {fmt(t("dlog.submitTitle"), { date: fmtDate(log.date) })}</>} onClose={() => setSubmitOpen(false)} size="sm"
           footer={<>
             <Button variant="secondary" onClick={() => setSubmitOpen(false)}>{t("common.cancel")}</Button>
-            <Button icon={busy ? <Loader2 className="spin" size={15} /> : <Lock size={15} />} disabled={busy || openLines.length > 0} onClick={() => run({ action: "submit" }, fmt(t("dlog.submitted"), { date: fmtShort(log.date) }), () => setSubmitOpen(false))}>{t("dlog.submitLock")}</Button>
+            <Button icon={busy ? <Loader2 className="spin" size={15} /> : <Lock size={15} />} disabled={busy || pending.length > 0 || openLines.length > 0} onClick={() => run({ action: "submit" }, fmt(t("dlog.submitted"), { date: fmtShort(log.date) }), () => setSubmitOpen(false))}>{t("dlog.submitLock")}</Button>
           </>}>
           <KeyValue items={[
             [t("dlog.crews"), crews.filter((c) => c.manpower.length).length],
@@ -744,7 +759,7 @@ function LogDetailView({ ctx, detail, log }: { ctx: Ctx; detail: LogDetail; log:
       {crewFor ? <CrewDialog t={t} company={crewFor.company} crew={crewFor.crew} busy={busy} onClose={() => setCrewFor(null)}
         onSave={(manpower, notes) => fix
           ? run({ ...correctBody, crewCompanyId: crewFor.company.companyId, manpower, notes }, t("dlog.correctionSaved"), corrected(() => setCrewFor(null)))
-          : run({ action: "saveCrew", companyId: crewFor.company.companyId, manpower, notes, version: crewFor.crew?.version }, fmt(t("dlog.crewSaved"), { company: crewFor.company.companyName }), () => setCrewFor(null))} /> : null}
+          : sendNow({ action: "saveCrew", companyId: crewFor.company.companyId, manpower, notes, version: crewFor.crew?.version }, () => setCrewFor(null), crewFor.company.companyName)} /> : null}
     </>
   );
 }

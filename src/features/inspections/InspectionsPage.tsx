@@ -21,8 +21,11 @@ import { INSPECTION_MAX_LINES, isHeading } from "../../lib/checklists";
 import { uiLocale } from "../../lib/region";
 import {
   INSP_NOTE_MAX, INSP_STATUSES, INSP_TITLE_MAX, addLinePhotos, linesToText, mayViewInspections, newRequestId, refusalText, sectionsOf, textToLines,
-  useInspection, useInspectionAction, useInspectionList, useLinePhotoQueue, useMakePunch
+  inspCreateWhere, sendInspectionEdit, startInspection, useInspection, useInspectionAction, useInspectionCreates, useInspectionList, useInspectionOutbox,
+  useLinePhotoQueue, useMakePunch, useOpenStarted
 } from "./inspectionsApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { OutboxNote, PendingCreates, SendingMark } from "../../shared/m/OutboxNote";
 import type { Answer, InspCounts, InspDetail, InspLine, InspList, InspPhotos, InspPrevious, InspPunch, InspStatus, InspSummary, Inspection, LineResult } from "./inspectionsApi";
 import type { QueueItem } from "../photos/photosApi";
 import "./InspectionsPage.css";
@@ -95,6 +98,9 @@ function InspectionListPage({ project, onNavigate, search }: { project: ProjectR
   const [status, setStatus] = useState(() => new URLSearchParams(search).get("status") ?? "");
   const [company, setCompany] = useState("");
   const [showNew, setShowNew] = useState(false);
+  // Inspections started a moment ago and still on their way to the server (A3); each opens by itself once it is made.
+  const creating = useInspectionCreates(project.ItemId);
+  useOpenStarted(project.ItemId, (id, number) => { toast(fmt(t("insp.fld.started"), { number })); onNavigate(`/inspections/${id}`); });
 
   useEffect(() => {
     if (new URLSearchParams(search).get("new") && list.data?.can.create) setShowNew(true);
@@ -139,7 +145,9 @@ function InspectionListPage({ project, onNavigate, search }: { project: ProjectR
         {status || company || q ? <Button small variant="ghost" icon={<X size={14} />} onClick={() => { setStatus(""); setCompany(""); setQ(""); }}>{t("insp.filter.clear")}</Button> : null}
       </div>
 
+      <PendingCreates entries={creating} sub={inspCreateWhere} />
       {all.length === 0 ? (
+        creating.length ? null :
         <Panel>
           <Empty icon={<ListChecks size={28} />} title={t("insp.empty.title")}>
             {data.can.create ? (data.templates.length ? t("insp.empty.text") : t("insp.empty.noTemplates")) : t("insp.empty.viewer")}
@@ -176,7 +184,7 @@ function InspectionListPage({ project, onNavigate, search }: { project: ProjectR
         </div>
       )}
 
-      {showNew ? <InspectionDialog project={project} list={data} onClose={() => setShowNew(false)} onDone={(id) => { setShowNew(false); onNavigate(`/inspections/${id}`); }} toast={toast} /> : null}
+      {showNew ? <InspectionDialog project={project} list={data} onClose={() => setShowNew(false)} onDone={() => setShowNew(false)} toast={toast} /> : null}
       <Toasts items={toasts} />
     </div>
   );
@@ -185,9 +193,9 @@ function InspectionListPage({ project, onNavigate, search }: { project: ProjectR
 const whereOf = (i: Pick<InspSummary, "placePath" | "location" | "templateName">) => [i.placePath, i.location].filter(Boolean).join(" · ");
 
 // ---------- new inspection / edit details ----------
-function InspectionDialog({ project, list, existing, onClose, onDone, toast }: { project: ProjectRow; list: InspList; existing?: Inspection; onClose: () => void; onDone: (id: string) => void; toast: Toast }) {
+function InspectionDialog({ project, list, existing, onClose, onDone }: { project: ProjectRow; list: InspList; existing?: Inspection; onClose: () => void; onDone: () => void; toast: Toast }) {
   const { t } = useT();
-  const act = useInspectionAction(project.ItemId);
+  const queryClient = useQueryClient();
   const [requestId] = useState(newRequestId);
   const [templateId, setTemplateId] = useState(() => (existing ? existing.templateId : list.templates[0]?.id ?? ""));
   const [title, setTitle] = useState(existing?.title ?? "");
@@ -215,15 +223,16 @@ function InspectionDialog({ project, list, existing, onClose, onDone, toast }: {
   const submit = () => {
     if (err) return;
     if (existing) {
-      const changes = { title: title.trim(), placeCode, location: location.trim(), companyId, trade };
-      act.mutate({ action: "edit", inspectionId: existing.id, changes }, {
-        onSuccess: () => { toast(fmt(t("insp.saved"), { number: existing.number })); onDone(existing.id); },
-        onError: (e) => toast(refusalText(e, t("common.error")), "warn")
-      });
+      // Shown at once and sent in the background (A3). Only what changed goes.
+      const next = { title: title.trim(), placeCode, location: location.trim(), companyId, trade };
+      const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== (existing[k as keyof typeof next] ?? "")));
+      if (Object.keys(changes).length) sendInspectionEdit(queryClient, project.ItemId, existing, changes);
+      onDone();
       return;
     }
-    act.mutate({
-      action: "create",
+    // Started in the background (A3): the form closes at once, and the list opens the inspection when the server has made it.
+    const company = list.companies.find((c) => c.companyId === companyId)?.companyName;
+    startInspection(queryClient, project.ItemId, {
       clientRequestId: requestId,
       ...(template ? { templateId: template.id } : { lines: textToLines(linesText, []) }),
       title: title.trim() || undefined,
@@ -231,10 +240,8 @@ function InspectionDialog({ project, list, existing, onClose, onDone, toast }: {
       location: location.trim() || undefined,
       companyId: companyId || undefined,
       trade: trade || undefined
-    }, {
-      onSuccess: (d) => onDone(d.inspection.id),
-      onError: (e) => toast(refusalText(e, t("common.error")), "warn")
-    });
+    }, title.trim() || template?.name || t("insp.new"), [location.trim(), company].filter(Boolean).join(" · ") || undefined);
+    onDone();
   };
 
   return (
@@ -245,7 +252,7 @@ function InspectionDialog({ project, list, existing, onClose, onDone, toast }: {
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{err || (!existing ? fmt(t("insp.willHave"), { count: template ? template.lines : typed.length }) : "")}</span>
         <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
-        <Button icon={existing ? <Check size={14} /> : <ClipboardList size={14} />} onClick={submit} disabled={!!err} busy={act.isPending}>{act.isPending ? t(existing ? "insp.saving" : "insp.fld.starting") : existing ? t("common.save") : t("insp.start")}</Button>
+        <Button icon={existing ? <Check size={14} /> : <ClipboardList size={14} />} onClick={submit} disabled={!!err}>{existing ? t("common.save") : t("insp.start")}</Button>
       </>}
     >
       <div className="m-form">
@@ -617,6 +624,8 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
   const detail = useInspection(project.ItemId, id);
   const list = useInspectionList(project.ItemId);
   const act = useInspectionAction(project.ItemId);
+  // A change of the details still on its way to the server (A3).
+  const pendingHere = useInspectionOutbox(project.ItemId, id);
   const [dialog, setDialog] = useState<"edit" | "lines" | "void" | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [signNote, setSignNote] = useState("");
@@ -658,7 +667,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
       <div className="m-co-head">
         <div>
           <button className="m-co-back" onClick={() => onNavigate("/inspections")}><ArrowLeft size={14} /> {t("insp.title")}</button>
-          <h1><span className="m-mono" style={{ fontSize: 20 }}>{insp.number}</span> {insp.title} <Badge tone={statusTone(insp.status)}>{t(statusKey(insp.status))}</Badge></h1>
+          <h1><span className="m-mono" style={{ fontSize: 20 }}>{insp.number}</span> {insp.title} <Badge tone={statusTone(insp.status)}>{t(statusKey(insp.status))}</Badge> <SendingMark entries={pendingHere} /></h1>
           <div className="m-muted">
             {[insp.templateName ? fmt(t("insp.fromTemplate"), { name: insp.templateName }) : t("insp.typedLines"), where, insp.companyName].filter(Boolean).join(" · ")}
           </div>
@@ -675,6 +684,7 @@ function InspectionDetailPage({ project, id, onNavigate }: { project: ProjectRow
       {insp.reInspectionOf ? <Note tone="info">{t("insp.isReOf")} <button className="m-link" onClick={() => onNavigate(`/inspections/${insp.reInspectionOf}`)}>{insp.reInspectionOfNumber}</button></Note> : null}
       {insp.reInspectedById ? <Note tone="info">{t("insp.wasReIn")} <button className="m-link" onClick={() => onNavigate(`/inspections/${insp.reInspectedById}`)}>{insp.reInspectedByNumber}</button></Note> : null}
       {insp.status === "void" ? <Note tone="warn"><b>{t("insp.voided")}</b>{insp.voidReason ? `: ${insp.voidReason}` : ""}</Note> : null}
+      <OutboxNote entries={pendingHere} />
 
       <div className="m-grid m-grid-main">
         <div>

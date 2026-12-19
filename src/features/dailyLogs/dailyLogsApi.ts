@@ -22,6 +22,8 @@ import { useWorkspace } from "../projects/projectsApi";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { deviceTimeZone } from "../../lib/region";
 import type { ChecklistEntry, ChecklistTemplate } from "../../lib/checklists";
+import { enqueue, outboxEntries, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 
 export type LogStatus = "draft" | "submitted";
 export type DayStatus = LogStatus | "pending";
@@ -458,10 +460,13 @@ export function useLogDay(projectId?: string, date?: string) {
     enabled: enabled && direct,
     retry: false
   });
-  const data = useMemo(() => {
+  const merged = useMemo(() => {
     if (!direct || !context || !rows.data || !date) return fn.data;
     return mergeDay(rows.data, context, date, fn.data);
   }, [direct, context, rows.data, fn.data, date]);
+  // Changes still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (merged && projectId ? dayWithPending(merged, projectId, outbox) : merged), [merged, projectId, outbox]);
   // Staff: the gateway answer is enough to show the day; an error counts only when neither layer answered.
   const error = data ? null : direct ? rows.error ?? fn.error : fn.error;
   return {
@@ -502,6 +507,97 @@ export function useLogAction(projectId?: string, date?: string) {
       void queryClient.invalidateQueries({ queryKey: dayKey(projectId, date) });
     }
   });
+}
+
+// ---------- instant saves: the app's outbox (R2 · A3, part 3) ----------
+// Filling in the day (a card of the log, a company's crew) goes into the outbox (lib/outbox.ts): the
+// screen shows it at once and the outbox sends it in the background, one change after another per
+// day. Opening the log, submitting it, corrections, reminders and voice still wait for the server.
+
+/** The everyday changes that are shown at once. */
+export type InstantLogBody =
+  | { action: "saveSection"; section: SectionKey; value: unknown; base?: unknown }
+  | { action: "saveCrew"; companyId?: string; manpower: ManpowerRow[]; notes: string; version?: number };
+
+type LogData = { kind: "logAction"; projectId: string; date: string; body: InstantLogBody; companyName?: string; /** An earlier change of the same card or crew was still on its way. */ chained: boolean };
+const isLogData = (d: unknown): d is LogData => (d as LogData | undefined)?.kind === "logAction";
+const partOf = (b: InstantLogBody) => (b.action === "saveSection" ? `section:${b.section}` : `crew:${b.companyId ?? ""}`);
+
+/** What the server has now for the part this change touches (after the person's own earlier changes were saved). */
+function freshBody(queryClient: QueryClient, d: LogData): InstantLogBody {
+  if (!d.chained) return d.body;
+  const held = queryClient.getQueryData<LogDetail>(dayKey(d.projectId, d.date));
+  if (!held?.log) return d.body;
+  if (d.body.action === "saveSection") {
+    const now = d.body.section === "weatherOverride" ? held.log.weatherOverride ?? null : (held.log as unknown as Record<string, unknown>)[d.body.section];
+    return now === undefined ? d.body : { ...d.body, base: now };
+  }
+  const companyId = d.body.companyId ?? held.ownCompanyId;
+  const crew = held.crews.find((c) => c.companyId === companyId);
+  return { ...d.body, version: crew?.version ?? d.body.version };
+}
+
+/**
+ * A change to the day's log, shown at once and sent in the background (after any earlier change on
+ * the same day). `label` names the day in the outbox panel.
+ */
+export function sendLog(queryClient: QueryClient, projectId: string, date: string, label: string, body: InstantLogBody, companyName?: string) {
+  const target = `dailyLog:${projectId}:${date}`;
+  const part = partOf(body);
+  const chained = outboxEntries().some((e) => e.target === target && isLogData(e.data) && partOf(e.data.body) === part);
+  const data: LogData = { kind: "logAction", projectId, date, body, companyName, chained };
+  return enqueue<LogDetail, LogData>(
+    { target, scope: projectId, label, kind: body.action === "saveCrew" ? "logCrew" : "logSection", data },
+    {
+      send: () => call<LogDetail>({ ...freshBody(queryClient, data), projectId, date }),
+      onSaved: (detail) => putDetail(queryClient, projectId, detail),
+      // Someone else changed it meanwhile, or the log was submitted: show the current state under the failed change.
+      onFailed: () => void queryClient.invalidateQueries({ queryKey: dayKey(projectId, date) })
+    }
+  );
+}
+
+/** One change laid over the day. */
+function applyLogChange(detail: LogDetail, d: LogData): LogDetail {
+  const log = detail.log;
+  if (!log) return detail;
+  const b = d.body;
+  if (b.action === "saveSection") {
+    if (b.section === "weatherOverride") {
+      const manual = b.value ? ({ ...(b.value as Partial<Weather>), source: "manual" } as Weather) : null;
+      return { ...detail, log: { ...log, weatherOverride: manual, weather: manual ?? log.weatherForecast ?? null } };
+    }
+    return { ...detail, log: { ...log, [b.section]: b.value } };
+  }
+  const companyId = b.companyId ?? detail.ownCompanyId ?? "";
+  const held = detail.crews.find((c) => c.companyId === companyId);
+  const crew: Crew = {
+    id: held?.id ?? `pending-${companyId}`,
+    companyId,
+    companyName: held?.companyName ?? d.companyName ?? detail.ownCompanyName ?? "",
+    status: held?.status ?? "open",
+    version: held?.version ?? 0,
+    manpower: b.manpower,
+    notes: b.notes,
+    ...totalsOf(b.manpower),
+    lastEditedByName: held?.lastEditedByName ?? "",
+    lastEditedAt: held?.lastEditedAt ?? ""
+  };
+  const crews = held ? detail.crews.map((c) => (c.companyId === companyId ? crew : c)) : [...detail.crews, crew];
+  return { ...detail, crews, missingCrews: b.manpower.length ? detail.missingCrews.filter((c) => c.companyId !== companyId) : detail.missingCrews };
+}
+
+/** The day as the person expects it: the server's copy with their changes not saved yet laid over it. */
+function dayWithPending(detail: LogDetail, projectId: string, entries: OutboxEntry[]): LogDetail {
+  // A change the server refused is not shown as done; the day's outbox note offers Retry / Discard.
+  const mine = entries.filter((e) => isLogData(e.data) && e.data.projectId === projectId && e.data.date === detail.date && e.state !== "failed");
+  return mine.reduce((d, e) => applyLogChange(d, e.data as LogData), detail);
+}
+
+/** The day's changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function useLogOutbox(projectId?: string, date?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isLogData(e.data) && e.data.projectId === projectId && e.data.date === date), [entries, projectId, date]);
 }
 
 /** Photos for the day's log go through the app's photo queue (functions/photos `add`, linked to the log). */

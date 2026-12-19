@@ -10,13 +10,14 @@ async function test(name, fn) {
 const expect = (c, m) => { if (!c) throw new Error(m); };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-class Refused extends Error {}
+class Refused extends Error { constructor(message, code) { super(message); this.code = code; } }
 function make() {
   let n = 0;
   const net = { up: true };
   const box = createOutbox({
     isRefusal: (e) => e instanceof Refused,
     describe: (e) => (e instanceof Refused ? e.message : "NO_CONNECTION"),
+    code: (e) => (e instanceof Refused ? e.code : undefined),
     online: () => net.up,
     newId: () => `e${++n}`
   });
@@ -102,6 +103,27 @@ await test("Retry sends a failed change again", async () => {
   const again = await box.retry(first.id);
   expect(again === "saved" && tries === 2, `retried: ${again} ${tries}`);
   expect(box.entries().length === 0, "gone after the retry");
+});
+
+await test("a refusal keeps the server's code, and a Retry clears it", async () => {
+  const { box } = make();
+  let tries = 0;
+  const g = gate();
+  const first = box.enqueue({ target: "a", scope: "p", label: "1", data: 1 }, { send: () => { tries += 1; if (tries === 1) throw new Refused("Someone changed it.", "CONFLICT"); return g.p; } });
+  await first.done.catch(() => undefined);
+  expect(box.entries()[0].code === "CONFLICT", `code kept: ${box.entries()[0].code}`);
+  const again = box.retry(first.id);
+  await tick();
+  expect(box.entries()[0].state === "sending" && box.entries()[0].code === undefined, "code cleared while it goes again");
+  g.resolve("saved");
+  expect(await again === "saved", "saved on the retry");
+});
+
+await test("a dropped line has no code", async () => {
+  const { box } = make();
+  const e = box.enqueue({ target: "a", scope: "p", label: "1", data: 1 }, { send: async () => { throw new TypeError("Failed to fetch"); } });
+  await e.done.catch(() => undefined);
+  expect(box.entries()[0].state === "failed" && box.entries()[0].code === undefined, "no code");
 });
 
 await test("Discard and Retry do nothing to a change that hasn't failed", async () => {

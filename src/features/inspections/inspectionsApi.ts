@@ -3,8 +3,11 @@
 // is read and written through the inspections Function (functions/inspections), which decides who
 // sees what: the PM, superintendent and DC see every inspection, a subcontractor their own company's,
 // the owner signed-off ones only. Every change answers the fresh detail, which goes into the cache.
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { enqueue, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
 import { projectCan } from "../../lib/permissions";
 import type { Place } from "../../lib/places";
@@ -125,12 +128,106 @@ export function useInspectionList(projectId?: string) {
 }
 
 export function useInspection(projectId?: string, inspectionId?: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: oneKey(projectId, inspectionId),
     queryFn: () => call<InspDetail>({ action: "get", projectId, inspectionId }),
     enabled: Boolean(projectId && inspectionId && FUNCTIONS.inspections)
   });
+  // A change of the details still in the outbox is shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? inspWithPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error, dataUpdatedAt: query.dataUpdatedAt, refetch: query.refetch };
 }
+
+// ---------- instant saves: the app's outbox (R2 · A3, part 5) ----------
+// Starting an inspection and changing its details go into the outbox (lib/outbox.ts): the form closes
+// at once and the outbox sends the change in the background. A started inspection opens by itself as
+// soon as the server has made it, if the person is still on the list. Answers were already sent in the
+// background (useAnswerQueue). Changing the checks, sign-off, re-inspection and void wait for the server.
+
+type InspCreateData = { kind: "inspCreate"; projectId: string; where?: string };
+type InspEditData = { kind: "inspEdit"; projectId: string; inspectionId: string; changes: EditChanges };
+const isInspCreate = (d: unknown): d is InspCreateData => (d as InspCreateData | undefined)?.kind === "inspCreate";
+const isInspEdit = (d: unknown): d is InspEditData => (d as InspEditData | undefined)?.kind === "inspEdit";
+
+// The inspection the server made a moment ago, for the list that is on screen to open.
+let started: { projectId: string; id: string; number: string; at: number } | null = null;
+const startedListeners = new Set<() => void>();
+
+/** Starts an inspection in the background. The request id is the outbox id, so a retry never makes two. */
+export function startInspection(queryClient: QueryClient, projectId: string, input: CreateInput, label: string, where?: string) {
+  const data: InspCreateData = { kind: "inspCreate", projectId, where };
+  return enqueue<InspDetail, InspCreateData>(
+    { id: input.clientRequestId, target: `inspCreate:${input.clientRequestId}`, scope: projectId, label, kind: "inspCreate", data },
+    {
+      send: () => call<InspDetail>({ action: "create", ...input, projectId }),
+      onSaved: (detail) => {
+        queryClient.setQueryData(oneKey(projectId, detail.inspection.id), detail);
+        void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+        started = { projectId, id: detail.inspection.id, number: detail.inspection.number, at: Date.now() };
+        for (const l of startedListeners) l();
+      }
+    }
+  );
+}
+
+/**
+ * For the inspections list (desktop and phone): `open` is called with an inspection this person
+ * started a moment ago, once the server has made it, while the list is on screen.
+ */
+export function useOpenStarted(projectId: string | undefined, open: (id: string, number: string) => void) {
+  const openRef = useRef(open);
+  openRef.current = open;
+  useEffect(() => {
+    const take = () => {
+      if (!started || started.projectId !== projectId || Date.now() - started.at > 120_000) return;
+      const s = started;
+      started = null;
+      openRef.current(s.id, s.number);
+    };
+    startedListeners.add(take);
+    return () => {
+      startedListeners.delete(take);
+    };
+  }, [projectId]);
+}
+
+/** A change of the details (title, place, company, trade), shown at once and sent in the background. */
+export function sendInspectionEdit(queryClient: QueryClient, projectId: string, insp: Pick<Inspection, "id" | "number" | "title">, changes: EditChanges) {
+  const data: InspEditData = { kind: "inspEdit", projectId, inspectionId: insp.id, changes };
+  return enqueue<InspDetail, InspEditData>(
+    { target: `inspection:${insp.id}`, scope: projectId, label: `${insp.number} · ${insp.title}`, kind: "edit", data },
+    {
+      send: () => call<InspDetail>({ action: "edit", inspectionId: insp.id, changes, projectId }),
+      onSaved: (detail) => {
+        queryClient.setQueryData(oneKey(projectId, detail.inspection.id), detail);
+        void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+      },
+      onFailed: () => void queryClient.invalidateQueries({ queryKey: oneKey(projectId, insp.id) })
+    }
+  );
+}
+
+/** The inspection with the person's unsaved detail changes laid over it (the place's path and the company's name follow with the server's answer). */
+function inspWithPending(detail: InspDetail, entries: OutboxEntry[]): InspDetail {
+  const mine = entries.filter((e) => isInspEdit(e.data) && e.data.inspectionId === detail.inspection.id && e.state !== "failed");
+  if (!mine.length) return detail;
+  return { ...detail, inspection: mine.reduce((i, e) => ({ ...i, ...(e.data as InspEditData).changes }), detail.inspection) };
+}
+
+/** One inspection's changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function useInspectionOutbox(projectId?: string, inspectionId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isInspEdit(e.data) && e.data.projectId === projectId && e.data.inspectionId === inspectionId), [entries, projectId, inspectionId]);
+}
+
+/** Inspections of this project being started, newest first. */
+export function useInspectionCreates(projectId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isInspCreate(e.data) && e.data.projectId === projectId).reverse(), [entries, projectId]);
+}
+/** Where an inspection being started will be (for its row above the list). */
+export const inspCreateWhere = (e: OutboxEntry) => (isInspCreate(e.data) ? e.data.where : undefined);
 
 type ActionBody =
   | ({ action: "create" } & CreateInput)

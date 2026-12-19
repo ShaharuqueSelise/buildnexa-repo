@@ -2,6 +2,10 @@
 // because only the Function can check the person's project role against each folder's rules.
 // Every change answers with the fresh listing, which replaces the cached one.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { enqueue, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { MAX_FILE_BYTES, put } from "../files/files";
 import type { NewAttachment, UploadSlot } from "../files/files";
@@ -43,7 +47,7 @@ export type DocRow = {
   url?: string;
 };
 
-export type DocFolder = { ItemId: string; key: string; name: string; viewRoles: string[]; uploadRoles: string[]; canUpload: boolean };
+export type DocFolder = { /** A new folder still in the outbox (A3): shown, but nothing can go into it yet. */ sending?: boolean; ItemId: string; key: string; name: string; viewRoles: string[]; uploadRoles: string[]; canUpload: boolean };
 
 export type DocListing = {
   role: string;
@@ -73,11 +77,69 @@ const key = (projectId?: string) => ["documents", projectId ?? ""];
 const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.documents, body);
 
 export function useDocuments(projectId?: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: key(projectId),
     queryFn: () => call<DocListing>({ action: "list", projectId }),
     enabled: Boolean(projectId && FUNCTIONS.documents)
   });
+  // Renames, moves and new folders still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? listingWithPending(query.data, projectId, outbox) : query.data), [query.data, projectId, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
+}
+
+// ---------- instant saves: the app's outbox (R2 · A3, part 5) ----------
+// A rename, a move and a new folder go into the outbox (lib/outbox.ts): the listing shows them at
+// once and the outbox sends them in the background, in order per project. Uploads, versions, the
+// trash and who sees a folder wait for the server.
+
+export type InstantDocBody =
+  | { action: "rename"; documentId: string; name: string }
+  | { action: "move"; documentId: string; folderId: string }
+  | { action: "createFolder"; name: string; viewRoles: string[]; uploadRoles: string[] };
+type DocData = { kind: "docAction"; projectId: string; body: InstantDocBody };
+const isDoc = (d: unknown): d is DocData => (d as DocData | undefined)?.kind === "docAction";
+
+/** A rename, a move or a new folder: shown at once, sent in the background. `label` is the file's or folder's name. */
+export function sendDoc(queryClient: QueryClient, projectId: string, label: string, body: InstantDocBody, onSaved?: (r: ActionResult) => void) {
+  const data: DocData = { kind: "docAction", projectId, body };
+  return enqueue<ActionResult, DocData>(
+    { target: `documents:${projectId}`, scope: projectId, label, kind: body.action === "createFolder" ? "docFolder" : body.action === "move" ? "docMove" : "docRename", data },
+    {
+      send: () => call<ActionResult>({ ...body, projectId }),
+      onSaved: (listing) => {
+        queryClient.setQueryData(key(projectId), listing);
+        onSaved?.(listing);
+      },
+      // Someone else changed it meanwhile, or it is gone: show the current state under the failed change.
+      onFailed: () => void queryClient.invalidateQueries({ queryKey: key(projectId) })
+    }
+  );
+}
+
+const withEnding = (name: string, old: string) => {
+  const ext = extOf(old);
+  return !ext || name.toLowerCase().endsWith(`.${ext}`) ? name : `${name}.${ext}`;
+};
+
+function listingWithPending(listing: DocListing, projectId: string | undefined, entries: OutboxEntry[]): DocListing {
+  const mine = entries.filter((e) => isDoc(e.data) && e.data.projectId === projectId && e.state !== "failed");
+  if (!mine.length) return listing;
+  let { folders, documents } = listing;
+  for (const e of mine) {
+    const b = (e.data as DocData).body;
+    // The file's ending is kept (the Function adds it back when the new name comes without it).
+    if (b.action === "rename") documents = documents.map((d) => (d.ItemId === b.documentId ? { ...d, name: withEnding(b.name, d.name) } : d));
+    else if (b.action === "move") documents = documents.map((d) => (d.ItemId === b.documentId ? { ...d, folderId: b.folderId } : d));
+    else if (!folders.some((f) => f.name === b.name)) folders = [...folders, { ItemId: e.id, key: "", name: b.name, viewRoles: b.viewRoles, uploadRoles: b.uploadRoles, canUpload: false, sending: true }];
+  }
+  return { ...listing, folders, documents };
+}
+
+/** This project's document changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function useDocOutbox(projectId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isDoc(e.data) && e.data.projectId === projectId), [entries, projectId]);
 }
 
 type ActionBody =

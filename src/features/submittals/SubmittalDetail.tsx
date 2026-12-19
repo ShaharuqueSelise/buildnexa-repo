@@ -23,7 +23,9 @@ import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
 import type { MentionPerson } from "../punch/Mentions";
 import type { PickedFile } from "../files/Attachments";
 import type { NewAttachment } from "../files/files";
-import { SUBMITTAL_DECISIONS, submittalUploadLinks, useSubmittal, useSubmittalAction, useSubmittalList } from "./submittalsApi";
+import { SUBMITTAL_DECISIONS, sendSubmittal, submittalUploadLinks, useSubmittal, useSubmittalAction, useSubmittalList, useSubmittalOutbox } from "./submittalsApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { OutboxNote, SendingMark } from "../../shared/m/OutboxNote";
 import type { SubmittalDecision, SubmittalDetail, SubmittalRow, SubmittalStep } from "./submittalsApi";
 import { DECISION_TONE, SubDue, SubmittalFormDialog, ViewPill, errorText, fmtDateTime, isOpenStep, roleName } from "./submittalsUi";
 import type { Ctx, T } from "./submittalsUi";
@@ -81,7 +83,12 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
   const [commentFiles, setCommentFiles] = useState<PickedFile[]>([]);
   const [commentUploading, setCommentUploading] = useState(false);
 
-  const busy = action.isPending;
+  const queryClient = useQueryClient();
+  // This submittal's edits and comments still on their way to the server (A3). While one is going,
+  // the next step of the review chain waits for it (it carries the version the step needs).
+  const pendingHere = useSubmittalOutbox(project.ItemId, s.ItemId);
+  const waiting = action.isPending;
+  const busy = waiting || pendingHere.some((e) => e.state !== "failed");
   const rev = s.revision;
   const mine = s.ballInCourtUserId === myUserId;
 
@@ -143,8 +150,11 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
     if (commentUploading) { toast(t("files.wait"), "warn"); return; }
     if (!comment.trim()) return;
     const mentionUserIds = mentionIds(comment, mentioned);
-    const d = await run("comment", { action: "comment", submittalId: s.ItemId, body: comment.trim(), attachments: commentFiles.length ? (commentFiles as NewAttachment[]) : undefined, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined }, () => t("sub.toast.commented"));
-    if (d) { setComment(""); setMentioned([]); setCommentFiles([]); }
+    // Shown in the thread at once and sent in the background (A3).
+    sendSubmittal(queryClient, project.ItemId, s,
+      { action: "comment", submittalId: s.ItemId, body: comment.trim(), attachments: commentFiles.length ? (commentFiles as NewAttachment[]) : undefined, mentionUserIds: mentionUserIds.length ? mentionUserIds : undefined },
+      { author: { userId: myUserId, name: team.find((m) => m.userId === myUserId)?.displayName ?? "" }, mentions: mentioned.filter((p) => mentionUserIds.includes(p.userId)).map((p) => ({ userId: p.userId, displayName: p.displayName })) });
+    setComment(""); setMentioned([]); setCommentFiles([]);
   }
 
   // ---------- the review chain ----------
@@ -292,15 +302,16 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
             {s.overdue ? <Badge tone="red">{t("sub.kpi.overdue")}</Badge> : null}
             {s.submitLate ? <Badge tone="red">{t("sub.kpi.late")}</Badge> : null}
             <Badge tone="teal">{t(`sub.type.${s.type}` as TranslationKey)}</Badge>
+            <SendingMark entries={pendingHere} />
           </div>
           <h1>{s.title}</h1>
           <span className="m-muted m-small"><span className="m-mono">{s.specSection}</span>{s.specSectionTitle ? ` ${s.specSectionTitle}` : ""} · {s.responsibleCompanyName}</span>
         </div>
         <div className="m-row m-row-wrap">
-          {can.distribute ? <Button variant="secondary" icon={<Users size={15} />} onClick={() => setDialog("distribute")}>{t("sub.distribute")}</Button> : null}
+          {can.distribute ? <Button variant="secondary" icon={<Users size={15} />} disabled={busy} onClick={() => setDialog("distribute")}>{t("sub.distribute")}</Button> : null}
           {can.edit ? <Button variant="secondary" icon={<Pencil size={15} />} onClick={() => setDialog("edit")} disabled={!list.data}>{t("sub.edit")}</Button> : null}
           {can.edit || can.distribute ? <Button variant="secondary" icon={<Printer size={15} />} disabled title={t("sub.transmittalLater")}>{t("sub.transmittal")} <ReleaseTag release="R2" /></Button> : null}
-          {can.void ? <Button variant="danger" icon={<Ban size={15} />} onClick={() => setDialog("void")}>{t("sub.void")}</Button> : null}
+          {can.void ? <Button variant="danger" icon={<Ban size={15} />} disabled={busy} onClick={() => setDialog("void")}>{t("sub.void")}</Button> : null}
         </div>
       </div>
 
@@ -361,21 +372,22 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
             {comments.length ? (
               <div className="m-thread">
                 {comments.map((c) => (
-                  <div key={c.ItemId} className="m-msg">
-                    <div className="m-row" style={{ justifyContent: "space-between" }}><PersonChip name={c.authorName} /><span className="m-muted m-small">{fmtDateTime(c.postedAt)}</span></div>
+                  <div key={c.ItemId} className={cx("m-msg", c.outbox === "sending" && "is-sending", c.outbox === "failed" && "is-failed")}>
+                    <div className="m-row" style={{ justifyContent: "space-between" }}><PersonChip name={c.authorName} />{c.outbox === "failed" ? <span className="m-small m-due-over">{t("outbox.notSavedMark")}</span> : c.outbox ? <span className="m-small m-muted">{t("outbox.sendingMark")}</span> : <span className="m-muted m-small">{fmtDateTime(c.postedAt)}</span>}</div>
                     <p className="m-subs-msg-text"><MentionText body={c.body} mentions={c.mentions ?? []} /></p>
                     <AttachmentList items={c.attachments} links={links} />
                   </div>
                 ))}
               </div>
             ) : null}
+            <OutboxNote entries={pendingHere} />
             {can.comment ? (
               <div className="m-subs-composer" style={{ marginTop: comments.length ? 12 : 0 }}>
-                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={data.people ?? []} placeholder={t("sub.commentPh")} disabled={busy} />
+                <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={data.people ?? []} placeholder={t("sub.commentPh")} disabled={waiting} />
                 <AttachmentPicker value={commentFiles} onChange={setCommentFiles} requestLinks={uploadLinks} onBusyChange={setCommentUploading} toast={toast} compact />
                 <div className="m-row m-row-wrap">
                   <span style={{ flex: 1 }} />
-                  <Button small icon={spin("comment", <Send size={13} />)} onClick={postComment} disabled={busy || commentUploading || !comment.trim()}>{t("sub.commentPost")}</Button>
+                  <Button small icon={spin("comment", <Send size={13} />)} onClick={postComment} disabled={waiting || commentUploading || !comment.trim()}>{t("sub.commentPost")}</Button>
                 </div>
               </div>
             ) : <div style={{ marginTop: comments.length ? 12 : 0 }}><Note>{s.status === "void" ? t("sub.commentVoid") : t("sub.commentViewOnly")}</Note></div>}

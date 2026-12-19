@@ -10,6 +10,10 @@
 // hands out file links and records history. Every change answers with the RFI's full detail, which
 // goes straight into the cache, so the screen updates without a second call.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { enqueue, useOutbox } from "../../lib/outbox";
+import type { OutboxEntry } from "../../lib/outbox";
 import { blocksClient } from "../../lib/blocks/client";
 import { FUNCTIONS, callFunction } from "../../lib/blocks/functions";
 import { projectCan } from "../../lib/permissions";
@@ -67,6 +71,8 @@ export type RfiRow = {
 };
 
 export type RfiResponseRow = {
+  /** Still in the outbox (A3): not saved yet, or refused. */
+  outbox?: "sending" | "failed";
   ItemId: string;
   body: string;
   authorUserId: string;
@@ -217,7 +223,7 @@ export function useRfiList(projectId?: string) {
   const direct = isStaff && Boolean(myRole) && projectCan(myRole, "rfi.view") && projectCan(myRole, "rfi.see_cost") && projectCan(myRole, "rfi.see_internal");
   // Staff wait for the workspace read (the fast one) before choosing a path, so the choice is final.
   const ready = Boolean(projectId && FUNCTIONS.rfis) && roles !== undefined && (!isStaff || ws.isFetched);
-  return useQuery({
+  const query = useQuery({
     queryKey: listKey(projectId),
     queryFn: () =>
       direct && projectId && myRole
@@ -225,16 +231,34 @@ export function useRfiList(projectId?: string) {
         : call<RfiList>({ action: "list", projectId }),
     enabled: ready
   });
+  // Edits still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? listWithPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
 }
 
 export function useRfi(projectId?: string, rfiId?: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: detailKey(projectId, rfiId),
     queryFn: () => call<RfiDetail>({ action: "get", projectId, rfiId }),
     enabled: Boolean(projectId && rfiId && FUNCTIONS.rfis),
     retry: false,
     // File links last an hour (storage download expiry): read the RFI again before they run out.
     refetchInterval: 40 * 60_000
+  });
+  // Changes still in the outbox are shown as made (A3).
+  const outbox = useOutbox();
+  const data = useMemo(() => (query.data ? detailWithPending(query.data, outbox) : query.data), [query.data, outbox]);
+  return { data, isLoading: query.isLoading, isError: query.isError, error: query.error };
+}
+
+/** The RFI's detail into both caches: its own, and its row at the top of the list. */
+function putDetail(queryClient: QueryClient, projectId: string | undefined, detail: RfiDetail) {
+  queryClient.setQueryData(detailKey(projectId, detail.rfi.ItemId), detail);
+  queryClient.setQueryData<RfiList>(listKey(projectId), (old) => {
+    if (!old) return old;
+    const others = old.rfis.filter((r) => r.ItemId !== detail.rfi.ItemId);
+    return { ...old, rfis: [detail.rfi, ...others] };
   });
 }
 
@@ -270,12 +294,7 @@ export function useRfiAction(projectId?: string) {
       if (detail.impactRevisionId && FUNCTIONS.drawings) {
         void callFunction(FUNCTIONS.drawings, { action: "askHolders", projectId, revisionId: detail.impactRevisionId }).catch(() => undefined);
       }
-      queryClient.setQueryData(detailKey(projectId, detail.rfi.ItemId), detail);
-      queryClient.setQueryData<RfiList>(listKey(projectId), (old) => {
-        if (!old) return old;
-        const others = old.rfis.filter((r) => r.ItemId !== detail.rfi.ItemId);
-        return { ...old, rfis: [detail.rfi, ...others] };
-      });
+      putDetail(queryClient, projectId, detail);
     },
     onError: (_error, body) => {
       // Someone else changed it meanwhile (STATE_CHANGED) or it is gone: show the current state.
@@ -283,6 +302,103 @@ export function useRfiAction(projectId?: string) {
       void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
     }
   });
+}
+
+// ---------- instant saves: the app's outbox (R2 · A3, part 4) ----------
+// A new RFI (draft or sent), an edit and a plain response go into the outbox (lib/outbox.ts): the
+// screens show them at once and the outbox sends them in the background, in order per RFI. Sending
+// a draft later, the official answer, an answer with a drawing revision, reassign, ask again, close,
+// reopen and void are decisions or hand-overs: they still wait for the server.
+
+type RfiCreateData = { kind: "rfiCreate"; projectId: string; input: RfiInput; submit: boolean };
+/** The everyday changes that are shown at once. */
+export type InstantRfiBody =
+  | { action: "edit"; rfiId: string; changes: Partial<RfiInput> }
+  | { action: "respond"; rfiId: string; body: string; attachments?: NewAttachment[]; mentionUserIds?: string[] };
+/** What the screen shows meanwhile: who wrote the response and whom it names. */
+export type InstantRfiShow = { author?: { userId: string; name: string }; mentions?: { userId: string; displayName: string }[] };
+type RfiActionData = { kind: "rfiAction"; projectId: string; rfiId: string; body: InstantRfiBody; show: InstantRfiShow };
+const isRfiCreate = (d: unknown): d is RfiCreateData => (d as RfiCreateData | undefined)?.kind === "rfiCreate";
+const isRfiAction = (d: unknown): d is RfiActionData => (d as RfiActionData | undefined)?.kind === "rfiAction";
+
+type Created = RfiDetail & { created?: boolean; notified?: RfiNotified };
+
+/** Saves a new RFI in the background. The request id is the outbox id, so a retry never makes two. */
+export function createRfi(queryClient: QueryClient, projectId: string, clientRequestId: string, input: RfiInput, submit: boolean, onSaved?: (detail: Created) => void) {
+  const data: RfiCreateData = { kind: "rfiCreate", projectId, input, submit };
+  return enqueue<Created, RfiCreateData>(
+    { id: clientRequestId, target: `rfiCreate:${clientRequestId}`, scope: projectId, label: input.subject, kind: submit ? "rfiCreate" : "rfiDraft", data },
+    {
+      send: () => call<Created>({ action: "create", projectId, clientRequestId, submit, ...input }),
+      onSaved: (detail) => {
+        putDetail(queryClient, projectId, detail);
+        onSaved?.(detail);
+      }
+    }
+  );
+}
+
+/** An edit or a plain response, shown at once and sent in the background (after any earlier change on the same RFI). */
+export function sendRfi(queryClient: QueryClient, projectId: string, rfi: Pick<RfiRow, "ItemId" | "number" | "subject">, body: InstantRfiBody, show: InstantRfiShow = {}) {
+  const data: RfiActionData = { kind: "rfiAction", projectId, rfiId: rfi.ItemId, body, show };
+  return enqueue<RfiDetail, RfiActionData>(
+    { target: `rfi:${rfi.ItemId}`, scope: projectId, label: rfi.number ? `${rfi.number} · ${rfi.subject}` : rfi.subject, kind: body.action === "respond" ? "rfiRespond" : "edit", data },
+    {
+      send: () => call<RfiDetail>({ ...body, projectId }),
+      onSaved: (detail) => putDetail(queryClient, projectId, detail),
+      onFailed: () => {
+        // Someone else changed it meanwhile, or it is closed: show the current state under the failed change.
+        void queryClient.invalidateQueries({ queryKey: detailKey(projectId, rfi.ItemId) });
+        void queryClient.invalidateQueries({ queryKey: listKey(projectId) });
+      }
+    }
+  );
+}
+
+/** An edit laid over the RFI's row (files and people follow with the server's answer). */
+function applyRfiEdit(rfi: RfiRow, changes: Partial<RfiInput>): RfiRow {
+  const { attachments: _files, costImpactAmount, scheduleImpactDays, ...rest } = changes;
+  return {
+    ...rfi,
+    ...rest,
+    ...(costImpactAmount !== undefined ? { costImpactAmount: costImpactAmount === "" ? undefined : costImpactAmount } : {}),
+    ...(scheduleImpactDays !== undefined ? { scheduleImpactDays: scheduleImpactDays === "" ? undefined : scheduleImpactDays } : {})
+  };
+}
+
+function detailWithPending(detail: RfiDetail, entries: OutboxEntry[]): RfiDetail {
+  const mine = entries.filter((e) => isRfiAction(e.data) && e.data.rfiId === detail.rfi.ItemId);
+  if (!mine.length) return detail;
+  let rfi = detail.rfi;
+  const responses = [...detail.responses];
+  for (const e of mine) {
+    const d = e.data as RfiActionData;
+    if (d.body.action === "respond") {
+      responses.push({ ItemId: e.id, body: d.body.body, authorUserId: d.show.author?.userId ?? "", authorName: d.show.author?.name, postedAt: new Date(e.createdAt).toISOString(), mentions: d.show.mentions ?? [], outbox: e.state === "failed" ? "failed" : "sending" });
+      continue;
+    }
+    // A change the server refused is not shown as done; the RFI's outbox note offers Retry / Discard.
+    if (e.state !== "failed") rfi = applyRfiEdit(rfi, d.body.changes);
+  }
+  return { ...detail, rfi, responses };
+}
+
+function listWithPending(list: RfiList, entries: OutboxEntry[]): RfiList {
+  const edits = entries.filter((e) => isRfiAction(e.data) && e.state !== "failed" && e.data.body.action === "edit");
+  if (!edits.length) return list;
+  return { ...list, rfis: list.rfis.map((row) => edits.reduce((r, e) => { const d = e.data as RfiActionData; return d.rfiId === r.ItemId && d.body.action === "edit" ? applyRfiEdit(r, d.body.changes) : r; }, row)) };
+}
+
+/** One RFI's changes in the outbox (for "Sending…" and the Retry / Discard note). */
+export function useRfiOutbox(projectId?: string, rfiId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isRfiAction(e.data) && e.data.projectId === projectId && e.data.rfiId === rfiId), [entries, projectId, rfiId]);
+}
+
+/** New RFIs of this project still on their way, newest first. */
+export function useRfiCreates(projectId?: string): OutboxEntry[] {
+  const entries = useOutbox();
+  return useMemo(() => entries.filter((e) => isRfiCreate(e.data) && e.data.projectId === projectId).reverse(), [entries, projectId]);
 }
 
 /** Upload links for files on a new RFI (no rfiId) or on an RFI the person may edit or answer. */

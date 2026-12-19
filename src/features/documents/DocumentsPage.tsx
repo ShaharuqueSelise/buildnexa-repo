@@ -11,7 +11,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import {
-  Clock, Download, Eye, FileDown, Folder, FolderInput, FolderOpen, FolderPlus, Loader2, Lock, Pencil, RotateCcw, ShieldCheck,
+  Clock, CloudUpload, Download, Eye, FileDown, Folder, FolderInput, FolderOpen, FolderPlus, Loader2, Lock, Pencil, RotateCcw, ShieldCheck,
   Trash, Undo2, Upload
 } from "lucide-react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
@@ -26,7 +26,9 @@ import { useProjects } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { fileSize } from "../files/files";
 import type { NewAttachment } from "../files/files";
-import { DOC_EXTENSIONS, docLink, docRefusal, extOf, uploadDocs, useDocAction, useDocuments } from "./documentsApi";
+import { DOC_EXTENSIONS, docLink, docRefusal, extOf, sendDoc, uploadDocs, useDocAction, useDocOutbox, useDocuments } from "./documentsApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { OutboxNote, SendingMark } from "../../shared/m/OutboxNote";
 import { FileViewer, saveUrlAs } from "../files/FileViewer";
 import type { DocFolder, DocListing, DocRow, DocVersion } from "./documentsApi";
 import "./DocumentsPage.css";
@@ -147,6 +149,9 @@ type Pending = { key: string; name: string; progress: number };
 function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: string; projectNumber: string; toast: Toast; t: T }) {
   const list = useDocuments(projectId);
   const action = useDocAction(projectId);
+  const queryClient = useQueryClient();
+  // Renames, moves and new folders still on their way to the server (A3).
+  const outbox = useDocOutbox(projectId);
   const [folder, setFolder] = useState<string>(ALL);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<{ key: "name" | "updated" | "size"; dir: 1 | -1 }>({ key: "updated", dir: -1 });
@@ -244,7 +249,7 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
       const doc = data.documents.find((d) => d.ItemId === docId);
       if (!doc || !target || target.ItemId === doc.folderId) return;
       if (!target.canUpload) { toast(fmt(t("doc.cantUploadHere"), { folder: target.name }), "warn"); return; }
-      void run({ action: "move", documentId: doc.ItemId, folderId: target.ItemId }, fmt(t("doc.moved"), { name: doc.name, folder: target.name }));
+      sendDoc(queryClient, projectId, doc.name, { action: "move", documentId: doc.ItemId, folderId: target.ItemId });
       return;
     }
     void upload(Array.from(e.dataTransfer.files), target);
@@ -293,7 +298,7 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
         actions={<>
           <Button variant="secondary" icon={<FileDown size={15} />} onClick={exportCsv} disabled={rows.length === 0} title={fmt(t("doc.csvTitle"), { count: rows.length })}>{t("doc.exportCsv")}</Button>
           <span className="m-doc-edit">
-            <Button icon={<Upload size={15} />} disabled={!canUploadHere || busy} onClick={() => fileInput.current?.click()} title={canUploadHere ? fmt(t("doc.uploadInto"), { folder: current?.name ?? "" }) : inFolder ? fmt(t("doc.cantUploadHere"), { folder: current?.name ?? "" }) : t("doc.openFolderFirst")}>{t("doc.upload")}</Button>
+            <Button icon={<Upload size={15} />} disabled={!canUploadHere || busy} onClick={() => fileInput.current?.click()} title={canUploadHere ? fmt(t("doc.uploadInto"), { folder: current?.name ?? "" }) : current?.sending ? t("doc.folderSending") : inFolder ? fmt(t("doc.cantUploadHere"), { folder: current?.name ?? "" }) : t("doc.openFolderFirst")}>{t("doc.upload")}</Button>
           </span>
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => { void upload(Array.from(e.target.files ?? []), current); e.target.value = ""; }} />
         </>}
@@ -306,7 +311,7 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
           {node(ALL, t("doc.allFiles"), <FolderOpen size={16} />, live.length)}
           {data.folders.map((f) =>
             node(f.ItemId, f.name, <Folder size={16} />, live.filter((d) => d.folderId === f.ItemId).length,
-              restricted(f) ? <Lock size={12} aria-label={t("doc.restricted")} /> : undefined, true))}
+              f.sending ? <CloudUpload size={12} aria-label={t("outbox.sendingMark")} /> : restricted(f) ? <Lock size={12} aria-label={t("doc.restricted")} /> : undefined, !f.sending))}
           {can.manage ? node(TRASH, t("doc.trash"), <Trash size={16} />, trashed.length) : null}
           {can.manage ? <span className="m-doc-edit"><Button variant="ghost" small icon={<FolderPlus size={14} />} onClick={() => setDlg({ k: "folder" })}>{t("doc.newFolder")}</Button></span> : null}
           {data.hiddenFolders > 0 ? <span className="m-small m-muted" style={{ padding: "6px 8px" }}>{fmt(t(data.hiddenFolders === 1 ? "doc.hiddenOne" : "doc.hiddenMany"), { count: data.hiddenFolders })}</span> : null}
@@ -318,6 +323,7 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
               {title}
               {current && restricted(current) ? <Badge tone="amber" title={t("doc.seenBy")}><Lock size={11} /> {current.viewRoles.map((r) => roleShort(t, r)).join(", ")}</Badge> : null}
               {current ? <Badge tone="gray" title={t("doc.uploadedBy")}><Upload size={11} /> {[...MANAGERS, ...current.uploadRoles].map((r) => roleShort(t, r)).join(", ")}</Badge> : null}
+              <SendingMark entries={outbox} />
             </h2>
             <span style={{ flex: 1 }} />
             {current && can.folderAccess ? <span className="m-doc-edit"><Button variant="secondary" small icon={<ShieldCheck size={14} />} onClick={() => setDlg({ k: "access", folder: current })}>{t("doc.access")}</Button></span> : null}
@@ -325,6 +331,7 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
           <div className="m-toolbar">
             <SearchInput value={q} onChange={setQ} placeholder={t("doc.search")} />
           </div>
+          <OutboxNote entries={outbox} />
 
           {inTrash ? (
             <Note tone="warn">{t("doc.trashNote")}</Note>
@@ -339,7 +346,7 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
               <span>
                 {canUploadHere
                   ? <>{fmt(t("doc.dropHere"), { folder: current?.name ?? "" })} <span className="m-link">{t("doc.browse")}</span>. {t("doc.dropHint")}</>
-                  : current ? fmt(t("doc.cantUploadHere"), { folder: current.name }) : t("doc.dropPickFolder")}
+                  : current?.sending ? t("doc.folderSending") : current ? fmt(t("doc.cantUploadHere"), { folder: current.name }) : t("doc.dropPickFolder")}
               </span>
               <input type="file" multiple disabled={!canUploadHere || busy} onChange={(e) => { void upload(Array.from(e.target.files ?? []), current); e.target.value = ""; }} />
             </label>
@@ -410,9 +417,14 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
 
       {dlg?.k === "folder" ? (
         <FolderDialog t={t} title={t("doc.newFolder")} existing={data.folders.map((f) => f.name)} busy={action.isPending} onClose={() => setDlg(null)}
-          onSave={async (name, viewRoles, uploadRoles) => {
-            const r = await run({ action: "createFolder", name, viewRoles, uploadRoles }, fmt(t("doc.folderCreated"), { name }));
-            if (r) { setDlg(null); if (r.folderId) setFolder(r.folderId); }
+          onSave={(name, viewRoles, uploadRoles) => {
+            // Shown in the folder list at once (A3); files can go in as soon as the server has made it.
+            const { id } = sendDoc(queryClient, projectId, name, { action: "createFolder", name, viewRoles, uploadRoles }, (r) => {
+              toast(fmt(t("doc.folderCreated"), { name }));
+              if (r.folderId) setFolder((now) => (now === id ? r.folderId! : now));
+            });
+            setFolder(id);
+            setDlg(null);
           }} />
       ) : null}
       {dlg?.k === "access" ? (
@@ -423,15 +435,15 @@ function DocumentsView({ projectId, projectNumber, toast, t }: { projectId: stri
           }} />
       ) : null}
       {dlg?.k === "rename" ? (
-        <RenameDialog t={t} doc={dlg.doc} busy={action.isPending} onClose={() => setDlg(null)} onSave={async (name) => {
-          const r = await run({ action: "rename", documentId: dlg.doc.ItemId, name }, t("doc.renamed"));
-          if (r) setDlg(null);
+        <RenameDialog t={t} doc={dlg.doc} busy={action.isPending} onClose={() => setDlg(null)} onSave={(name) => {
+          sendDoc(queryClient, projectId, name, { action: "rename", documentId: dlg.doc.ItemId, name });
+          setDlg(null);
         }} />
       ) : null}
       {dlg?.k === "move" ? (
-        <MoveDialog t={t} doc={dlg.doc} folders={data.folders.filter((f) => f.canUpload)} busy={action.isPending} onClose={() => setDlg(null)} onMove={async (to) => {
-          const r = await run({ action: "move", documentId: dlg.doc.ItemId, folderId: to }, fmt(t("doc.moved"), { name: dlg.doc.name, folder: folderName(to) }));
-          if (r) setDlg(null);
+        <MoveDialog t={t} doc={dlg.doc} folders={data.folders.filter((f) => f.canUpload)} busy={action.isPending} onClose={() => setDlg(null)} onMove={(to) => {
+          sendDoc(queryClient, projectId, dlg.doc.name, { action: "move", documentId: dlg.doc.ItemId, folderId: to });
+          setDlg(null);
         }} />
       ) : null}
       {dlg?.k === "view" && viewDoc ? (

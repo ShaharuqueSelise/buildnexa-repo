@@ -9,7 +9,9 @@ import { useState } from "react";
 import { Badge, Note, Segmented, Select, cx, fmt } from "../../shared/m/ui";
 import { SkCardList } from "../../shared/m/Skeleton";
 import { PlacePicker } from "../../shared/m/PlacePicker";
-import { INSP_NOTE_MAX, mayViewInspections, newRequestId, refusalText, sectionsOf, useInspection, useInspectionAction, useInspectionList } from "../inspections/inspectionsApi";
+import { INSP_NOTE_MAX, inspCreateWhere, mayViewInspections, newRequestId, refusalText, sectionsOf, startInspection, useInspection, useInspectionAction, useInspectionCreates, useInspectionList, useOpenStarted } from "../inspections/inspectionsApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { PendingCreates } from "../../shared/m/OutboxNote";
 import type { InspStatus, InspSummary } from "../inspections/inspectionsApi";
 import { LineRow, Progress, countsOfLines, statusKey, statusTone, useAnswerQueue, useInspectionPdf, useLineExtras } from "../inspections/InspectionsPage";
 import { fmtShortDate } from "../projects/ProjectsPage";
@@ -46,6 +48,9 @@ export function InspListScreen({ ctx }: { ctx: Ctx }) {
   const list = useInspectionList(project.ItemId);
   // Until the person picks a tab: "Open", or "Signed off" when nothing is open (an owner only ever sees signed-off ones).
   const [picked, setFilter] = useState<InspStatus | null>(null);
+  // Inspections started a moment ago and still on their way to the server (A3); each opens by itself once it is made.
+  const creating = useInspectionCreates(project.ItemId);
+  useOpenStarted(project.ItemId, (id, number) => { ctx.toast(fmt(t("insp.fld.started"), { number })); ctx.open({ kind: "insp", id }); });
   const bar = <AppBar title={t("insp.title")} sub={project.name} onBack={ctx.back} backLabel={t("fld.back")} />;
   if (!list.data) {
     return <>{bar}<div className="fld-body">{list.isError ? <Note tone="warn">{refusalText(list.error, t("fld.couldNotLoad"))}</Note> : <SkCardList count={3} className="fld-card" label={t("shell.loading")} />}</div></>;
@@ -61,6 +66,7 @@ export function InspListScreen({ ctx }: { ctx: Ctx }) {
         <div className="fld-seg">
           <Segmented<InspStatus> value={filter} onChange={setFilter} options={statuses.map((s) => ({ key: s, label: `${t(statusKey(s))} · ${data.inspections.filter((i) => i.status === s).length}` }))} />
         </div>
+        <PendingCreates entries={creating} sub={inspCreateWhere} />
         {rows.length ? (
           <div className="fld-list">
             {rows.map((i) => (
@@ -89,7 +95,7 @@ export function InspListScreen({ ctx }: { ctx: Ctx }) {
 export function InspNewScreen({ ctx }: { ctx: Ctx }) {
   const { t, project } = ctx;
   const list = useInspectionList(project.ItemId);
-  const act = useInspectionAction(project.ItemId);
+  const queryClient = useQueryClient();
   const [requestId] = useState(newRequestId);
   const [templateId, setTemplateId] = useState("");
   const [placeCode, setPlaceCode] = useState("");
@@ -108,10 +114,12 @@ export function InspNewScreen({ ctx }: { ctx: Ctx }) {
   const template = data.templates.find((tp) => tp.id === templateId);
   const start = () => {
     if (!template) return;
-    act.mutate({ action: "create", clientRequestId: requestId, templateId: template.id, placeCode: placeCode || undefined, location: location.trim() || undefined, companyId: companyId || undefined }, {
-      onSuccess: (d) => { ctx.toast(fmt(t("insp.fld.started"), { number: d.inspection.number })); ctx.replace({ kind: "insp", id: d.inspection.id }); },
-      onError: (e) => ctx.toast(refusalText(e, t("common.error")), "warn")
-    });
+    // Started in the background (A3): back to the list at once, which opens the inspection when the server has made it.
+    const company = data.companies.find((c) => c.companyId === companyId)?.companyName;
+    startInspection(queryClient, project.ItemId,
+      { clientRequestId: requestId, templateId: template.id, placeCode: placeCode || undefined, location: location.trim() || undefined, companyId: companyId || undefined },
+      template.name, [location.trim(), company].filter(Boolean).join(" · ") || undefined);
+    ctx.replace({ kind: "inspections" });
   };
   return (
     <>
@@ -136,7 +144,7 @@ export function InspNewScreen({ ctx }: { ctx: Ctx }) {
               <Select className="fld-input" value={companyId} onChange={setCompanyId} placeholder={t("insp.noCompany")} options={[{ value: "", label: t("insp.noCompany") }, ...data.companies.map((c) => ({ value: c.companyId, label: c.companyName }))]} />
             ) : null}
             <div className="fld-actions">
-              <button type="button" className="fld-big fld-primary" disabled={act.isPending} onClick={start}><ClipboardList size={20} /> {act.isPending ? t("insp.fld.starting") : t("insp.start")}</button>
+              <button type="button" className="fld-big fld-primary" onClick={start}><ClipboardList size={20} /> {t("insp.start")}</button>
             </div>
           </div>
         ) : null}

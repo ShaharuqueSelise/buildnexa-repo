@@ -15,7 +15,8 @@ import {
 import { useProjects } from "../projects/projectsApi";
 import { fmtShortDate } from "../projects/ProjectsPage";
 import { SkTable, SkeletonPage } from "../../shared/m/Skeleton";
-import { SUBMITTAL_OPEN, useSubmittalList, viewOf } from "./submittalsApi";
+import { SUBMITTAL_OPEN, subCreateCompany, useSubmittalCreates, useSubmittalList, viewOf } from "./submittalsApi";
+import { PendingCreates } from "../../shared/m/OutboxNote";
 import { SubDue, SubmittalFormDialog, VIEWS, ViewPill, errorText, isOpenStep } from "./submittalsUi";
 import type { Ctx } from "./submittalsUi";
 import { SubmittalDetailView } from "./SubmittalDetail";
@@ -60,6 +61,8 @@ export function SubmittalsPage({ onNavigate, params = [] }: Nav) {
 function Register({ ctx }: { ctx: Ctx }) {
   const { t, project, myUserId, today, onNavigate } = ctx;
   const list = useSubmittalList(project.ItemId);
+  // New submittals saved a moment ago and still on their way to the server (A3).
+  const creating = useSubmittalCreates(project.ItemId);
   const [view, setView] = useState("");
   const [spec, setSpec] = useState("");
   const [company, setCompany] = useState("");
@@ -183,9 +186,11 @@ function Register({ ctx }: { ctx: Ctx }) {
         {filtersOn ? <Button variant="ghost" small onClick={clear}>{t("rfi.clearFilters")}</Button> : null}
       </div>
 
+      <PendingCreates entries={creating} sub={subCreateCompany} />
       {list.isLoading ? (
         <SkTable label={t("common.loading")} />
       ) : filtered.length === 0 ? (
+        creating.length && !rows.length ? null :
         <Panel>
           <Empty icon={<FileStack size={28} />} title={rows.length ? t("sub.noMatch") : t("sub.none")}>
             {rows.length ? t("sub.noMatchText") : canCreate ? t("sub.noneText") : seesAll ? t("sub.noneReadOnly") : t("sub.noneSub")}
@@ -233,7 +238,7 @@ function Register({ ctx }: { ctx: Ctx }) {
       <p className="m-muted m-small m-row" style={{ marginTop: 4 }}><Layers size={13} /> {t("sub.packagesLater")} <ReleaseTag release="R2" /></p>
 
       {showNew && list.data ? (
-        <SubmittalFormDialog ctx={ctx} list={list.data} onClose={() => setShowNew(false)} onDone={(id) => { setShowNew(false); onNavigate(`/submittals/${id}`); }} />
+        <SubmittalFormDialog ctx={ctx} list={list.data} onClose={() => setShowNew(false)} onDone={(id) => { setShowNew(false); onNavigate(`/submittals/${id}`); }} onQueued={() => setShowNew(false)} />
       ) : null}
     </>
   );

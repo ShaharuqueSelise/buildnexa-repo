@@ -13,7 +13,8 @@ import { Badge, Button, Dialog, Field, Note, Select, cx, fmt } from "../../share
 import type { Tone, ToastTone } from "../../shared/m/ui";
 import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
-import { SUBMITTAL_TYPES, submitByOf, useSubmittalAction, viewOf } from "./submittalsApi";
+import { SUBMITTAL_TYPES, createSubmittal, sendSubmittal, submitByOf, useSubmittalAction, viewOf } from "./submittalsApi";
+import { useQueryClient } from "@tanstack/react-query";
 import type { SubmittalInput, SubmittalList, SubmittalRow, SubmittalType, SubmittalView } from "./submittalsApi";
 
 export type T = (key: TranslationKey) => string;
@@ -76,11 +77,14 @@ type Form = Omit<SubmittalInput, "leadTimeDays" | "gcReviewDays" | "designReview
  * The subcontractor can only change before the first submission; a new design reviewer (or contact)
  * gets the ball, and the Function tells them.
  */
-export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
+export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone, onQueued }: {
   ctx: Ctx; list: SubmittalList; initial?: SubmittalRow; onClose: () => void; onDone: (id: string) => void;
+  /** The register's form: a new submittal is saved in the background and the form closes at once (A3). */
+  onQueued?: () => void;
 }) {
   const { t, project, today, toast } = ctx;
   const action = useSubmittalAction(project.ItemId);
+  const queryClient = useQueryClient();
   const [requestId] = useState(newRequestId);
   const [tried, setTried] = useState(false);
   const [sending, setSending] = useState(true);
@@ -167,9 +171,17 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
             .map((k) => [k, next[k]])
         ) as Partial<SubmittalInput>;
         if (!Object.keys(changes).length) { onClose(); return; }
-        const d = await action.mutateAsync({ action: "edit", submittalId: initial.ItemId, version: initial.version, changes });
-        toast(fmt(t("sub.toast.edited"), { number: d.submittal.number }));
-        onDone(d.submittal.ItemId);
+        // Shown at once and sent in the background (A3).
+        sendSubmittal(queryClient, project.ItemId, initial, { action: "edit", submittalId: initial.ItemId, version: initial.version, changes });
+        onDone(initial.ItemId);
+        return;
+      }
+      if (onQueued) {
+        const body = { ...input(), ...(v.responsibleUserId ? {} : { responsibleUserId: undefined }), ...(v.gcReviewerUserId ? {} : { gcReviewerUserId: undefined }) };
+        const company = list.companies.find((c) => c.companyId === v.responsibleCompanyId)?.companyName;
+        createSubmittal(queryClient, project.ItemId, requestId, body, send, company, (d) =>
+          toast(send ? fmt(t("sub.toast.sent"), { number: d.submittal.number, company: d.submittal.responsibleCompanyName ?? "" }) : fmt(t("sub.toast.draft"), { number: d.submittal.number })));
+        onQueued();
         return;
       }
       const d = await action.mutateAsync({ action: "create", clientRequestId: requestId, send, ...input(), ...(v.responsibleUserId ? {} : { responsibleUserId: undefined }), ...(v.gcReviewerUserId ? {} : { gcReviewerUserId: undefined }) });

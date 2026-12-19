@@ -20,6 +20,7 @@ export const newRequestId = () => (globalThis.crypto?.randomUUID ? globalThis.cr
 const outbox = createOutbox({
   isRefusal: (error) => error instanceof FunctionRefused,
   describe: (error) => (error instanceof FunctionRefused ? error.message : "NO_CONNECTION"),
+  code: (error) => (error instanceof FunctionRefused ? error.code : undefined),
   online: () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
   newId: newRequestId
 });
@@ -28,6 +29,13 @@ export const enqueue = outbox.enqueue;
 export const retry = outbox.retry;
 export const discard = outbox.discard;
 export const outboxEntries = outbox.entries;
+
+// The record changed on the server while this change was on its way (someone else saved it, or it
+// moved to another state). The same change can never go through, so the screen offers Discard only:
+// the person looks at the reloaded record and makes the change again.
+const RECORD_CHANGED = new Set(["CONFLICT", "STATE_CHANGED", "CHANGED"]);
+/** False for a failed change that sending again cannot save. */
+export const canRetry = (e: OutboxEntry) => !RECORD_CHANGED.has(e.code ?? "");
 
 /** All entries; screens filter by scope, target or data. */
 export function useOutbox(): OutboxEntry[] {

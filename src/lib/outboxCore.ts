@@ -22,6 +22,8 @@ export type OutboxEntry<D = unknown> = {
   state: OutboxState;
   /** The reason it failed, in words a person can read. */
   error?: string;
+  /** The server's code for a refusal ("CONFLICT"), when it gave one. */
+  code?: string;
   createdAt: number;
   /** The module's own description of the change, used to show it before it is saved. */
   data: D;
@@ -42,6 +44,8 @@ export type OutboxOptions = {
   isRefusal: (error: unknown) => boolean;
   /** The words shown for a failure. */
   describe: (error: unknown) => string;
+  /** The server's code for a refusal, if it has one. */
+  code?: (error: unknown) => string | undefined;
   /** False while the device has no signal. */
   online: () => boolean;
   newId: () => string;
@@ -85,7 +89,7 @@ export function createOutbox(options: OutboxOptions) {
   async function sendOne(id: string) {
     const job = jobs.get(id);
     if (!job) return;
-    set(id, { state: "sending", error: undefined });
+    set(id, { state: "sending", error: undefined, code: undefined });
     try {
       const result = await job.send();
       try {
@@ -102,7 +106,7 @@ export function createOutbox(options: OutboxOptions) {
         set(id, { state: "waiting" });
         return;
       }
-      set(id, { state: "failed", error: options.describe(error) });
+      set(id, { state: "failed", error: options.describe(error), code: options.code?.(error) });
       job.onFailed?.(error);
       const w = waiters.get(id);
       waiters.delete(id);
@@ -133,7 +137,7 @@ export function createOutbox(options: OutboxOptions) {
       const e = entries.find((x) => x.id === id);
       if (!e || e.state !== "failed") return Promise.resolve(undefined);
       const done = wait<R>(id);
-      set(id, { state: "waiting", error: undefined });
+      set(id, { state: "waiting", error: undefined, code: undefined });
       pump();
       return done.catch(() => undefined);
     },

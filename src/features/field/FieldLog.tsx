@@ -16,7 +16,9 @@ import { SkCardList } from "../../shared/m/Skeleton";
 import { PlacePicker, placeLabel } from "../../shared/m/PlacePicker";
 import { placesOfProject } from "../projects/projectsApi";
 import { photoRefusal } from "../photos/photosApi";
-import { addLogPhotos, refusalText, totalsOf, unansweredLines, useLogAction, useLogDay, useLogPhotoQueue } from "../dailyLogs/dailyLogsApi";
+import { addLogPhotos, refusalText, sendLog, totalsOf, unansweredLines, useLogAction, useLogDay, useLogOutbox, useLogPhotoQueue } from "../dailyLogs/dailyLogsApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { OutboxNote, SendingMark } from "../../shared/m/OutboxNote";
 import type { Crew, CrewCompany, LogDetail, LogView, ManpowerRow, RowSectionKey } from "../dailyLogs/dailyLogsApi";
 import { COND_ICON, REMIND_EVERY_MS, rowLine } from "../dailyLogs/DailyLogsPage";
 import { VoiceLogDialog } from "../dailyLogs/VoiceLogDialog";
@@ -64,6 +66,8 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
   const { t, project, today } = ctx;
   const day = useLogDay(project.ItemId, today);
   const action = useLogAction(project.ItemId, today);
+  // Crews saved a moment ago and still on their way to the server (A3).
+  const pending = useLogOutbox(project.ItemId, today);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const d = day.data;
@@ -93,6 +97,7 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
     <>
       {bar}
       <div className="fld-body">
+        {pending.length ? <div className="fld-outbox"><SendingMark entries={pending} /><OutboxNote entries={pending} /></div> : null}
         <WeatherCard t={t} log={log} />
 
         {draft && d.can.editSections ? (
@@ -138,7 +143,7 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
               <span className="fld-muted">{t("dlog.submitNote")}</span>
               <div className="fld-two">
                 <button type="button" className="fld-big fld-secondary fld-big-sm" disabled={busy} onClick={() => setConfirming(false)}>{t("common.cancel")}</button>
-                <button type="button" className="fld-big fld-primary fld-big-sm" disabled={busy || openLines.length > 0}
+                <button type="button" className="fld-big fld-primary fld-big-sm" disabled={busy || pending.length > 0 || openLines.length > 0}
                   onClick={() => run({ action: "submit" }, fmt(t("dlog.submitted"), { date: fmtDay(today) }), () => setConfirming(false))}>
                   {busy ? <Loader2 size={18} className="spin" /> : <Lock size={18} />} {t("dlog.submitLock")}
                 </button>
@@ -146,7 +151,7 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
             </div>
           ) : (
             <div className="fld-actions">
-              <button type="button" className="fld-big fld-secondary" disabled={busy || log.date > d.today} onClick={() => setConfirming(true)}><Send size={20} /> {t("dlog.submit")}</button>
+              <button type="button" className="fld-big fld-secondary" disabled={busy || pending.length > 0 || log.date > d.today} title={pending.length ? t("dlog.submitAfterSending") : undefined} onClick={() => setConfirming(true)}><Send size={20} /> {t("dlog.submit")}</button>
             </div>
           )
         ) : null}
@@ -377,7 +382,7 @@ export function CrewScreen({ ctx, companyId }: { ctx: Ctx; companyId: string }) 
 
 function CrewForm({ ctx, d, company, crew, bar }: { ctx: Ctx; d: LogDetail; company: CrewCompany; crew?: Crew; bar: (title: ReactNode) => ReactNode }) {
   const { t, project, today } = ctx;
-  const action = useLogAction(project.ItemId, today);
+  const queryClient = useQueryClient();
   const places = placesOfProject(project);
   // The version the screen opened with: if someone saved in between, the Function refuses and says so.
   const [version] = useState(crew?.version);
@@ -388,10 +393,9 @@ function CrewForm({ ctx, d, company, crew, bar }: { ctx: Ctx; d: LogDetail; comp
   const total = totalsOf(rows.map(fromDraft));
   const save = () => {
     const manpower = rows.map(fromDraft).filter((r) => r.headcount > 0 || r.trade || r.workDone);
-    action.mutate({ action: "saveCrew", companyId: company.companyId, manpower, notes: notes.trim(), version }, {
-      onSuccess: () => { ctx.toast(fmt(t("dlog.crewSaved"), { company: company.companyName })); ctx.back(); },
-      onError: (e) => ctx.toast(refusalText(e, t("common.error")), "warn")
-    });
+    // Shown at once on the Log tab and sent in the background (A3); a refusal shows there with Retry / Discard.
+    sendLog(queryClient, project.ItemId, today, `${t("dlog.title")} · ${fmtDay(today)}`, { action: "saveCrew", companyId: company.companyId, manpower, notes: notes.trim(), version }, company.companyName);
+    ctx.back();
   };
 
   return (
@@ -425,8 +429,8 @@ function CrewForm({ ctx, d, company, crew, bar }: { ctx: Ctx; d: LogDetail; comp
         {editable ? (
           <div className="fld-actions">
             <span className="fld-muted fld-center">{crewText(t, total)}</span>
-            <button type="button" className="fld-big fld-primary" disabled={action.isPending} onClick={save}>
-              {action.isPending ? <Loader2 size={20} className="spin" /> : <CheckCircle2 size={20} />} {t("fld.saveCrew")}
+            <button type="button" className="fld-big fld-primary" onClick={save}>
+              <CheckCircle2 size={20} /> {t("fld.saveCrew")}
             </button>
           </div>
         ) : null}

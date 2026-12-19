@@ -35,7 +35,9 @@ import { MentionBox, MentionText, mentionIds } from "../punch/Mentions";
 import type { MentionPerson } from "../punch/Mentions";
 import type { PickedFile } from "../files/Attachments";
 import type { NewAttachment } from "../files/files";
-import { rfiUploadLinks, useRfi, useRfiAction, useRfiList } from "./rfisApi";
+import { createRfi, rfiUploadLinks, sendRfi, useRfi, useRfiAction, useRfiCreates, useRfiList, useRfiOutbox } from "./rfisApi";
+import { useQueryClient } from "@tanstack/react-query";
+import { OutboxNote, PendingCreates, SendingMark } from "../../shared/m/OutboxNote";
 import type { Impact, RfiDetail, RfiInput, RfiPin, RfiRevision, RfiRow, RfiStatus } from "./rfisApi";
 import { DecideRevisionDialog, RevisionAttach, RevisionChips, RevisionRows, revisionReady, usePublishForRfi, waitingNote } from "./RfiRevisions";
 import type { AttachedRevision } from "./RfiRevisions";
@@ -186,6 +188,8 @@ function RfiListView({ ctx }: { ctx: Ctx }) {
   const [createdByMe, setCreatedByMe] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "number", dir: -1 });
   const [showNew, setShowNew] = useState(false);
+  // New RFIs saved a moment ago and still on their way to the server (A3).
+  const creating = useRfiCreates(project.ItemId);
 
   const rfis = useMemo(() => list.data?.rfis ?? [], [list.data]);
   const showCost = list.data?.seesCost ?? false;
@@ -302,9 +306,11 @@ function RfiListView({ ctx }: { ctx: Ctx }) {
         {filtersOn ? <Button variant="ghost" small onClick={clear}>{t("rfi.clearFilters")}</Button> : null}
       </div>
 
+      <PendingCreates entries={creating} />
       {list.isLoading ? (
         <SkTable label={t("common.loading")} />
       ) : filtered.length === 0 ? (
+        creating.length && !rfis.length ? null :
         <Panel>
           <Empty icon={<MessageSquare size={28} />} title={rfis.length ? t("rfi.noMatch") : t("rfi.none")}>
             {rfis.length ? t("rfi.noMatchText") : canCreate ? t("rfi.noneText") : t("rfi.noneReadOnly")}
@@ -366,6 +372,7 @@ function RfiListView({ ctx }: { ctx: Ctx }) {
           seesInternal={list.data?.seesInternal ?? false}
           onClose={() => setShowNew(false)}
           onDone={(rfiId) => { setShowNew(false); onNavigate(`/rfis/${rfiId}`); }}
+          onQueued={() => setShowNew(false)}
         />
       ) : null}
     </>
@@ -394,8 +401,10 @@ export function makeRfiCtx({ t, ws, project, team, myUserId, myRole, today, toas
   return { t, project, team, myUserId, myRole, today, nameOf, companyOf, toast, onNavigate };
 }
 
-export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, pin, pinLabel, onClose, onDone }: {
+export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, pin, pinLabel, onClose, onDone, onQueued }: {
   ctx: Ctx; seesCost: boolean; seesInternal: boolean; initial?: RfiRow; onClose: () => void; onDone: (rfiId: string, detail?: RfiDetail) => void;
+  /** The list's form: a new RFI is saved in the background and the form closes at once (A3). */
+  onQueued?: () => void;
   /** New RFI from a drawing: starting values and the pin saved with it. */
   prefill?: Partial<RfiInput>; pin?: RfiPin; pinLabel?: string;
 }) {
@@ -404,6 +413,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
   // The default answer time comes from Project settings › Workflow (7 working days if unset).
   const dueDays = Number(project.settings?.rfiDefaultDueWorkingDays) || 7;
   const action = useRfiAction(project.ItemId);
+  const queryClient = useQueryClient();
   const [requestId] = useState(newRequestId);
   const answerers = team.filter((r) => r.role !== "owner-viewer");
   const firstDesigner = answerers.find((r) => r.role === "design-reviewer")?.userId;
@@ -460,11 +470,22 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
     setTried(true);
     if ((submit || mustBeComplete) && missing.length) { toast(fmt(t("rfi.form.missing"), { fields: missing.join(", ") }), "warn"); return; }
     if (v.subject.trim().length < 3) { toast(t("rfi.form.needSubject"), "warn"); return; }
+    // Shown at once and sent in the background (A3): an edit, and a new RFI from the list. A new RFI
+    // from a drawing waits, because its pin is placed with the server's answer.
+    if (initial) {
+      sendRfi(queryClient, project.ItemId, initial, { action: "edit", rfiId: initial.ItemId, changes: payload() });
+      onDone(initial.ItemId);
+      return;
+    }
+    if (onQueued && !pin) {
+      createRfi(queryClient, project.ItemId, requestId, payload(), submit, (detail) =>
+        toast(submit ? fmt(t("rfi.toast.submitted"), { number: detail.rfi.number, name: detail.rfi.ballInCourtName || "" }) : t("rfi.toast.draft")));
+      onQueued();
+      return;
+    }
     try {
-      const detail = initial
-        ? await action.mutateAsync({ action: "edit", rfiId: initial.ItemId, changes: payload() })
-        : await action.mutateAsync({ action: "create", clientRequestId: requestId, submit, ...payload(), ...(pin ? { pin } : {}) });
-      toast(initial ? t("rfi.toast.edited") : submit ? fmt(t("rfi.toast.submitted"), { number: detail.rfi.number, name: detail.rfi.ballInCourtName || "" }) : t("rfi.toast.draft"));
+      const detail = await action.mutateAsync({ action: "create", clientRequestId: requestId, submit, ...payload(), ...(pin ? { pin } : {}) });
+      toast(submit ? fmt(t("rfi.toast.submitted"), { number: detail.rfi.number, name: detail.rfi.ballInCourtName || "" }) : t("rfi.toast.draft"));
       onDone(detail.rfi.ItemId, detail);
     } catch (error) {
       toast(errorText(error, t), "warn");
@@ -581,6 +602,9 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
   const places = placesOfProject(project);
   const detail = useRfi(project.ItemId, rfiId);
   const action = useRfiAction(project.ItemId);
+  const queryClient = useQueryClient();
+  // This RFI's edits and responses still on their way to the server (A3).
+  const pendingHere = useRfiOutbox(project.ItemId, rfiId);
   const [tab, setTab] = useState<"responses" | "history">("responses");
   const [reply, setReply] = useState("");
   const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
@@ -608,10 +632,12 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
     );
   }
 
-  const { rfi, can, responses, history } = detail.data;
+  const { rfi, can, responses, history, files: fileLinks } = detail.data;
   const overdue = isOverdue(rfi, today);
   const ballName = nameOf(rfi.ballInCourtUserId, rfi.ballInCourtName);
   const busy = action.isPending || uploadingRev;
+  // While a change is on its way, the next decision waits for it (it could be refused).
+  const going = pendingHere.some((e) => e.state !== "failed");
   const drawings = detail.data.drawings ?? [];
   const openRev = (rev: RfiRevision) => onNavigate(`/drawings/${encodeURIComponent(rev.sheetId)}?rev=${rev.revisionIndex}`);
   // Who answers a pinned RFI and uploads drawings may send the next revision of the sheet with the answer.
@@ -633,6 +659,16 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
     if (attached && !revisionReady(attached)) { toast(t("rfi.rev.notReady"), "warn"); return; }
     if (!text && (asOfficial || !(replyFiles.length || attached))) return;
     if (replyUploading) { toast(t("files.wait"), "warn"); return; }
+    // A plain response is shown at once and sent in the background (A3). The official answer and an
+    // answer that brings a drawing revision wait for the server.
+    if (!attached && !asOfficial) {
+      const ids = mentionIds(text, mentioned);
+      sendRfi(queryClient, project.ItemId, rfi,
+        { action: "respond", rfiId: rfi.ItemId, body: text, attachments: replyFiles.length ? (replyFiles as NewAttachment[]) : undefined, mentionUserIds: ids.length ? ids : undefined },
+        { author: { userId: myUserId, name: nameOf(myUserId) }, mentions: mentioned.filter((p) => ids.includes(p.userId)).map((p) => ({ userId: p.userId, displayName: p.displayName })) });
+      setReply(""); setMentioned([]); setReplyFiles([]);
+      return;
+    }
     // The revision first (published once: a failed post is retried with the same revision).
     let revisionIds: string[] | undefined;
     if (attached) {
@@ -680,6 +716,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
             {overdue ? <Badge tone="red">{t("rfi.overdue")}</Badge> : null}
             {rfi.priority === "high" ? <Badge tone="red">{t("rfi.priority.high")}</Badge> : null}
             {rfi.discipline ? <Badge tone="teal">{rfi.discipline}</Badge> : null}
+            <SendingMark entries={pendingHere} />
           </div>
           <h1>{rfi.subject}</h1>
           <span className="m-muted m-small">
@@ -711,13 +748,13 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
 
       {anyAction ? (
         <div className="m-toolbar">
-          {can.submit ? <Button icon={<Send size={15} />} disabled={busy} onClick={() => run({ action: "submit", rfiId: rfi.ItemId }, t("rfi.toast.submittedDraft"))}>{t("rfi.action.submit")}</Button> : null}
+          {can.submit ? <Button icon={<Send size={15} />} disabled={busy || going} onClick={() => run({ action: "submit", rfiId: rfi.ItemId }, t("rfi.toast.submittedDraft"))}>{t("rfi.action.submit")}</Button> : null}
           {can.edit ? <Button variant="secondary" icon={<Pencil size={15} />} onClick={() => setDialog("edit")}>{t("rfi.action.edit")}</Button> : null}
-          {can.reassign ? <Button variant="secondary" icon={<UserRoundCog size={15} />} onClick={() => setDialog("reassign")}>{t("rfi.action.reassign")}</Button> : null}
-          {can.askAgain ? <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => setDialog("askAgain")}>{t("rfi.action.askAgain")}</Button> : null}
-          {can.close ? <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={busy} onClick={() => setDialog("close")}>{t("rfi.action.close")}</Button> : null}
+          {can.reassign ? <Button variant="secondary" icon={<UserRoundCog size={15} />} disabled={going} onClick={() => setDialog("reassign")}>{t("rfi.action.reassign")}</Button> : null}
+          {can.askAgain ? <Button variant="secondary" icon={<RotateCcw size={15} />} disabled={going} onClick={() => setDialog("askAgain")}>{t("rfi.action.askAgain")}</Button> : null}
+          {can.close ? <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={busy || going} onClick={() => setDialog("close")}>{t("rfi.action.close")}</Button> : null}
           {can.reopen ? <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => setDialog("reopen")}>{t("rfi.action.reopen")}</Button> : null}
-          {can.void ? <Button variant="danger" icon={<XCircle size={15} />} onClick={() => setDialog("void")}>{t("rfi.action.void")}</Button> : null}
+          {can.void ? <Button variant="danger" icon={<XCircle size={15} />} disabled={going} onClick={() => setDialog("void")}>{t("rfi.action.void")}</Button> : null}
         </div>
       ) : can.respond ? null : (
         <div style={{ marginBottom: 12 }}><Note>{rfi.status === "closed" || rfi.status === "void" ? t("rfi.readOnlyFinal") : t("rfi.readOnly")}</Note></div>
@@ -793,18 +830,18 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                 ) : null}
                 <div className="m-thread">
                   {responses.map((r) => {
-                    const mayMark = !r.isOfficial && (can.markOfficial || (can.markOfficialOwn && r.authorUserId === myUserId));
+                    const mayMark = !r.outbox && !r.isOfficial && (can.markOfficial || (can.markOfficialOwn && r.authorUserId === myUserId));
                     return (
-                      <div key={r.ItemId} className={cx("m-msg", r.isOfficial && "m-msg-official")}>
+                      <div key={r.ItemId} className={cx("m-msg", r.isOfficial && "m-msg-official", r.outbox === "sending" && "is-sending", r.outbox === "failed" && "is-failed")}>
                         <div className="m-rfis-msg-head">
                           <PersonChip name={nameOf(r.authorUserId, r.authorName)} sub={companyOf(r.authorUserId)} />
                           <span className="m-row">
                             {r.isOfficial ? <Badge tone="green"><Star size={11} /> {t("rfi.official")}</Badge> : null}
-                            <span className="m-muted m-small">{fmtDateTime(r.postedAt)}</span>
+                            {r.outbox === "failed" ? <span className="m-small m-due-over">{t("outbox.notSavedMark")}</span> : r.outbox ? <span className="m-small m-muted">{t("outbox.sendingMark")}</span> : <span className="m-muted m-small">{fmtDateTime(r.postedAt)}</span>}
                           </span>
                         </div>
                         {r.body ? <p className="m-rfis-msg-text"><MentionText body={r.body} mentions={r.mentions ?? []} /></p> : null}
-                        <AttachmentList items={r.attachments} links={detail.data.files} />
+                        <AttachmentList items={r.attachments} links={fileLinks} />
                         <RevisionChips t={t} ids={r.revisionIds} drawings={drawings} onOpen={openRev} />
                         {mayMark ? (
                           <div className="m-row" style={{ marginTop: 8 }}>
@@ -818,6 +855,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                     );
                   })}
                 </div>
+                <OutboxNote entries={pendingHere} />
                 {can.respond ? (
                   <div className="m-rfis-composer">
                     <MentionBox t={t} value={reply} onChange={setReply} picked={mentioned} onPick={setMentioned} people={detail.data.people ?? []} disabled={busy}
