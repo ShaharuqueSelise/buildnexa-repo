@@ -119,6 +119,16 @@ const PROJECT_PERMISSIONS = {
   "change_order.create": [PM],
   "change_order.approve": [PM], // within thresholds, never their own (comes with change orders)
   "change_order.approve_assigned": [OWNER],
+  // Meetings and tasks (docs/R2_MEETINGS_PLAN.md, decisions M1-M7): the contractor's team writes and
+  // issues minutes and sees all of them; everyone else sees issued minutes they attended or got a
+  // task from, and the tasks that are theirs or their company's.
+  "meeting.view": [PM, SUPT, DC],
+  "meeting.view_involved": [SUB, DESIGN, OWNER],
+  "meeting.run": [PM, SUPT, DC],
+  "task.view": [PM, SUPT, DC],
+  "task.view_own": [SUB, DESIGN, OWNER],
+  "task.create": [PM, SUPT, DC],
+  "task.complete_assigned": ALL,
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],

@@ -1,0 +1,127 @@
+{
+  "schemaName": "Task",
+  "collectionName": "Tasks",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "number",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "seq",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "version",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "clientRequestId",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "title",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "details",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "assigneeUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "assigneeCompanyId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "assigneeName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "assigneeCompanyName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "dueDate",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "status",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "meetingId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "meetingNumber",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "doneByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "doneByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "doneNote",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "doneAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "lastChange",
+      "type": "LastChange",
+      "isArray": false
+    }
+  ]
+}

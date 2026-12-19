@@ -89,6 +89,10 @@ const dtos = {
   // between two revisions, as fractions 0..1 of the page (origin top left, like pins).
   ChangeArea: [f("x", "Float"), f("y", "Float"), f("w", "Float"), f("h", "Float")],
   // One priced line of a change order (08-change-orders.md): the cost code it moves money on.
+  // Meetings (docs/R2_MEETINGS_PLAN.md): who was there, and one agreed action. An action becomes a
+  // Task when the minutes are issued (taskId, taskNumber); `source` is the sentence it came from.
+  MeetingAttendee: [...id("userId"), ...str("name", "companyName")],
+  MeetingAction: [...str("id", "title", "details"), ...id("ownerUserId"), ...str("ownerName", "dueDate", "source"), ...id("taskId"), ...str("taskNumber")],
   ChangeOrderLine: [...id("costCodeId"), ...str("costCode", "description"), f("amount", "Float")],
   // One version of a document (newest last). A restored version points at the same file.
   DocVersion: [
@@ -606,6 +610,42 @@ const entities = {
     f("amount", "Float"),
     ...date("appliedAt")
   ],
+  // Meeting minutes (docs/R2_MEETINGS_PLAN.md): a draft the contractor's team writes (by hand or from
+  // an AI draft of pasted notes), then issues. Issued minutes are a record and aren't edited.
+  // notesB64: the pasted notes or transcript, UTF-8 as base64 (the firewall drops some plain text).
+  Meeting: [
+    ...PROJECT,
+    ...str("number"), // MTG-004
+    ...int("seq", "version"),
+    ...str("clientRequestId", "title", "heldOn", "location"), // heldOn: yyyy-MM-dd
+    f("attendees", "MeetingAttendee", true),
+    ...str("guests", "notesB64", "summary"),
+    f("decisions", "String", true),
+    f("actions", "MeetingAction", true),
+    f("openQuestions", "String", true),
+    ...str("status"), // draft | issued | void
+    ...bool("aiDrafted"),
+    ...id("createdByUserId", "issuedByUserId"),
+    ...str("createdByName", "issuedByName"),
+    ...date("createdAt", "issuedAt"),
+    f("lastChange", "LastChange")
+  ],
+  // A task: one thing one person owes by a date, from a meeting or on its own.
+  Task: [
+    ...PROJECT,
+    ...str("number"), // TSK-012
+    ...int("seq", "version"),
+    ...str("clientRequestId", "title", "details"),
+    ...id("assigneeUserId", "assigneeCompanyId"),
+    ...str("assigneeName", "assigneeCompanyName", "dueDate"), // dueDate: yyyy-MM-dd or empty
+    ...str("status"), // open | done | void
+    ...id("meetingId"),
+    ...str("meetingNumber"),
+    ...id("createdByUserId", "doneByUserId"),
+    ...str("createdByName", "doneByName", "doneNote"),
+    ...date("createdAt", "doneAt"),
+    f("lastChange", "LastChange")
+  ],
   // A change order: priced lines per cost code, sent to one approver (the owner for an owner
   // change, the PM for an internal one), approved or rejected with a comment. The change event of
   // the full design is folded in as `origin` + `rfiId` for this basic version.
@@ -796,7 +836,11 @@ const access = {
   Budget: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   BudgetLine: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   BudgetLineChange: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  ChangeOrder: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
+  ChangeOrder: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Meetings and tasks: only through the meetings Function (who sees which minutes and tasks is
+  // decided per record there).
+  Meeting: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  Task: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
 };
 
 const security = [];

@@ -33,6 +33,8 @@ import { ReportsPage } from "../../features/reports/ReportsPage";
 import { BudgetPage } from "../../features/budget/BudgetPage";
 import { ChangeOrdersPage } from "../../features/changeOrders/ChangeOrdersPage";
 import { InspectionsPage } from "../../features/inspections/InspectionsPage";
+import { MeetingsPage } from "../../features/meetings/MeetingsPage";
+import { TasksPage } from "../../features/meetings/TasksPage";
 import { setCurrentProject } from "../../features/projects/projectsApi";
 import { navItemFor } from "../layout/navItems";
 
@@ -52,6 +54,8 @@ const protectedRoutes: Record<string, ComponentType<PageProps>> = {
   "/photos": PhotosPage,
   "/punch": PunchPage,
   "/inspections": InspectionsPage,
+  "/meetings": MeetingsPage,
+  "/tasks": TasksPage,
   "/daily-logs": DailyLogsPage,
   "/documents": DocumentsPage,
   "/inbox": InboxPage,
@@ -71,7 +75,7 @@ const protectedRoutes: Record<string, ComponentType<PageProps>> = {
 };
 
 // Pages that also open one record by id: /rfis/<id> renders the /rfis page with params ["<id>"].
-const ROUTES_WITH_ID = new Set(["/rfis", "/submittals", "/photos", "/drawings", "/punch", "/daily-logs", "/change-orders", "/inspections", "/budget"]);
+const ROUTES_WITH_ID = new Set(["/rfis", "/submittals", "/photos", "/drawings", "/punch", "/daily-logs", "/change-orders", "/inspections", "/budget", "/meetings"]);
 
 function matchRoute(path: string): { base: string; params: string[] } {
   if (protectedRoutes[path]) return { base: path, params: [] };

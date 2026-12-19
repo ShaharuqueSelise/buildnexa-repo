@@ -1,0 +1,40 @@
+/* Meetings and tasks (Release 2, E1). Prefix: m-mt-. */
+.m-mt-head { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin-bottom: 16px; }
+.m-mt-head h1 { align-items: center; display: flex; flex-wrap: wrap; font-size: 22px; gap: 10px; margin: 4px 0; }
+.m-mt-head h1 .m-mono { font-size: 20px; }
+.m-mt-back { align-items: center; background: none; border: 0; color: hsl(var(--muted-foreground)); cursor: pointer; display: inline-flex; font: inherit; font-size: 13px; gap: 4px; padding: 0; }
+.m-mt-back:hover { color: hsl(var(--foreground)); }
+.m-mt-gap { margin-bottom: 16px; }
+.m-mt-between { justify-content: space-between; }
+.m-mt-late { color: hsl(var(--m-red-fg)); font-weight: 600; }
+.m-mt-done td { opacity: .6; }
+.m-mt-clip { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-mt-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-mt-notes { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; min-height: 160px; resize: vertical; }
+
+.m-mt-lines { display: grid; gap: 8px; }
+.m-mt-line { align-items: center; display: grid; gap: 8px; grid-template-columns: 24px minmax(0, 1fr) 32px; }
+.m-mt-line-no { color: hsl(var(--muted-foreground)); font-family: var(--font-mono); font-size: 12px; text-align: right; }
+
+.m-mt-actions { display: grid; gap: 10px; }
+.m-mt-action { border: 1px solid hsl(var(--rule)); border-radius: 10px; padding: 10px; }
+.m-mt-action-warn { border-color: hsl(var(--m-red-fg) / .55); }
+.m-mt-action-row { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(170px, 230px) 168px 32px; }
+.m-mt-action-note { font-size: 12px; margin-top: 6px; overflow-wrap: anywhere; }
+
+.m-mt-people { display: grid; gap: 6px 14px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.m-mt-list { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+.m-mt-numbered { padding-left: 22px; }
+
+@media (max-width: 880px) {
+  .m-mt-action-row { grid-template-columns: minmax(0, 1fr) 32px; }
+  .m-mt-action-row > :nth-child(1) { grid-column: 1; grid-row: 1; }
+  .m-mt-action-row > :nth-child(4) { grid-column: 2; grid-row: 1; }
+  .m-mt-action-row > :nth-child(2), .m-mt-action-row > :nth-child(3) { grid-column: 1 / -1; }
+  .m-mt-clip { max-width: 240px; }
+}
+
+/* Up to four tiles stay on one row instead of leaving an empty slot (phones keep the 2 × 2 grid). */
+@media (min-width: 641px) { .m-mt-kpis { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); } }
+/* Record numbers (TSK-001, MTG-001) never break across lines. */
+.m-table .m-mono { white-space: nowrap; }

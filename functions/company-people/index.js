@@ -129,11 +129,11 @@ function client(ctx, token) {
         at: new Date().toISOString(),
         fromStatus: entry.fromStatus,
         toStatus: entry.toStatus,
-        reason: entry.reason,
+        reason: firewallSafe(entry.reason),
         changedFields: entry.changedFields,
         beforeJson: entry.before === undefined ? undefined : JSON.stringify(entry.before),
         afterJson: entry.after === undefined ? undefined : JSON.stringify(entry.after),
-        summary: entry.summary,
+        summary: firewallSafe(entry.summary),
         source: "app"
       });
     } catch {
@@ -219,8 +219,8 @@ function client(ctx, token) {
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
-      subjectDataContext: { Subject: subject },
-      bodyDataContext: { ...brand, ...data }
+      subjectDataContext: { Subject: firewallSafe(subject) },
+      bodyDataContext: Object.fromEntries(Object.entries({ ...brand, ...data }).map(([k, v]) => [k, /Url$/.test(k) ? v : firewallSafe(v)]))
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -369,6 +369,17 @@ const fileCount = (n) => (n ? ` · ${n} file${n === 1 ? "" : "s"}` : "");
 // language fallback, and the app is English only).
 const NOTIFIER_CONFIGURATION = "cpm-inbox";
 const MAIL_TEMPLATE = "BuildnexaNotice";
+
+// The firewall in front of Blocks (docs/BLOCKS_GATEWAY_NESTED_ID_403.md) refuses a request whose
+// text has a closing bracket followed by an opening one, such as "Meeting 14 (test) (1 decision)"
+// or "(test)" (19 Dec); quotes in between don't help. Measured 2026-12-20 with signed-out probes. A
+// comma between the brackets, and typographic quotes in place of straight ones, read the same and
+// pass. Used on the free text of emails and history lines, which carry people's titles.
+function firewallSafe(value) {
+  if (typeof value !== "string" || !/[)\]][\s"'\u201d\u2019]*\(/.test(value)) return value;
+  const s = value.replace(/"([^"\n]*)"/g, "\u201c$1\u201d").replace(/"/g, "\u201d").replace(/'/g, "\u2019");
+  return s.replace(/([)\]])([\s\u201d\u2019]*)\(/g, (_, close, between) => `${close}${between.trim()}, (`);
+}
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
@@ -435,7 +446,9 @@ const SEQUENCES = {
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
   changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
-  inspection: { prefix: "INS", targetSchema: "Inspection" }
+  inspection: { prefix: "INS", targetSchema: "Inspection" },
+  meeting: { prefix: "MTG", targetSchema: "Meeting" },
+  task: { prefix: "TSK", targetSchema: "Task" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -675,6 +688,16 @@ const PROJECT_PERMISSIONS = {
   "change_order.create": [PM],
   "change_order.approve": [PM], // within thresholds, never their own (comes with change orders)
   "change_order.approve_assigned": [OWNER],
+  // Meetings and tasks (docs/R2_MEETINGS_PLAN.md, decisions M1-M7): the contractor's team writes and
+  // issues minutes and sees all of them; everyone else sees issued minutes they attended or got a
+  // task from, and the tasks that are theirs or their company's.
+  "meeting.view": [PM, SUPT, DC],
+  "meeting.view_involved": [SUB, DESIGN, OWNER],
+  "meeting.run": [PM, SUPT, DC],
+  "task.view": [PM, SUPT, DC],
+  "task.view_own": [SUB, DESIGN, OWNER],
+  "task.create": [PM, SUPT, DC],
+  "task.complete_assigned": ALL,
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],

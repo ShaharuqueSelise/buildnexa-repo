@@ -1,0 +1,52 @@
+{
+  "schemaName": "MeetingAction",
+  "collectionName": "MeetingActions",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "id",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "title",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "details",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "ownerUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "ownerName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "dueDate",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "source",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "taskId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "taskNumber",
+      "type": "String",
+      "isArray": false
+    }
+  ]
+}
