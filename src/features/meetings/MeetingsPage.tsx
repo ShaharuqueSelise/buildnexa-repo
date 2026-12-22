@@ -14,7 +14,9 @@ import { uiLocale } from "../../lib/region";
 import { useProjects } from "../projects/projectsApi";
 import type { ProjectRow } from "../projects/projectsApi";
 import { fmtDate } from "../projects/ProjectsPage";
-import { MAX_NOTES_CHARS, fromBase64, meetingsReady, refusalText, toBase64, useDiscardMeeting, useMeeting, useMeetingAction, useMeetingList } from "./meetingsApi";
+import { MAX_NOTES_CHARS, fromBase64, meetingUploadLinks, meetingsReady, refusalText, toBase64, useDiscardMeeting, useMeeting, useMeetingAction, useMeetingList } from "./meetingsApi";
+import { AttachmentList, AttachmentPicker } from "../files/Attachments";
+import type { PickedFile } from "../files/Attachments";
 import type { MeetingDetail, MeetingList, MeetingPerson, MeetingRow, TaskRow } from "./meetingsApi";
 import { AI_NOTES_LIMIT, MinutesError, draftMinutes, minutesAiReady } from "./meetingsAi";
 import { DueDate, TaskDialog, TaskStatus, toldText } from "./tasksUi";
@@ -169,6 +171,9 @@ function MinutesEditor({ project, list, existing, onNavigate }: { project: Proje
   const [questions, setQuestions] = useState<string[]>(existing?.openQuestions ?? []);
   const [actions, setActions] = useState<ActionDraft[]>(() => (existing?.actions ?? []).map((a) => ({ key: newKey(), id: a.id, title: a.title, details: a.details, ownerUserId: a.ownerUserId, ownerGuess: "", dueDate: a.dueDate, source: a.source })));
   const [aiDrafted, setAiDrafted] = useState(existing?.aiDrafted ?? false);
+  const [files, setFiles] = useState<PickedFile[]>(existing?.attachments ?? []);
+  const [uploading, setUploading] = useState(false);
+  const uploadLinks = useMemo(() => meetingUploadLinks(project.ItemId), [project.ItemId]);
   const [version, setVersion] = useState(existing?.version);
   const [meetingId, setMeetingId] = useState(existing?.ItemId);
   const [number, setNumber] = useState(existing?.number);
@@ -210,6 +215,7 @@ function MinutesEditor({ project, list, existing, onNavigate }: { project: Proje
     actions: cleanActions.map((a) => ({ id: a.id || undefined, title: a.title.trim(), details: a.details.trim(), ownerUserId: a.ownerUserId, dueDate: a.dueDate, source: a.source })),
     openQuestions: cleanQuestions,
     aiDrafted,
+    attachments: files,
     issue
   });
   const save = (issue: boolean) => {
@@ -226,6 +232,7 @@ function MinutesEditor({ project, list, existing, onNavigate }: { project: Proje
         toast(fmt(t("mtg.savedDraft"), { number: d.meeting.number }));
         setVersion(d.meeting.version);
         setNumber(d.meeting.number);
+        if (d.meeting.attachments) setFiles(d.meeting.attachments);
         if (!meetingId) {
           setMeetingId(d.meeting.ItemId);
           onNavigate(`/meetings/${d.meeting.ItemId}`);
@@ -267,7 +274,7 @@ function MinutesEditor({ project, list, existing, onNavigate }: { project: Proje
     const others = attendees.filter((u) => u !== list.myUserId && !owners.has(u));
     return { owners: owners.size, others: others.length };
   }, [cleanActions, attendees, list.myUserId]);
-  const busy = act.isPending || discard.isPending || ai.busy;
+  const busy = act.isPending || discard.isPending || ai.busy || uploading;
 
   return (
     <div>
@@ -328,6 +335,11 @@ function MinutesEditor({ project, list, existing, onNavigate }: { project: Proje
 
           <Panel title={<>{t("mtg.panel.questions")} <span className="m-muted m-small">{cleanQuestions.length}</span></>}>
             <Lines value={questions} onChange={setQuestions} placeholder={t("mtg.questionPlaceholder")} addLabel={t("mtg.addQuestion")} removeLabel={t("mtg.removeLine")} />
+          </Panel>
+
+          <Panel title={<>{t("mtg.panel.files")} <span className="m-muted m-small">{files.length}</span></>}>
+            <AttachmentPicker projectId={project.ItemId} value={files} onChange={setFiles} requestLinks={uploadLinks} onBusyChange={setUploading} toast={toast} />
+            <p className="m-muted m-small" style={{ margin: "10px 0 0" }}>{t("mtg.filesHint")}</p>
           </Panel>
         </div>
 
@@ -453,6 +465,7 @@ function IssuedMinutes({ project, d, people, onNavigate }: { project: ProjectRow
             )}
           </Panel>
           {m.openQuestions.length ? <Panel title={<>{t("mtg.panel.questions")} <span className="m-muted m-small">{m.openQuestions.length}</span></>}><ul className="m-mt-list">{m.openQuestions.map((x, i) => <li key={i}>{x}</li>)}</ul></Panel> : null}
+          {m.attachments?.length ? <Panel title={<>{t("mtg.panel.files")} <span className="m-muted m-small">{m.attachments.length}</span></>}><AttachmentList items={m.attachments} links={d.files} /></Panel> : null}
           {notes ? (
             <Panel title={t("mtg.panel.notes")} actions={<Button small variant="ghost" onClick={() => setShowNotes((v) => !v)}>{showNotes ? t("mtg.hideNotes") : t("mtg.showNotes")}</Button>}>
               {showNotes ? <p className="m-mt-pre m-muted">{notes}</p> : <span className="m-muted m-small">{t("mtg.notesTeamOnly")}</span>}

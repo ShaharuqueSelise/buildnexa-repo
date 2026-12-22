@@ -9,7 +9,7 @@
 //   { action: "create", projectId, clientRequestId, title, specSection, specSectionTitle?, type,
 //     responsibleCompanyId, responsibleUserId?, designReviewerUserId, gcReviewerUserId?,
 //     requiredOnSiteDate, leadTimeDays, gcReviewDays?, designReviewDays?, description?,
-//     internalNotes?, send? }                         -> detail (+ created: true | false)
+//     internalNotes?, specFiles?, send? }                       -> detail (+ created: true | false)
 //   { action: "edit", projectId, submittalId, version?, changes: { same fields as create } } -> detail
 //   { action: "send", projectId, submittalId, version? }                       -> detail
 //   { action: "submit", projectId, submittalId, version?, attachments, comment? } -> detail
@@ -793,7 +793,7 @@ const SUB_FIELDS =
   "ItemId projectId number seq version revision clientRequestId title specSection specSectionTitle type status decision " +
   "responsibleCompanyId responsibleUserId gcReviewerUserId designReviewerUserId responsibleCompanyName responsibleName gcReviewerName designReviewerName " +
   "requiredOnSiteDate submitByDate dueDate leadTimeDays gcReviewDays designReviewDays ballInCourtUserId ballInCourtName ballInCourtRole " +
-  `files ${ATT} decisionFiles ${ATT} decisionComment description internalNotes createdByUserId createdByCompanyId createdByName ` +
+  `files ${ATT} decisionFiles ${ATT} specFiles ${ATT} decisionComment description internalNotes createdByUserId createdByCompanyId createdByName ` +
   "createdAt sentAt submittedAt forwardedAt decidedAt stepStartedAt decidedByUserId decidedByName isVoided voidedAt voidedByUserId voidReason";
 const REVIEW_FIELDS = `ItemId submittalId revision stepOrder stepType outcome comment attachments ${ATT} actorUserId actorName actorRole startedAt completedAt dueDate isVoided`;
 const TEAM_FIELDS = "ItemId userId displayName email companyId companyName companyRelation trade role status joinedAt";
@@ -1184,6 +1184,7 @@ function present(s, c) {
     revision: Number(s.revision ?? 0),
     files: s.files ?? [],
     decisionFiles: s.decisionFiles ?? [],
+    specFiles: s.specFiles ?? [],
     overdue: step && Boolean(s.dueDate) && s.dueDate < c.today,
     submitLate: (s.status === "draft" || s.status === "awaitingSubmission") && Boolean(s.submitByDate) && s.submitByDate < c.today
   };
@@ -1235,6 +1236,7 @@ async function linksFor(db, [s, steps, comments]) {
   const add = (list) => { for (const a of list ?? []) ids.push(a.fileId, a.thumbnailFileId); };
   add(s.files);
   add(s.decisionFiles);
+  add(s.specFiles);
   for (const x of steps) add(x.attachments);
   for (const x of comments) add(x.attachments);
   const wanted = [...new Set(ids.filter(Boolean))];
@@ -1485,6 +1487,9 @@ async function create(db, me, args) {
   if (earlier[0]) return { ...(await detail(db, c, earlier[0].ItemId)), created: false };
 
   const v = submittalInput(args, {}, c);
+  // The spec it is checked against (R2 "From Documents"): files from the project's Documents, shown
+  // on the submittal to everyone who sees it, the subcontractor too (who doesn't see the Specifications folder).
+  const specFiles = (await acceptAttachments(db, me, c.projectId, args.specFiles)) ?? [];
   const who = responsibleOf(c, args.responsibleCompanyId, args.responsibleUserId);
   const reviewer = designReviewerOf(c, args.designReviewerUserId);
   const gc = gcReviewerOf(c, args.gcReviewerUserId);
@@ -1516,6 +1521,7 @@ async function create(db, me, args) {
     dueDate: send ? v.submitByDate : "",
     files: [],
     decisionFiles: [],
+    specFiles,
     decisionComment: "",
     description: v.description,
     internalNotes: v.internalNotes ?? "",
@@ -1544,7 +1550,7 @@ const EDIT_NAMES = {
   title: "title", specSection: "spec section", specSectionTitle: "spec section title", type: "type", description: "description",
   internalNotes: "internal notes", requiredOnSiteDate: "required-on-site date", leadTimeDays: "lead time", gcReviewDays: "GC check days",
   designReviewDays: "design review days", responsibleCompanyId: "subcontractor", responsibleUserId: "contact",
-  designReviewerUserId: "design reviewer", gcReviewerUserId: "GC reviewer"
+  designReviewerUserId: "design reviewer", gcReviewerUserId: "GC reviewer", specFiles: "spec files"
 };
 const QUIET = new Set(["description", "internalNotes"]); // changed, but not copied into the history line
 
@@ -1568,6 +1574,11 @@ async function edit(db, me, args) {
     const who = responsibleOf(c, companyId, changes.responsibleUserId ?? (companyId === s.responsibleCompanyId ? s.responsibleUserId : ""));
     for (const [k, x] of Object.entries(who)) if (x !== (s[k] ?? "")) patch[k] = x;
   }
+  if (changes.specFiles !== undefined) {
+    const specFiles = await acceptAttachments(db, me, c.projectId, changes.specFiles, s.specFiles ?? []);
+    const ids = (list) => (list ?? []).map((a) => a.fileId).join(",");
+    if (ids(specFiles) !== ids(s.specFiles)) patch.specFiles = specFiles;
+  }
   if (changes.designReviewerUserId !== undefined && String(changes.designReviewerUserId) !== s.designReviewerUserId) Object.assign(patch, designReviewerOf(c, changes.designReviewerUserId));
   if (changes.gcReviewerUserId !== undefined && String(changes.gcReviewerUserId) !== s.gcReviewerUserId) Object.assign(patch, gcReviewerOf(c, changes.gcReviewerUserId));
   const changed = Object.keys(patch).filter((k) => EDIT_NAMES[k]);
@@ -1581,7 +1592,7 @@ async function edit(db, me, args) {
   const ball = ballOf(c, next);
   if (ball.ballInCourtUserId !== (s.ballInCourtUserId ?? "")) Object.assign(patch, ball);
   const shown = changed.filter((k) => !QUIET.has(k) && !k.endsWith("Name"));
-  const fmt = (x, k) => (k === "responsibleCompanyId" ? x.responsibleCompanyName : k === "responsibleUserId" ? x.responsibleName || "anyone" : k === "designReviewerUserId" ? x.designReviewerName : k === "gcReviewerUserId" ? x.gcReviewerName : x[k]);
+  const fmt = (x, k) => (k === "responsibleCompanyId" ? x.responsibleCompanyName : k === "responsibleUserId" ? x.responsibleName || "anyone" : k === "designReviewerUserId" ? x.designReviewerName : k === "gcReviewerUserId" ? x.gcReviewerName : k === "specFiles" ? (x.specFiles ?? []).map((a) => a.fileName).join(", ") || "none" : x[k]);
   const before = shown.map((k) => `${EDIT_NAMES[k]}: ${fmt(s, k) ?? ""}`).join("; ");
   const after = shown.map((k) => `${EDIT_NAMES[k]}: ${fmt(next, k) ?? ""}`).join("; ");
   const saved = await save(db, c, s, patch, "edited", { before, after });

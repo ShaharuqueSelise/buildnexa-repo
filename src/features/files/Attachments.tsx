@@ -3,7 +3,7 @@
 // photo previews, "Take photo" with the phone camera, open/download through short-lived links.
 // A click on a file opens it in the in-app viewer (FileViewer); Ctrl/middle click opens a new tab.
 // Files can be removed before saving (and from a draft); a submitted record keeps its files.
-import { Camera, FileText, Loader2, Paperclip, X } from "lucide-react";
+import { Camera, FileText, FolderOpen, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import { useT } from "../../lib/i18n/LocalizationProvider";
@@ -12,6 +12,7 @@ import type { ToastTone } from "../../shared/m/ui";
 import { MAX_FILES, fileSize, isImage, prepare, refusal, upload } from "./files";
 import type { Attachment, FileLinks, NewAttachment, UploadRequest, UploadSlot } from "./files";
 import { FileViewer, saveUrlAs } from "./FileViewer";
+import { FromDocumentsDialog } from "./FromDocuments";
 import "./Attachments.css";
 
 export type PickedFile = Attachment | NewAttachment;
@@ -23,15 +24,20 @@ const ext = (name: string) => (name.includes(".") ? name.split(".").pop()!.slice
 // Phones and tablets: offer the camera directly.
 const touch = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
 
-export function AttachmentPicker({ value, onChange, requestLinks, onBusyChange, lockedIds, toast, compact }: {
+export function AttachmentPicker({ value, onChange, requestLinks, onBusyChange, lockedIds, toast, compact, projectId, documentsOnly }: {
   value: PickedFile[];
   onChange: Dispatch<SetStateAction<PickedFile[]>>;
-  requestLinks: (files: UploadRequest[]) => Promise<UploadSlot[]>;
+  /** Not needed with `documentsOnly`. */
+  requestLinks?: (files: UploadRequest[]) => Promise<UploadSlot[]>;
   onBusyChange?: (busy: boolean) => void;
   /** Files that can't be removed any more (a submitted record's own files). */
   lockedIds?: string[];
   toast: (text: string, tone?: ToastTone) => void;
   compact?: boolean;
+  /** Offers "From Documents": files already in this project's Documents. */
+  projectId?: string;
+  /** Only "From Documents" (no upload, no camera): the file must come from the project's Documents. */
+  documentsOnly?: boolean;
 }) {
   const { t } = useT();
   const [pending, setPending] = useState<Pending[]>([]);
@@ -40,6 +46,8 @@ export function AttachmentPicker({ value, onChange, requestLinks, onBusyChange, 
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const busy = pending.some((p) => !p.failed);
+  const [fromDocs, setFromDocs] = useState(false);
+  const fromDocsAt = useRef<HTMLSpanElement>(null);
 
   useEffect(() => onBusyChange?.(busy), [busy, onBusyChange]);
   useEffect(() => () => { for (const url of Object.values(previews)) URL.revokeObjectURL(url); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -67,6 +75,7 @@ export function AttachmentPicker({ value, onChange, requestLinks, onBusyChange, 
 
     try {
       const prepared = await Promise.all(chosen.map(prepare));
+      if (!requestLinks) return;
       const results = await upload(prepared, requestLinks, (i, done) => mark(keys[i]!, { progress: done }));
       const added: PickedFile[] = [];
       results.forEach((r, i) => {
@@ -117,15 +126,35 @@ export function AttachmentPicker({ value, onChange, requestLinks, onBusyChange, 
         </div>
       ) : null}
       <div className="m-row m-row-wrap">
-        <Button type="button" variant="secondary" small icon={<Paperclip size={14} />} onClick={() => fileInput.current?.click()}>
-          {compact ? t("rfi.attach") : t("files.add")}
-        </Button>
-        {touch() ? (
+        {documentsOnly ? null : (
+          <Button type="button" variant="secondary" small icon={<Paperclip size={14} />} onClick={() => fileInput.current?.click()}>
+            {compact ? t("rfi.attach") : t("files.add")}
+          </Button>
+        )}
+        {touch() && !documentsOnly ? (
           <Button type="button" variant="secondary" small icon={<Camera size={14} />} onClick={() => cameraInput.current?.click()}>{t("files.takePhoto")}</Button>
+        ) : null}
+        {projectId ? (
+          <span ref={fromDocsAt} style={{ display: "contents" }}>
+            <Button type="button" variant="secondary" small icon={<FolderOpen size={14} />} onClick={() => setFromDocs(true)}>{t("files.fromDocs")}</Button>
+          </span>
         ) : null}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => { void add(e.target.files); e.target.value = ""; }} />
         <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void add(e.target.files); e.target.value = ""; }} />
       </div>
+      {fromDocs && projectId ? (
+        <FromDocumentsDialog
+          projectId={projectId}
+          room={MAX_FILES - value.length - pending.filter((p) => !p.failed).length}
+          onPick={(files) => onChange((prev) => [...prev, ...files.filter((f) => !prev.some((p) => p.fileId === f.fileId))])}
+          onClose={() => {
+            setFromDocs(false);
+            // Back to the button, so a long form (New RFI) stays where it was instead of jumping to the top.
+            requestAnimationFrame(() => fromDocsAt.current?.querySelector("button")?.focus({ preventScroll: false }));
+          }}
+          toast={toast}
+        />
+      ) : null}
     </div>
   );
 }

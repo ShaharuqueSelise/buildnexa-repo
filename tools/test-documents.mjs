@@ -308,6 +308,27 @@ await test("two first opens at once: duplicates fold into one folder set", async
   const after = await call("pm", { action: "list", projectId: "p3" });
   expect(after.documents.length === 2 && after.documents.every((d) => c.folders.some((f) => f.ItemId === d.folderId && f.key === "site")), "both in the shown Site");
 });
+await test("From Documents: attach tickets sign the current version like an upload; hidden and trashed files are refused", async () => {
+  ok(await upload("pm", "Specifications", "Spec 08 71 00.pdf", 4096), "pm uploads spec");
+  const listed = await call("pm", { action: "list" });
+  const spec = docNamed(listed, "Spec 08 71 00.pdf");
+  const r = await call("pm", { action: "attachTickets", documentIds: [spec.ItemId] });
+  ok(r, "pm tickets");
+  const u = r.uploads[0];
+  expect(u.fileName === "Spec 08 71 00 v1.pdf" && u.sizeBytes === 4096 && u.contentType === "application/pdf" && u.versionNo === 1, JSON.stringify(u));
+  expect(u.fileId === spec.versions[0].fileId, "the version's own file");
+  // The ticket is exactly what acceptAttachments (functions/_shared/blocks.js) checks in RFIs, submittals and meetings.
+  const { createHmac } = await import("node:crypto");
+  const parts = ["v1", u.fileId, "", "pm", T, P, u.fileName, u.contentType, u.sizeBytes, u.uploadedAt];
+  const expected = createHmac("sha256", "files:secret").update(parts.join("\n")).digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  expect(u.ticket === expected, "ticket matches the upload signature");
+  refused(await call("sub", { action: "attachTickets", documentIds: [spec.ItemId] }), "NOT_FOUND", "sub can't see Specifications");
+  refused(await call("pm", { action: "attachTickets", documentIds: [] }), "NO_FILES", "none chosen");
+  refused(await call("pm", { action: "attachTickets", documentIds: ["foreign"] }), "NOT_FOUND", "other company's file");
+  ok(await call("pm", { action: "trash", documentId: spec.ItemId }), "trash");
+  refused(await call("pm", { action: "attachTickets", documentIds: [spec.ItemId] }), "NOT_FOUND", "trashed file");
+  ok(await call("pm", { action: "restore", documentId: spec.ItemId }), "restore");
+});
 await test("activity history is written for each change", async () => {
   const acts = rows("ActivityEvent").map((e) => e.action);
   for (const a of ["uploaded", "version", "version restored", "renamed", "moved", "trashed", "restored", "folder created", "folder access changed"]) expect(acts.includes(a), `missing ${a}`);

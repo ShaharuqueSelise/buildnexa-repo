@@ -14,6 +14,8 @@
 //                                                                      and issues in one call, answering like "issue")
 //   { action: "issue", projectId, meetingId, version }              -> the fresh detail + { notified }
 //   { action: "discard", projectId, meetingId, version }            -> { meetingId }      (drafts only)
+//   { action: "uploadLinks", projectId, files }                    -> { uploads }  (files of a draft; `save` takes
+//                                                                      `attachments`: uploads or files "From Documents")
 //   { action: "saveTask", projectId, taskId?, version?, clientRequestId?, title, details?, assigneeUserId, dueDate? } -> { task, notified }
 //   { action: "completeTask", projectId, taskId, version, note? }   -> { task, notified }
 //   { action: "reopenTask" | "voidTask", projectId, taskId, version } -> { task, notified }
@@ -757,7 +759,8 @@ const EVENT_FIELDS = "ItemId recordId action actorUserId actorName at summary re
 const MEETING_FIELDS =
   "ItemId projectId number seq version clientRequestId title heldOn location attendees { userId name companyName } guests notesB64 summary " +
   "decisions actions { id title details ownerUserId ownerName dueDate source taskId taskNumber } openQuestions status aiDrafted " +
-  "createdByUserId createdByName createdAt issuedAt issuedByUserId issuedByName";
+  "createdByUserId createdByName createdAt issuedAt issuedByUserId issuedByName " +
+  "attachments { fileId thumbnailFileId fileName contentType sizeBytes uploadedBy uploadedAt }";
 const TASK_FIELDS =
   "ItemId projectId number seq version clientRequestId title details assigneeUserId assigneeName assigneeCompanyId assigneeCompanyName dueDate " +
   "status meetingId meetingNumber createdByUserId createdByName createdAt doneAt doneByUserId doneByName doneNote";
@@ -875,6 +878,8 @@ function presentMeeting(m, c, { full = false } = {}) {
     openQuestions: Array.isArray(m.openQuestions) ? m.openQuestions : [],
     actions,
     aiDrafted: m.aiDrafted === true,
+    // Files of the minutes (R2): uploaded here or attached from Documents; seen by all who see the minutes.
+    attachments: (m.attachments ?? []).map((a) => ({ fileId: a.fileId ?? "", thumbnailFileId: a.thumbnailFileId ?? "", fileName: a.fileName ?? "", contentType: a.contentType ?? "", sizeBytes: Number(a.sizeBytes ?? 0), uploadedBy: a.uploadedBy ?? "", uploadedAt: a.uploadedAt ?? "" })),
     // The pasted notes are the writer's working paper: the contractor's team only, on the detail.
     notesB64: full && c.allMeetings ? notesB64 ?? "" : undefined,
     hasNotes: c.allMeetings ? Boolean(notesB64) : undefined,
@@ -935,13 +940,16 @@ function byUrgency(a, b) {
 
 async function detail(db, c, meetingOrId) {
   const m = typeof meetingOrId === "string" ? await loadMeeting(db, c, meetingOrId) : meetingOrId;
-  const [events, tasks] = await Promise.all([
+  const fileIds = (m.attachments ?? []).flatMap((a) => [a.fileId, a.thumbnailFileId]).filter(Boolean);
+  const [events, tasks, files] = await Promise.all([
     c.allMeetings ? db.list("ActivityEvent", EVENT_FIELDS, c.me.tenantRole, { projectId: c.projectId, recordId: m.ItemId }) : [],
-    m.status === "issued" ? loadTasks(db, c, { meetingId: m.ItemId }) : []
+    m.status === "issued" ? loadTasks(db, c, { meetingId: m.ItemId }) : [],
+    fileIds.length ? db.downloadUrls(fileIds).catch(() => ({})) : {}
   ]);
   return {
     ok: true,
     meeting: presentMeeting(m, c, { full: true }),
+    files,
     tasks: tasks.filter((t) => seesTask(t, c)).sort(byUrgency).map((t) => presentTask(t, c)),
     history: events
       .map(({ ItemId, action, actorUserId, actorName, at, summary, reason, fromStatus, toStatus }) => ({ ItemId, action, actorUserId, actorName, at, summary, reason, fromStatus, toStatus }))
@@ -1057,6 +1065,8 @@ async function save(db, me, args) {
     if (existing.status !== "draft") throw new Refused("ISSUED", `${existing.number} is issued. Issued minutes are a record and aren't edited.`);
     sameVersion(existing, args);
     const v = meetingInput(c, args, existing);
+    const files = await acceptAttachments(db, me, c.projectId, args.attachments, existing.attachments ?? []);
+    if (files) v.attachments = files;
     const changed = Object.keys(v).filter((k) => JSON.stringify(v[k] ?? "") !== JSON.stringify(existing[k] ?? ""));
     let m = existing;
     if (changed.length) {
@@ -1075,6 +1085,7 @@ async function save(db, me, args) {
     return { ...(await detail(db, c, again)), created: false };
   }
   const v = meetingInput(c, args);
+  v.attachments = (await acceptAttachments(db, me, c.projectId, args.attachments)) ?? [];
   const n = await allocateNumber(db, me, c.projectId, "meeting", clientRequestId);
   const row = {
     tenantRole: me.tenantRole,
@@ -1102,6 +1113,13 @@ async function save(db, me, args) {
   await history(db, c, "meeting", m, "created", `${actor(c)} started the minutes ${m.number} · ${m.title}${m.aiDrafted ? " (from an AI draft)" : ""}`, { toStatus: "draft" });
   if (args.issue === true) return { ...(await issueMeeting(db, c, m)), created: true };
   return { ...(await detail(db, c, m)), created: true };
+}
+
+// Upload links for files of a draft's minutes (the writers only); the files are attached by `save`.
+async function uploadLinks(db, me, args) {
+  const c = await projectContext(db, me, args.projectId, { write: true });
+  if (!c.runner) throw new Refused("NOT_ALLOWED", "Minutes are written by the project manager, the superintendent or the document controller.");
+  return { ok: true, uploads: await issueUploads(db, me, c.projectId, args.files, "meeting") };
 }
 
 async function discard(db, me, args) {
@@ -1376,6 +1394,7 @@ export default async function handler(input, ctx) {
     save: (args, { db, me }) => save(db, me, args),
     issue: (args, { db, me }) => issue(db, me, args),
     discard: (args, { db, me }) => discard(db, me, args),
+    uploadLinks: (args, { db, me }) => uploadLinks(db, me, args),
     saveTask: (args, { db, me }) => saveTask(db, me, args),
     completeTask: (args, { db, me }) => completeTask(db, me, args),
     reopenTask: (args, { db, me }) => reopenTask(db, me, args),

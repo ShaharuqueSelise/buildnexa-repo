@@ -94,6 +94,11 @@
       "isArray": false
     },
     {
+      "name": "attachments",
+      "type": "Attachment",
+      "isArray": true
+    },
+    {
       "name": "createdByUserId",
       "type": "ID",
       "isArray": false

@@ -16,3 +16,12 @@
   .m-att-name { max-width: 150px; }
   .m-att-photos { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* From Documents (R2): pick files already in the project's Documents. */
+.m-fromdocs { display: grid; gap: 12px; }
+.m-fromdocs-wait { display: grid; place-items: center; padding: 28px; color: var(--m-muted, inherit); }
+.m-fromdocs-list { display: grid; gap: 12px; max-height: min(50vh, 420px); overflow: auto; padding-right: 4px; }
+.m-fromdocs-folder { margin: 0 0 4px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.7; }
+.m-fromdocs-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 4px 0; }
+.m-fromdocs-row .m-check { min-width: 0; }
+.m-fromdocs-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

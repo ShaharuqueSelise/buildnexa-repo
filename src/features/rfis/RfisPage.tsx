@@ -550,7 +550,7 @@ export function RfiFormDialog({ ctx, seesCost, seesInternal, initial, prefill, p
           </Field>
         ) : null}
         <Field label={t("rfi.form.attachments")} wide hint={editing && initial?.status !== "draft" ? t("files.hintLocked") : t("files.hint")}>
-          <AttachmentPicker
+          <AttachmentPicker projectId={project.ItemId}
             value={files}
             onChange={setFiles}
             requestLinks={requestLinks}
@@ -822,7 +822,7 @@ function RfiDetailView({ ctx, rfiId }: { ctx: Ctx; rfiId: string }) {
                   <div className="m-rfis-composer">
                     <MentionBox t={t} value={reply} onChange={setReply} picked={mentioned} onPick={setMentioned} people={detail.data.people ?? []} disabled={busy}
                       placeholder={rfi.ballInCourtUserId === myUserId && rfi.ballInCourtRole === "assignee" ? t("rfi.replyAnswerPh") : t("rfi.replyPh")} />
-                    <AttachmentPicker value={replyFiles} onChange={setReplyFiles} requestLinks={replyLinks} onBusyChange={setReplyUploading} toast={toast} compact />
+                    <AttachmentPicker projectId={project.ItemId} value={replyFiles} onChange={setReplyFiles} requestLinks={replyLinks} onBusyChange={setReplyUploading} toast={toast} compact />
                     {mayAttach ? (
                       <RevisionAttach t={t} projectId={project.ItemId} drawings={drawings} value={attached} onChange={setAttached}
                         approver={projectCan(myRole, "drawing.approve_revision")} disabled={busy} />

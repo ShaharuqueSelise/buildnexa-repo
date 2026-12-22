@@ -59,6 +59,8 @@ export type SubmittalRow = {
   ballInCourtRole?: "gc" | "sub" | "reviewer" | "none";
   files: Attachment[];
   decisionFiles: Attachment[];
+  /** The spec it is checked against, attached from Documents by the PM or document controller. */
+  specFiles?: Attachment[];
   decisionComment?: string;
   description?: string;
   /** Only for the PM, the superintendent and the document controller. */
@@ -161,6 +163,8 @@ export type SubmittalInput = {
   designReviewDays: number;
   description?: string;
   internalNotes?: string;
+  /** Kept files plus new ones from Documents (with their signed tickets). */
+  specFiles?: (Attachment | NewAttachment)[];
 };
 
 const listKey = (projectId?: string) => ["submittals", projectId ?? ""];
@@ -174,7 +178,7 @@ const SUB_FIELDS =
   "ItemId projectId number seq version revision title specSection specSectionTitle type status decision " +
   "responsibleCompanyId responsibleUserId gcReviewerUserId designReviewerUserId responsibleCompanyName responsibleName gcReviewerName designReviewerName " +
   "requiredOnSiteDate submitByDate dueDate leadTimeDays gcReviewDays designReviewDays ballInCourtUserId ballInCourtName ballInCourtRole " +
-  `files ${ATT} decisionFiles ${ATT} decisionComment description internalNotes createdByUserId createdByCompanyId createdByName ` +
+  `files ${ATT} decisionFiles ${ATT} specFiles ${ATT} decisionComment description internalNotes createdByUserId createdByCompanyId createdByName ` +
   "createdAt sentAt submittedAt forwardedAt decidedAt stepStartedAt decidedByUserId decidedByName isVoided voidedAt voidedByUserId voidReason";
 const LIST_QUERY = `query submittalList($input: DynamicQueryInput) { getSubmittals(input: $input) { items { ${SUB_FIELDS} } } }`;
 

@@ -323,7 +323,7 @@ function CoDialog({ project, list, existing, onClose, onDone, toast }: { project
             <Select value={approver} onChange={setApprover} placeholder={approverOpts.length ? t("co.chooseApprover") : t("co.noApprover")} options={approverOpts.map((p) => ({ value: p.userId, label: `${p.displayName}${p.companyName ? ` · ${p.companyName}` : ""}` }))} />
           </Field>
           <Field label={t("co.field.files")} wide hint={t("co.filesHint")}>
-            <AttachmentPicker value={files} onChange={setFiles} requestLinks={requestLinks} onBusyChange={setUploading} toast={toast} compact />
+            <AttachmentPicker projectId={project.ItemId} value={files} onChange={setFiles} requestLinks={requestLinks} onBusyChange={setUploading} toast={toast} compact />
           </Field>
           <Field label={t("co.field.internalNote")} wide hint={t("co.internalNoteHint")}><textarea className="m-input" rows={2} value={internalNote} onChange={(e) => setInternalNote(e.target.value)} /></Field>
         </div>

@@ -497,6 +497,7 @@ const entities = {
     ...str("ballInCourtName", "ballInCourtRole"), // role: gc | sub | reviewer | none
     f("files", "Attachment", true), // the current revision's package, from the submit step
     f("decisionFiles", "Attachment", true), // the last decision's marked-up files
+    f("specFiles", "Attachment", true), // the spec it is checked against, attached from Documents by the PM or DC
     ...str("decisionComment", "description", "internalNotes"),
     ...id("createdByUserId", "createdByCompanyId"),
     ...str("createdByName"),
@@ -625,6 +626,7 @@ const entities = {
     f("openQuestions", "String", true),
     ...str("status"), // draft | issued | void
     ...bool("aiDrafted"),
+    f("attachments", "Attachment", true), // files of the minutes: uploaded, or attached from Documents
     ...id("createdByUserId", "issuedByUserId"),
     ...str("createdByName", "issuedByName"),
     ...date("createdAt", "issuedAt"),

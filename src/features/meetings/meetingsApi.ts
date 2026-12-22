@@ -5,6 +5,7 @@
 // they attended or got an action from, and the tasks that are theirs or their company's.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
+import type { Attachment, FileLinks, NewAttachment, UploadRequest, UploadSlot } from "../files/files";
 
 export type MeetingStatus = "draft" | "issued";
 export type TaskStatus = "open" | "done" | "void";
@@ -29,6 +30,8 @@ export type MeetingRow = {
   openQuestions: string[];
   status: MeetingStatus;
   aiDrafted: boolean;
+  /** Files of the minutes: uploaded, or attached from Documents. */
+  attachments?: Attachment[];
   createdByName?: string;
   createdAt?: string;
   issuedAt?: string;
@@ -79,7 +82,7 @@ export type MeetingList = {
   meetings: MeetingRow[];
   tasks: TaskRow[];
 };
-export type MeetingDetail = { meeting: MeetingRow; tasks: TaskRow[]; history: MeetingEvent[]; notified?: Notified; created?: boolean; already?: boolean };
+export type MeetingDetail = { meeting: MeetingRow; tasks: TaskRow[]; history: MeetingEvent[]; files?: FileLinks; notified?: Notified; created?: boolean; already?: boolean };
 export type TaskAnswer = { task: TaskRow; notified: Notified; created?: boolean };
 
 export type ActionInput = { id?: string; title: string; details?: string; ownerUserId?: string; dueDate?: string; source?: string };
@@ -98,6 +101,8 @@ export type MeetingInput = {
   actions: ActionInput[];
   openQuestions: string[];
   aiDrafted?: boolean;
+  /** Files already on the minutes plus new ones (with their signed tickets). */
+  attachments?: (Attachment | NewAttachment)[];
 };
 export type TaskInput = { taskId?: string; version?: number; clientRequestId?: string; title: string; details?: string; assigneeUserId: string; dueDate?: string };
 
@@ -107,6 +112,11 @@ export const meetingsReady = Boolean(FUNCTIONS.meetings);
 const listKey = (projectId?: string) => ["meetings", projectId ?? ""];
 const oneKey = (projectId?: string, id?: string) => ["meeting", projectId ?? "", id ?? ""];
 const call = <T,>(body: Record<string, unknown>) => callFunction<T>(FUNCTIONS.meetings, body);
+
+/** Upload links for files of a draft's minutes. */
+export function meetingUploadLinks(projectId: string) {
+  return async (files: UploadRequest[]) => (await call<{ uploads: UploadSlot[] }>({ action: "uploadLinks", projectId, files })).uploads;
+}
 
 /** Meetings, tasks and the project's people in one read (both pages use it). */
 export function useMeetingList(projectId?: string) {

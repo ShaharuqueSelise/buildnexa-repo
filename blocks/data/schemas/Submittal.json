@@ -164,6 +164,11 @@
       "isArray": true
     },
     {
+      "name": "specFiles",
+      "type": "Attachment",
+      "isArray": true
+    },
+    {
       "name": "decisionComment",
       "type": "String",
       "isArray": false

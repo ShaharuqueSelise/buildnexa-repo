@@ -38,11 +38,22 @@ function fakeProxy(url) {
 // The bell (Notifier) and email (Mail): recorded in `sent` instead of going anywhere. `bellDown`
 // makes both fail.
 const sent = [];
+const storedFiles = [];
 let bellDown = false;
 globalThis.fetch = async (url, init) => {
   const json = (body) => ({ ok: true, status: 200, json: async () => body });
   if (String(url).includes("/oidc/token")) return json({ access_token: "test-token" });
   if (String(url).includes("/proxy/gateway/")) return fakeProxy(String(url));
+  // Storage (files of the minutes): an id and a fake link per file.
+  if (String(url).includes("/data/v4/files/get-pre-signed-url-for-upload")) {
+    const fileId = `file-${Math.random().toString(36).slice(2, 10)}`;
+    storedFiles.push(fileId);
+    return json({ isSuccess: true, data: { fileId, uploadUrl: `https://blob.test/${fileId}?sig=x` } });
+  }
+  if (String(url).includes("/data/v4/files/get-files")) {
+    const b = JSON.parse(init.body);
+    return json({ isSuccess: true, data: b.FileIds.filter((id) => storedFiles.includes(id)).map((id) => ({ fileId: id, url: `https://blob.test/${id}?read=1` })) });
+  }
   if (String(url).includes("/logic/v4/")) {
     if (bellDown) return { ok: false, status: 503, json: async () => ({ isSuccess: false }) };
     const b = JSON.parse(init.body);
@@ -392,6 +403,25 @@ await test("save and issue in one call: a new meeting, and a draft changed on th
   const fixed = await call("pm", { ...body, clientRequestId: undefined, meetingId: kept.ItemId, version: kept.version, actions: [{ title: "No owner yet", ownerUserId: "supt" }] });
   ok(fixed, "edit + issue");
   expect(fixed.meeting.status === "issued" && fixed.tasks[0].assigneeName === "SUPT", "changed and issued in one call");
+});
+
+await test("files on the minutes: writers upload, the draft keeps them, attendees open them; others can't upload", async () => {
+  const links = await call("dc", { action: "uploadLinks", files: [{ name: "Site plan.pdf", contentType: "application/pdf", sizeBytes: 1200 }] });
+  expect(links.ok, `links ${links.code} ${links.error}`);
+  const { uploadUrl: _u, thumbnailUploadUrl: _t, ...file } = links.uploads[0];
+  const d = await call("dc", { action: "save", clientRequestId: "files-1", title: "Files check", heldOn: "2026-12-19", attendeeUserIds: ["dc", "sub"], attachments: [file] });
+  expect(d.ok && d.meeting.attachments.length === 1 && d.meeting.attachments[0].fileName === "Site plan.pdf", JSON.stringify(d.meeting?.attachments ?? d));
+  expect(d.files[file.fileId]?.startsWith("https://"), "a link for the file");
+  const forged = await call("dc", { action: "save", meetingId: d.meeting.ItemId, version: d.meeting.version, title: "Files check", heldOn: "2026-12-19", attendeeUserIds: ["dc", "sub"], attachments: [file, { ...file, fileId: "file-other", ticket: "x" }] });
+  expect(!forged.ok && forged.code === "BAD_FILE_TICKET", `an unsigned file is refused: ${forged.ok ? "ok" : forged.code}`);
+  const kept = await call("dc", { action: "save", meetingId: d.meeting.ItemId, version: d.meeting.version, title: "Files check", heldOn: "2026-12-19", attendeeUserIds: ["dc", "sub"], summary: "Plan agreed", attachments: d.meeting.attachments });
+  expect(kept.ok && kept.meeting.attachments.length === 1, "kept on a later save");
+  const issued = await call("dc", { action: "issue", meetingId: d.meeting.ItemId, version: kept.meeting.version });
+  expect(issued.ok, `issue ${issued.code}`);
+  const asSub = await call("sub", { action: "get", meetingId: d.meeting.ItemId });
+  expect(asSub.ok && asSub.meeting.attachments.length === 1 && asSub.files[file.fileId], "the attendee opens the file");
+  const subLinks = await call("sub", { action: "uploadLinks", files: [{ name: "x.pdf", contentType: "application/pdf", sizeBytes: 5 }] });
+  expect(!subLinks.ok && subLinks.code === "NOT_ALLOWED", "a subcontractor can't upload to minutes");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

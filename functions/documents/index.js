@@ -18,6 +18,8 @@
 //   { action: "createFolder", projectId, name, viewRoles, uploadRoles }            -> listing + { folderId }
 //   { action: "setFolderAccess", projectId, folderId, viewRoles, uploadRoles }     -> listing
 //   { action: "downloadLink", projectId, documentId, versionNo? }                  -> { url, fileName }
+//   { action: "attachTickets", projectId, documentIds }   -> { uploads }  ("From Documents": the current
+//     versions, signed like uploads, for the attachments of RFIs, submittals, change orders, meetings)
 //   (the listing already carries `url` for each file's current version, valid until linksExpireAt)
 // listing = { role, archived, can, folders, hiddenFolders, documents }. Every change answers with
 // the fresh listing, so the screen needs no second call.
@@ -1224,6 +1226,40 @@ async function downloadLink(db, me, args) {
   return { ok: true, url, fileName, contentType: v.contentType ?? "" };
 }
 
+// "From Documents" (R2): attach a file that is already in Documents to an RFI, a submittal, a
+// change order or the minutes of a meeting, instead of uploading it again. The answer is what an
+// upload answers (the file's facts, signed like an upload ticket), so the other Functions accept it
+// with the attachments they already take. All Functions share one service identity and its secret,
+// and every file belongs to that identity, so the record's own download links work for it.
+// The record keeps the version current now ("Door schedule v3.pdf"); a later version doesn't change it.
+// Only files the caller can see are offered; whoever sees the record then sees that copy.
+async function attachTickets(db, me, args) {
+  const ids = [...new Set((Array.isArray(args.documentIds) ? args.documentIds : []).map(String).filter(Boolean))];
+  if (!ids.length) throw new Refused("NO_FILES", "Choose a file first.");
+  if (ids.length > 10) throw new Refused("TOO_MANY_FILES", "Add at most 10 files at a time.");
+  const c = await projectContext(db, me, args.projectId);
+  await loadFolders(db, c);
+  const uploads = [];
+  for (const id of ids) {
+    const { doc } = await loadDoc(db, c, id);
+    if (doc.trashed) throw new Refused("NOT_FOUND", `${doc.name} is in the trash.`);
+    const v = (doc.versions ?? []).find((x) => Number(x.versionNo) === Number(doc.currentVersion));
+    if (!v?.fileId) throw new Refused("NOT_FOUND", `${doc.name} has no file yet.`);
+    const stem = doc.name.replace(/\.[^.]+$/, "");
+    const ext = extOf(v.fileName) || doc.ext;
+    const a = {
+      fileId: v.fileId,
+      thumbnailFileId: "",
+      fileName: `${stem} v${v.versionNo}${ext ? `.${ext}` : ""}`,
+      contentType: v.contentType || doc.contentType || "application/octet-stream",
+      sizeBytes: Number(v.sizeBytes ?? doc.sizeBytes ?? 0),
+      uploadedAt: new Date().toISOString()
+    };
+    uploads.push({ ...a, documentId: doc.ItemId, versionNo: Number(v.versionNo), ticket: await db.sign(ticketParts(a, me, c.projectId)) });
+  }
+  return { ok: true, uploads };
+}
+
 export default async function handler(input, ctx) {
   return handle(input, ctx, "documents", {
     list: (args, { db, me }) => list(db, me, args),
@@ -1237,6 +1273,7 @@ export default async function handler(input, ctx) {
     restore: (args, { db, me }) => restore(db, me, args),
     createFolder: (args, { db, me }) => createFolder(db, me, args),
     setFolderAccess: (args, { db, me }) => setFolderAccess(db, me, args),
-    downloadLink: (args, { db, me }) => downloadLink(db, me, args)
+    downloadLink: (args, { db, me }) => downloadLink(db, me, args),
+    attachTickets: (args, { db, me }) => attachTickets(db, me, args)
   });
 }
