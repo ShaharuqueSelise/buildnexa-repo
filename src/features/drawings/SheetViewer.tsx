@@ -7,12 +7,14 @@
 // smaller on phones. Pins sit in page coordinates (0..1), so they stay on the spot at any zoom.
 // The Changes tab (revision impact, ImpactPanel): red clouds where the newest revision changed, a "!"
 // on open items pinned there, and each subcontractor's "we build to rev X".
-// Not real yet: side-by-side compare (R2), markups and offline sheets (R3).
+// Markups (F2, MarkupLayer): clouds, boxes, arrows, pen and text drawn on the current revision,
+// private to their author until shared (GC team and designer); on a newer revision their author
+// says whether they still fit. Not real yet: side-by-side compare and offline sheets.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
-  AlertTriangle, ArrowLeft, Ban, Camera, Check, ClipboardCheck, Cloud, Columns2, Download, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
-  MoveUpRight, Pencil, Ruler, Trash, Type, Upload, WifiOff, ZoomIn, ZoomOut
+  AlertTriangle, ArrowLeft, Ban, Camera, Check, ClipboardCheck, Cloud, Columns2, Download, Eye, EyeOff, FileQuestion, Link2, Loader2, Lock, MapPin, Maximize2, Move,
+  MoveUpRight, PenLine, Pencil, Pentagon, Search as SearchIcon, ChevronDown, X, QrCode as QrIcon, Printer, CheckCircle2, FileDown, Ruler, Spline, Square, Trash, Type, Undo2, Upload, Users, WifiOff, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useQueryClient } from "@tanstack/react-query";
@@ -28,14 +30,56 @@ import { fileSize } from "../files/files";
 import { fetchBytes, pdfjs, saveUrlAs } from "../files/FileViewer";
 import { RfiFormDialog, makeRfiCtx } from "../rfis/RfisPage";
 import { PunchHereDialog } from "../punch/PunchPage";
-import { addPendingPin, refreshDrawings, showSavingPin, useDrawingAction, useSheet } from "./drawingsApi";
+import { addPendingPin, pageText, refreshDrawings, saveText, showSavingPin, useDrawingAction, useDrawings, useLinksAction, useMarkupAction, useScaleAction, useSheet } from "./drawingsApi";
+import { editsOf, findLinks, linkAt, linksShown } from "./sheetLinks";
+import type { LinkEdits, SheetLink } from "./sheetLinks";
+import { findText, plainText, type PageText } from "./sheetReading";
+import { ScaleDialog } from "./ScaleDialog";
+import { calibratedWidth, isMeasure, measureText, readLocalScale, writeLocalScale } from "./measure";
+import type { SheetScale } from "./measure";
+import { MARKUP_COLORS, MARKUP_COLOR_LIST, MarkupLayer, drawnEnough, markupAnchor, simplifyPen } from "./MarkupLayer";
+import type { MarkupDraft } from "./MarkupLayer";
 import { compareRevision, useComparing } from "./compare";
 import { ImpactPanel } from "./ImpactPanel";
-import type { Proposal, Revision, SheetDetail, SheetPin } from "./drawingsApi";
+import { PrintLabels, QrLabel, scanUrl, type LabelData, type LabelWords } from "./qrLabels";
+import { qrPath, scanState } from "./qrPath";
+import qrcode from "qrcode-generator";
+import { buildSheetPdf, imageKind, type ExportBrand, type ExportRow } from "./sheetExport";
+import { overlayPng } from "./exportOverlay";
+import { useCurrentUser, userDisplayName } from "../profile/useCurrentUser";
+import { FUNCTIONS, FunctionRefused, callFunction } from "../../lib/blocks/functions";
+import type { Letterhead } from "../reports/reportsApi";
+import type { MarkupColor, MarkupKind, Proposal, Revision, SheetDetail, SheetMarkup, SheetPin } from "./drawingsApi";
 import { DEFAULT_SET, UploadDialog, errorText } from "./DrawingsPage";
 import type { T, Toast } from "./DrawingsPage";
 import { SkeletonPage } from "../../shared/m/Skeleton";
 import { uiLocale } from "../../lib/region";
+
+const MARKUP_TOOLS: [MarkupKind, typeof Cloud, Parameters<T>[0]][] = [
+  ["cloud", Cloud, "drw.tool.cloud"],
+  ["box", Square, "drw.tool.box"],
+  ["arrow", MoveUpRight, "drw.tool.arrow"],
+  ["pen", PenLine, "drw.tool.pen"],
+  ["text", Type, "drw.tool.text"]
+];
+// Measuring (F3): a distance is dragged; a path or an area is tapped point by point, then finished.
+const MEASURE_TOOLS: [MarkupKind, typeof Cloud, Parameters<T>[0]][] = [
+  ["distance", Ruler, "drw.tool.distance"],
+  ["path", Spline, "drw.tool.path"],
+  ["area", Pentagon, "drw.tool.area"]
+];
+const DRAG_KINDS = new Set<MarkupKind>(["cloud", "box", "arrow", "pen", "distance"]);
+const isPoly = (k: MarkupKind | null) => k === "path" || k === "area";
+/** Drops points tapped on top of the one before (a double click adds the last point twice). */
+function tidyPoly(points: number[]) {
+  const out: number[] = [];
+  for (let i = 0; i + 1 < points.length; i += 2) {
+    const n = out.length;
+    if (n >= 2 && Math.hypot(points[i]! - out[n - 2]!, points[i + 1]! - out[n - 1]!) < 0.003) continue;
+    out.push(points[i]!, points[i + 1]!);
+  }
+  return out;
+}
 
 export const PAPER_W = 1200; // the page's width on the stage at 100 %; its height follows the page size
 const RFI_TONE: Record<string, Tone> = { draft: "gray", open: "blue", answered: "amber", closed: "green" };
@@ -62,7 +106,7 @@ export const onRevision = (p: SheetPin, index: number) => p.fromRevisionIndex <=
 const digitsOf = (number: string) => number.replace(/^\D+-0*/, "") || "?";
 
 // ---------- the PDF on a canvas ----------
-export function PdfSheet({ url, paperW, paperH, scale, t }: { url: string; paperW: number; paperH: number; scale: number; t: T }) {
+export function PdfSheet({ url, paperW, paperH, scale, t, onText }: { url: string; paperW: number; paperH: number; scale: number; t: T; onText?: (text: PageText[]) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy>();
   const [pct, setPct] = useState(0);
@@ -70,6 +114,8 @@ export function PdfSheet({ url, paperW, paperH, scale, t }: { url: string; paper
   const [want, setWant] = useState(0);
   const [drawn, setDrawn] = useState(false);
   const rendered = useRef(0);
+  const onTextRef = useRef(onText);
+  onTextRef.current = onText;
 
   useEffect(() => {
     let live = true;
@@ -84,6 +130,11 @@ export function PdfSheet({ url, paperW, paperH, scale, t }: { url: string; paper
       loaded = await lib.getDocument({ data, isEvalSupported: false }).promise;
       if (!live) return void loaded.destroy();
       setDoc(loaded);
+      // The page's text, for sheet links (F4): read once, after the drawing starts loading.
+      if (onTextRef.current) {
+        const text = await pageText(lib, await loaded.getPage(1));
+        if (live) onTextRef.current?.(text);
+      }
     })().catch(() => live && setFailed(true));
     return () => {
       live = false;
@@ -180,6 +231,8 @@ export function SheetViewer({ projectId, sheetId, onNavigate, toast, t }: { proj
       return (
         <div>
           <Button variant="ghost" small icon={<ArrowLeft size={15} />} onClick={() => onNavigate("/drawings")}>{t("drw.title")}</Button>
+          {query().get("scan") && sheetQuery.error instanceof FunctionRefused && ["NOT_ON_PROJECT", "NOT_FOUND", "NOT_ALLOWED"].includes(sheetQuery.error.code)
+            ? <p className="m-drw-scan-cant"><QrIcon size={16} /> {t("drw.qr.cannotOpen")}</p> : null}
           <Note tone="danger">{errorText(t, sheetQuery.error)}</Note>
         </div>
       );
@@ -226,6 +279,44 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const [voiding, setVoiding] = useState<Revision>();
   const [deciding, setDeciding] = useState<"approve" | "reject">();
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // ----- markups (F2): the tool in hand, its colour, whether new ones are shared, the one selected -----
+  const markupAction = useMarkupAction(projectId);
+  const [tool, setTool] = useState<MarkupKind | null>(null);
+  const [penColor, setPenColor] = useState<MarkupColor>("red");
+  const [shareNew, setShareNew] = useState(false);
+  const [showMarkups, setShowMarkups] = useState(true);
+  const [selMarkup, setSelMarkup] = useState<string | null>(() => query().get("markup"));
+  const [mkDraft, setMkDraft] = useState<MarkupDraft | null>(null);
+  const mkDraftRef = useRef<MarkupDraft | null>(null);
+  const drawingRef = useRef<number | null>(null); // the pointer drawing a shape
+  const [textAt, setTextAt] = useState<{ x: number; y: number } | null>(null);
+  const [mkText, setMkText] = useState(() => data.markups?.find((m) => m.ItemId === query().get("markup"))?.text ?? "");
+  const [mkConfirm, setMkConfirm] = useState(false);
+  // ----- scale and measuring (F3) -----
+  const scaleAction = useScaleAction(projectId);
+  const [scaleOpen, setScaleOpen] = useState(false);
+  const [calibrating, setCalibrating] = useState(false);
+  const [calLine, setCalLine] = useState<number[] | null>(null);
+  const [calLen, setCalLen] = useState("");
+  const [hoverPt, setHoverPt] = useState<{ x: number; y: number } | null>(null);
+  const [localTick, setLocalTick] = useState(0);
+  // ----- sheet links (F4) -----
+  const register = useDrawings(projectId).data;
+  const linksAction = useLinksAction(projectId);
+  const [pageWords, setPageWords] = useState<PageText[]>([]);
+  const [linkEdit, setLinkEdit] = useState(false);
+  const [addingLink, setAddingLink] = useState(false);
+  const [newLinkBox, setNewLinkBox] = useState<number[] | null>(null);
+  const [linkTo, setLinkTo] = useState("");
+  const [pickedLink, setPickedLink] = useState<SheetLink | null>(null);
+  const [hoverLink, setHoverLink] = useState("");
+  // ----- find on the sheet (F7) -----
+  const cameFind = useRef(query().get("find"));
+  const [findOpen, setFindOpen] = useState(Boolean(cameFind.current));
+  const [findQ, setFindQ] = useState(cameFind.current ?? "");
+  const [findAt, setFindAt] = useState(0);
+  const [wordsRead, setWordsRead] = useState("");
+  const textSaved = useRef(new Set<string>());
   const canvasRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const ptrs = useRef(new Map<number, { x: number; y: number }>());
@@ -233,6 +324,19 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   const touched = useRef(false); // the user zoomed or panned: keep their view when the canvas resizes
   const popRef = useRef<HTMLDivElement>(null);
   const [popMeasured, setPopMeasured] = useState(0); // the pin menu's real height (notes make it taller)
+
+  // Opened from a link on another sheet (F4): read once, before the address is tidied below.
+  const cameFrom = useRef(query().get("from"));
+  // ----- QR labels (F5): opened by scanning a printed sheet's label; read once like "from" -----
+  const cameScan = useRef(query().get("scan"));
+  const [scanShown, setScanShown] = useState(Boolean(cameScan.current));
+  const scan = useMemo(() => (cameScan.current ? scanState(revisions, cameScan.current) : null), [revisions]);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [printing, setPrinting] = useState<LabelData[] | null>(null);
+  // ----- export with pins and markups (F6) -----
+  const me = useCurrentUser();
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   // Keeps the address shareable without a reload: /drawings/<id>[?rev=n].
   useEffect(() => {
@@ -255,6 +359,66 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     return Boolean(a && b && Math.abs(a - b) / b > 0.01);
   };
   const misplaced = onThis.filter(outOfPlace).length;
+  // ----- markups on the revision in view -----
+  const markupsHere = viewed?.status === "void" ? [] : (data.markups ?? []).filter((m) => m.fromRevisionIndex <= R && (!m.toRevisionIndex || R <= m.toRevisionIndex));
+  const markupsShown = showMarkups ? markupsHere : [];
+  // Drawn on an older revision and nobody said yet that it still fits this one: dashed, with the question.
+  const carried = (m: SheetMarkup) => isCurrent && m.fromRevisionIndex < R && m.checkedRevisionIndex < R;
+  const selMk = markupsShown.find((m) => m.ItemId === selMarkup);
+  const markupReason = !can.markup ? (data.archived ? t("drw.archived") : t("drw.mk.who")) : !isCurrent ? t("drw.mk.currentOnly") : "";
+  const revLabelOf = (index: number) => revisions.find((r) => r.revisionIndex === index)?.revisionLabel ?? "?";
+  const targets = useMemo(() => (register?.sheets ?? []).filter((r) => !r.removed).map((r) => ({ id: r.ItemId, number: r.sheetNumber, title: r.title })), [register]);
+  const found = useMemo(() => findLinks(pageWords, targets, data.sheet.ItemId), [pageWords, targets, data.sheet.ItemId]);
+  const linkEdits = editsOf(viewed?.linkEdits);
+  const links = useMemo(() => linksShown(found, linkEdits, targets, linkEdit), [found, viewed?.linkEdits, targets, linkEdit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const editsLinks = Boolean(can.editLinks && viewed && viewed.status !== "void");
+  const titleOf = (id: string) => targets.find((x) => x.id === id);
+  useEffect(() => { setPageWords([]); setWordsRead(""); setPickedLink(null); setNewLinkBox(null); setAddingLink(false); }, [viewed?.ItemId]);
+  const onPageText = useCallback((words: PageText[]) => { setPageWords(words); setWordsRead(viewed?.ItemId ?? ""); }, [viewed?.ItemId]);
+  const found7 = useMemo(() => (findOpen ? findText(pageWords, findQ) : []), [findOpen, pageWords, findQ]);
+  useEffect(() => { setFindAt(0); findStepped.current = false; }, [findQ, viewed?.ItemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Arriving from a search: zoom to the first place once the words are read.
+  const findZoomed = useRef(false);
+  const findStepped = useRef(false); // Enter: the first press shows the current place, the next ones move on
+  useEffect(() => {
+    if (!cameFind.current || findZoomed.current || !found7.length) return;
+    findZoomed.current = true;
+    const m = found7[0]!;
+    focusOn(m.x + m.w / 2, m.y + m.h / 2);
+  }, [found7]); // eslint-disable-line react-hooks/exhaustive-deps
+  const goFind = (i: number) => {
+    if (!found7.length) return;
+    const n = (i + found7.length) % found7.length;
+    setFindAt(n);
+    findStepped.current = true;
+    const m = found7[n]!;
+    focusOn(m.x + m.w / 2, m.y + m.h / 2);
+  };
+  // A sheet uploaded before search: the people who upload keep its text the first time they open it.
+  useEffect(() => {
+    const id = viewed?.ItemId;
+    if (!id || wordsRead !== id || viewed?.textRead || !can.upload || textSaved.current.has(id)) return;
+    textSaved.current.add(id);
+    saveText(projectId, [{ revisionId: id, text: plainText(pageWords) }]).catch(() => textSaved.current.delete(id));
+  }, [wordsRead]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openLink = (l: SheetLink) => onNavigate(`/drawings/${encodeURIComponent(l.to)}?project=${encodeURIComponent(projectId)}&from=${encodeURIComponent(data.sheet.ItemId)}`);
+  const saveLinks = (next: LinkEdits, done: string) => {
+    if (!viewed) return;
+    setPickedLink(null);
+    linksAction.mutateAsync({ sheetId: data.sheet.ItemId, revisionId: viewed.ItemId, add: next.add, hide: next.hide })
+      .then(() => toast(done))
+      .catch((error) => toast(errorText(t, error), "warn"));
+  };
+  // The scale in use: the team's; someone who can't set it for everyone may keep their own.
+  const localScale = useMemo(() => (can.setScale ? undefined : readLocalScale(viewed?.ItemId)), [viewed?.ItemId, can.setScale, localTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const effScale: SheetScale | undefined = localScale ?? viewed?.scale;
+  const pageAspect = paperH / PAPER_W;
+  const measure = (kind: MarkupKind, points: number[]) => measureText(kind, points, pageAspect, effScale, uiLocale());
+  const toPage = (px: number, py: number) => {
+    const st = stageRef.current?.getBoundingClientRect();
+    return st ? { x: (px - st.left) / st.width, y: (py - st.top) / st.height } : { x: -1, y: -1 };
+  };
+  const setDraftShape = (d: MarkupDraft | null) => { mkDraftRef.current = d; setMkDraft(d); };
   // ----- revision impact -----
   const impact = data.impact;
   const comparing = useComparing(impact?.revisionId);
@@ -321,6 +485,8 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     if (el) setSize({ w: el.clientWidth, h: el.clientHeight });
     const p = selPin ? data.pins.find((x) => x.ItemId === selPin) : undefined;
     if (p) focusOn(p.x, p.y);
+    const mk = !p && selMarkup ? data.markups?.find((x) => x.ItemId === selMarkup) : undefined;
+    if (mk) { const a = markupAnchor(mk, PAPER_W, paperH); focusOn(a.x, (a.y + a.y2) / 2); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sheet.ItemId, R, paperH]);
 
@@ -342,17 +508,34 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
   }, [zoomAt, fit]);
 
   useEffect(() => {
-    if (!addMode && !draft && !moving && !selPin && !placePhoto) return;
+    if (!addMode && !draft && !moving && !selPin && !placePhoto && !tool && !selMarkup && !textAt && !calibrating && !calLine && !pickedLink && !newLinkBox && !addingLink) return;
     // Esc backs out of whatever is open on the sheet: add mode, a draft pin, a move, placing a photo, or an open pin menu.
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape") { setAddMode(false); setDraft(null); setMoving(undefined); setSelPin(null); setConfirmRemove(false); setPlacePhoto(null); } };
+    const h = (e: KeyboardEvent) => { if (e.key === "Escape") { setAddMode(false); setDraft(null); setMoving(undefined); setSelPin(null); setConfirmRemove(false); setPlacePhoto(null); setTool(null); setDraftShape(null); drawingRef.current = null; setTextAt(null); setSelMarkup(null); setMkConfirm(false); setCalibrating(false); setCalLine(null); setHoverPt(null); setPickedLink(null); setNewLinkBox(null); setAddingLink(false); }
+      if (e.key === "Enter" && isPoly(tool) && mkDraftRef.current && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); finishRef.current(); } };
     document.addEventListener("keydown", h);
     return () => document.removeEventListener("keydown", h);
-  }, [addMode, draft, moving, selPin, placePhoto]);
+  }, [addMode, draft, moving, selPin, placePhoto, tool, selMarkup, textAt, calibrating, calLine, pickedLink, newLinkBox, addingLink]);
 
   const zoomCenter = (f: number) => zoomAt(size.w / 2, size.h / 2, f);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (drawingRef.current !== null) {
+      // A second finger: it's a pinch, not a drawing.
+      drawingRef.current = null;
+      setDraftShape(null);
+    } else if ((calibrating || addingLink || (tool && DRAG_KINDS.has(tool) && !markupReason)) && ptrs.current.size === 0) {
+      const p = toPage(e.clientX, e.clientY);
+      if (p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) {
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* released already */ }
+        drawingRef.current = e.pointerId;
+        setSelMarkup(null);
+        setCalLine(null);
+        setPickedLink(null);
+        setDraftShape({ kind: calibrating ? "distance" : addingLink ? "box" : tool!, color: calibrating || addingLink ? "blue" : penColor, points: [p.x, p.y, p.x, p.y] });
+        return;
+      }
+    }
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* released already */ }
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.current.size === 1) gesture.current.moved = 0;
@@ -362,8 +545,25 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     }
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (drawingRef.current === e.pointerId) {
+      const p = toPage(e.clientX, e.clientY);
+      const x = Math.min(1, Math.max(0, p.x));
+      const y = Math.min(1, Math.max(0, p.y));
+      const d = mkDraftRef.current;
+      if (d) setDraftShape({ ...d, points: d.kind === "pen" ? [...d.points, x, y] : [d.points[0]!, d.points[1]!, x, y] });
+      return;
+    }
     const prev = ptrs.current.get(e.pointerId);
-    if (!prev) return;
+    if (!prev) {
+      if (e.pointerType === "mouse" && !tool && !addMode && !moving && !placePhoto && !calibrating && !addingLink) {
+        const p = toPage(e.clientX, e.clientY);
+        const k = linkAt(links, p.x, p.y)?.key ?? "";
+        if (k !== hoverLink) setHoverLink(k);
+      }
+      // A path or an area under way: show the next side following the mouse.
+      if (isPoly(tool) && mkDraftRef.current && e.pointerType === "mouse") setHoverPt(toPage(e.clientX, e.clientY));
+      return;
+    }
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.current.size === 1) {
       const dx = e.clientX - prev.x;
@@ -383,6 +583,21 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     }
   };
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (drawingRef.current === e.pointerId) {
+      drawingRef.current = null;
+      const d = mkDraftRef.current;
+      setDraftShape(null);
+      if (calibrating) {
+        if (d && drawnEnough(d)) { setCalLine(d.points); setCalLen(""); setCalibrating(false); }
+        return;
+      }
+      if (addingLink) {
+        if (d && drawnEnough(d)) { setNewLinkBox(d.points); setLinkTo(""); setAddingLink(false); }
+        return;
+      }
+      if (d && drawnEnough(d)) addMarkup(d.kind, d.kind === "pen" ? simplifyPen(d.points) : d.points);
+      return;
+    }
     const single = ptrs.current.size === 1;
     ptrs.current.delete(e.pointerId);
     if (!single || gesture.current.moved > 5) return;
@@ -391,6 +606,20 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     const x = st ? (e.clientX - st.left) / st.width : -1;
     const y = st ? (e.clientY - st.top) / st.height : -1;
     const onSheet = x >= 0 && x <= 1 && y >= 0 && y <= 1;
+    if (isPoly(tool) && !markupReason) {
+      if (!onSheet) { toast(t("drw.v.onSheet"), "warn"); return; }
+      const d = mkDraftRef.current;
+      setSelMarkup(null);
+      setDraftShape({ kind: tool!, color: penColor, points: [...(d?.points ?? []), x, y] });
+      return;
+    }
+    if (tool === "text" && !markupReason) {
+      if (!onSheet) { toast(t("drw.v.onSheet"), "warn"); return; }
+      setSelMarkup(null);
+      setMkText("");
+      setTextAt({ x, y });
+      return;
+    }
     if (moving) {
       if (!onSheet) { toast(t("drw.v.onSheet"), "warn"); return; }
       const pin = data.pins.find((p) => p.ItemId === moving);
@@ -426,24 +655,114 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
       setDraft({ x, y });
       return;
     }
+    const hit = onSheet && !tool ? linkAt(links, x, y, 0.004 / Math.max(0.3, view.s)) : undefined;
+    if (hit) {
+      setSelPin(null);
+      setDraft(null);
+      setSelMarkup(null);
+      setTextAt(null);
+      setNewLinkBox(null);
+      if (linkEdit || hit.hidden) setPickedLink(hit);
+      else openLink(hit);
+      return;
+    }
+    setPickedLink(null);
+    setNewLinkBox(null);
     setSelPin(null);
     setDraft(null);
     setConfirmRemove(false);
+    setSelMarkup(null);
+    setTextAt(null);
+    setMkConfirm(false);
   };
+
+  // ----- markup actions -----
+  const mkFail = (error: unknown) => toast(errorText(t, error), "warn");
+  const selectMarkup = (id: string) => {
+    setSelPin(null);
+    setDraft(null);
+    setConfirmRemove(false);
+    setTextAt(null);
+    setMkConfirm(false);
+    setSelMarkup(id);
+    setMkText(data.markups?.find((m) => m.ItemId === id)?.text ?? "");
+  };
+  function addMarkup(kind: MarkupKind, points: number[], text = "") {
+    if (!current) return;
+    const now = new Date().toISOString();
+    const shared = shareNew && Boolean(can.shareMarkup);
+    const temp: SheetMarkup = {
+      ItemId: `temp-${Date.now().toString(36)}`, sheetId: sheet.ItemId, kind, color: penColor, text, shared, points, fromRevisionIndex: current.revisionIndex,
+      toRevisionIndex: 0, checkedRevisionIndex: 0, version: 0, createdByName: "", createdAt: now, updatedAt: now, mine: true, canEdit: false, canShare: false, canRemove: false
+    };
+    markupAction.mutateAsync({ action: "addMarkup", sheetId: sheet.ItemId, revisionIndex: current.revisionIndex, kind, color: penColor, points, text, shared, temp })
+      .then((a) => { if (shared) toast(a.notified ? fmt(t("drw.mk.sharedToast"), { count: a.notified }) : t("drw.mk.sharedQuiet")); })
+      .catch(mkFail);
+  }
+  const editMarkup = (m: SheetMarkup, change: { text?: string; color?: MarkupColor; points?: number[] }) => {
+    markupAction.mutateAsync({ action: "editMarkup", sheetId: sheet.ItemId, markupId: m.ItemId, ...change }).catch(mkFail);
+  };
+  const shareMarkup = (m: SheetMarkup) => {
+    markupAction.mutateAsync({ action: "shareMarkup", sheetId: sheet.ItemId, markupId: m.ItemId, shared: !m.shared })
+      .then((a) => toast(m.shared ? t("drw.mk.privateToast") : a.notified ? fmt(t("drw.mk.sharedToast"), { count: a.notified }) : t("drw.mk.sharedQuiet")))
+      .catch(mkFail);
+  };
+  const removeMarkup = (m: SheetMarkup) => {
+    setSelMarkup(null);
+    setMkConfirm(false);
+    markupAction.mutateAsync({ action: "removeMarkup", sheetId: sheet.ItemId, markupId: m.ItemId }).then(() => toast(t("drw.mk.removed"))).catch(mkFail);
+  };
+  const keepMarkup = (m: SheetMarkup, keep: boolean) => {
+    if (!keep) setSelMarkup(null);
+    markupAction.mutateAsync({ action: "keepMarkup", sheetId: sheet.ItemId, markupId: m.ItemId, revisionIndex: R, keep })
+      .then(() => toast(keep ? fmt(t("drw.mk.kept"), { label: viewed?.revisionLabel ?? "" }) : t("drw.mk.ended")))
+      .catch(mkFail);
+  };
+  const pickTool = (kind: MarkupKind) => {
+    setTool((v) => (v === kind ? null : kind));
+    setShowMarkups(true);
+    setAddMode(false);
+    setDraft(null);
+    setSelPin(null);
+    setMoving(undefined);
+    setSelMarkup(null);
+    setTextAt(null);
+  };
+
+  // A bell link to a markup (?markup=<id>) while this sheet is already open: select it and zoom to it.
+  const markupLink = useRef(query().get("markup"));
+  useEffect(() => {
+    const id = query().get("markup");
+    if (!id || id === markupLink.current) return;
+    markupLink.current = id;
+    const mk = data.markups?.find((m) => m.ItemId === id);
+    if (!mk) { toast(t("drw.mk.notFound"), "warn"); return; }
+    setShowMarkups(true);
+    selectMarkup(id);
+    const a = markupAnchor(mk, PAPER_W, paperH);
+    focusOn(a.x, (a.y + a.y2) / 2);
+  });
 
   // ----- popover anchor -----
   const selected = shown.find((p) => p.ItemId === selPin) ?? onThis.find((p) => p.ItemId === selPin);
-  const anchor = selected ? { x: selected.x, y: selected.y } : draft;
+  const anchor: { x: number; y: number; y2?: number; x1?: number; x2?: number } | null = selected ? { x: selected.x, y: selected.y } : draft
+    ?? (selMk ? markupAnchor(selMk, PAPER_W, paperH) : textAt ?? (calLine ? markupAnchor({ kind: "distance", points: calLine }, PAPER_W, paperH)
+      : pickedLink ? { x: pickedLink.x + pickedLink.w / 2, y: pickedLink.y, y2: pickedLink.y + pickedLink.h, x1: pickedLink.x, x2: pickedLink.x + pickedLink.w }
+      : newLinkBox ? markupAnchor({ kind: "box", points: newLinkBox }, PAPER_W, paperH) : null));
   let popStyle: CSSProperties | undefined;
   if (anchor) {
     const ax = view.tx + anchor.x * PAPER_W * view.s;
     const ay = view.ty + anchor.y * paperH * view.s;
+    // A markup: the menu goes below its bottom edge, or above its top, so it doesn't cover it.
+    const by = anchor.y2 !== undefined ? view.ty + anchor.y2 * paperH * view.s : ay;
+    const rightOf = anchor.x2 !== undefined ? view.tx + anchor.x2 * PAPER_W * view.s : ax;
+    const leftOf = anchor.x1 !== undefined ? view.tx + anchor.x1 * PAPER_W * view.s : ax;
     const popW = size.w < 520 ? 250 : 300;
     const left = Math.max(8, Math.min(size.w - popW - 8, ax - popW / 2));
     // Below the pin when it fits, else above it, else beside it (left or right) so it never covers the pin.
     const popH = popMeasured || (selected ? 230 : 250);
-    const beside = ax + 24 + popW <= size.w - 8 ? ax + 24 : Math.max(8, ax - 24 - popW);
-    popStyle = ay + 10 + popH <= size.h - 8 ? { left, top: ay + 10 }
+    const beside = rightOf + 24 + popW <= size.w - 8 ? rightOf + 24 : Math.max(8, leftOf - 24 - popW);
+    popStyle = by + 10 + popH <= size.h - 8 ? { left, top: by + 10 }
       : ay - 40 - popH >= 8 ? { left, bottom: size.h - ay + 40 }
       : { left: beside, top: Math.max(8, Math.min(size.h - popH - 8, ay - popH / 2)) };
   }
@@ -512,32 +831,179 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
     value: String(r.revisionIndex),
     label: `${fmt(t("drw.rev"), { label: r.revisionLabel })} · ${fmtShortDate(r.issuedDate)}${r.status === "current" ? ` (${t("drw.current")})` : r.status === "void" ? ` (${t("drw.void")})` : r.status === "pending" ? ` (${t("drw.pending")})` : r.status === "rejected" ? ` (${t("drw.rejected")})` : ""}`
   }));
+  // ----- scale (F3) -----
+  const finishPoly = () => {
+    const d = mkDraftRef.current;
+    setDraftShape(null);
+    setHoverPt(null);
+    if (!d) return;
+    const points = tidyPoly(d.points);
+    if (drawnEnough({ ...d, points })) addMarkup(d.kind, points);
+    else toast(t(d.kind === "area" ? "drw.ms.areaNeeds" : "drw.ms.pathNeeds"), "warn");
+  };
+  const finishRef = useRef(finishPoly);
+  finishRef.current = finishPoly;
+  const undoPoint = () => {
+    const d = mkDraftRef.current;
+    if (d) setDraftShape(d.points.length > 2 ? { ...d, points: d.points.slice(0, -2) } : null);
+  };
+  const saveScale = (sc: SheetScale) => {
+    if (!viewed) return;
+    setScaleOpen(false);
+    setCalLine(null);
+    if (!can.setScale) {
+      writeLocalScale(viewed.ItemId, sc);
+      setLocalTick((n) => n + 1);
+      toast(fmt(t("drw.sc.savedLocal"), { label: sc.label || t("drw.sc.calibrated") }));
+      return;
+    }
+    scaleAction.mutateAsync({ sheetId: sheet.ItemId, revisionId: viewed.ItemId, widthMetres: sc.widthMetres, label: sc.label, source: sc.source })
+      .then(() => toast(fmt(t("drw.sc.saved"), { label: sc.label || t("drw.sc.calibrated"), rev: viewed.revisionLabel })))
+      .catch(mkFail);
+  };
+  const clearScale = () => {
+    if (!viewed) return;
+    setScaleOpen(false);
+    if (!can.setScale || localScale) {
+      writeLocalScale(viewed.ItemId, undefined);
+      setLocalTick((n) => n + 1);
+      return;
+    }
+    scaleAction.mutateAsync({ sheetId: sheet.ItemId, revisionId: viewed.ItemId, widthMetres: 0 }).then(() => toast(t("drw.sc.cleared"))).catch(mkFail);
+  };
+  const calMetres = Number(calLen.replace(",", "."));
+  const calWidth = calLine && calMetres > 0 ? calibratedWidth(calLine, pageAspect, calMetres) : 0;
+  const startCalibrating = () => {
+    setScaleOpen(false);
+    setTool(null);
+    setSelMarkup(null);
+    setSelPin(null);
+    setDraft(null);
+    setTextAt(null);
+    setCalLine(null);
+    setCalibrating(true);
+  };
+
   const viewRev = (index: number) => {
     setRevIndex(index === current?.revisionIndex ? undefined : index);
+    setCalibrating(false);
+    setCalLine(null);
+    setLinkEdit(false);
     setDraft(null);
     setAddMode(false);
     setMoving(undefined);
     setSelPin(null);
+    setTool(null);
+    setSelMarkup(null);
+    setTextAt(null);
   };
 
   const sideNote = myRole === "project-manager" || myRole === "document-controller"
     ? t("drw.v.roleManager")
     : can.upload ? t("drw.v.roleDesigner") : can.pin ? t("drw.v.rolePinner") : t("drw.v.roleViewer");
 
+  const qrWords: LabelWords = { rev: t("drw.qr.rev"), scan: t("drw.qr.scan"), printed: t("drw.qr.printed") };
+  const qrLabelOf = (r: Revision): LabelData => ({
+    projectId, sheetId: sheet.ItemId, revisionId: r.ItemId, number: sheet.sheetNumber, title: sheet.title,
+    revLabel: r.revisionLabel, issued: fmtDate(r.issuedDate), project: project ? `${project.number ? `${project.number} · ` : ""}${project.name}` : ""
+  });
+
+  const runExport = async (o: ExportChoice) => {
+    const r = viewed;
+    if (!r?.pdfUrl) return;
+    setExporting(true);
+    try {
+      const [lib, source, brand] = await Promise.all([import("pdf-lib"), fetchBytes(r.pdfUrl, () => undefined), brandFor(projectId)]);
+      const mks = markupsHere.filter((m) => (m.shared ? o.shared : o.mine));
+      const pins = o.pins ? shown : [];
+      const overlay = mks.length || pins.length
+        ? await overlayPng({
+          W: PAPER_W, H: paperH, markups: mks, measure, carried,
+          pins: pins.map((p) => ({ x: p.x, y: p.y, color: (isPunch(p) && p.tradeColour) || PIN_COLOR[p.type], label: isPhoto(p) ? "" : digitsOf(p.number), faded: p.closed }))
+        })
+        : undefined;
+      const name = userDisplayName(me.data?.data) || t("drw.ex.title");
+      const when = new Date().toLocaleString(uiLocale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      const pinRows: ExportRow[] = pins.map((p) => ({
+        mark: labelOf(t, p), colour: (isPunch(p) && p.tradeColour) || PIN_COLOR[p.type],
+        kind: isPhoto(p) ? t("drw.photo.label") : t(isPunch(p) ? "drw.ex.kind.punchItem" : "drw.ex.kind.rfi"),
+        title: p.title || "", status: statusOf(t, p)
+      }));
+      const noteRows: ExportRow[] = mks.filter((m) => m.text || measure(m.kind, m.points)).map((m) => ({
+        mark: t(`drw.mk.kind.${m.kind}` as never), colour: MARKUP_COLORS[m.color] ?? MARKUP_COLORS.red,
+        kind: t(m.shared ? "drw.mk.shared" : "drw.mk.private"),
+        title: [measure(m.kind, m.points), m.text].filter(Boolean).join(" · "), status: m.createdByName || ""
+      }));
+      const bytes = await buildSheetPdf(lib, {
+        source, overlay,
+        qr: qrPath(qrcode, scanUrl({ projectId, sheetId: sheet.ItemId, revisionId: r.ItemId })),
+        sheet: { number: sheet.sheetNumber, title: sheet.title },
+        revLine: fmt(t("drw.qr.rev"), { label: r.revisionLabel, date: fmtDate(r.issuedDate) }),
+        state: r.status === "current" || !current ? { text: t("drw.ex.current"), warn: false }
+          : { text: fmt(t("drw.ex.superseded"), { current: current.revisionLabel, date: fmtDate(current.issuedDate) }), warn: true },
+        byLine: [project ? `${project.number ? `${project.number} · ` : ""}${project.name}` : "", fmt(t("drw.ex.exportedBy"), { when, name })].filter(Boolean).join(" · "),
+        contents: `${fmt(t(pins.length === 1 ? "drw.ex.pinOne" : "drw.ex.pins_"), { count: pins.length })} · ${fmt(t(mks.length === 1 ? "drw.ex.markupOne" : "drw.ex.markups_"), { count: mks.length })}`,
+        scanHint: t("drw.qr.scan"),
+        list: o.list ? { heading: t("drw.ex.listHeading"), columns: [t("drw.ex.col.mark"), t("drw.ex.col.kind"), t("drw.ex.col.title"), t("drw.ex.col.status")], pins: pinRows, notesHeading: t("drw.ex.notesHeading"), notes: noteRows } : undefined,
+        title: `${sheet.sheetNumber} Rev ${r.revisionLabel} · ${sheet.title}`, author: name,
+        brand
+      });
+      const file = `${sheet.sheetNumber}_Rev${r.revisionLabel}_${todayIso()}.pdf`.replace(/[\\/:*?"<>|\s]+/g, "_");
+      const href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+      const a = Object.assign(document.createElement("a"), { href, download: file });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 60_000);
+      setExportOpen(false);
+      toast(fmt(t("drw.ex.done"), { name: file }));
+    } catch (error) {
+      console.error("Sheet export failed", error);
+      toast(t("drw.ex.failed"), "warn");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const fromId = cameFrom.current;
+  const fromSheet = fromId && fromId !== sheet.ItemId ? titleOf(fromId) : undefined;
+
   return (
     <div className="m-drw-page">
       <div className="m-drw-viewer-head">
         <button type="button" className="m-link m-small" onClick={() => onNavigate("/drawings")}><ArrowLeft size={14} style={{ display: "inline", verticalAlign: -2 }} /> {t("drw.title")}</button>
+        {fromSheet ? (
+          <button type="button" className="m-drw-back-chip" onClick={() => onNavigate(`/drawings/${encodeURIComponent(fromSheet.id)}?project=${encodeURIComponent(projectId)}`)} title={fromSheet.title}>
+            <ArrowLeft size={13} /> {fmt(t("drw.ln.back"), { number: fromSheet.number })}
+          </button>
+        ) : null}
         <h1><span className="m-mono">{sheet.sheetNumber}</span> · {sheet.title}</h1>
         <Badge tone="gray">{sheet.discipline}</Badge>
         <Badge tone="blue">{sheet.setName || DEFAULT_SET}</Badge>
         {viewed ? <StatusBadge status={viewed.status} t={t} /> : null}
         <span className="m-drw-spacer" />
         <span style={{ minWidth: 200 }}><Select value={String(R)} onChange={(v) => viewRev(Number(v))} options={revOptions} /></span>
+        <Button variant="secondary" small icon={<QrIcon size={14} />} onClick={() => setQrOpen(true)} title={t("drw.qr.buttonHint")}
+          disabled={!viewed || (viewed.status !== "current" && viewed.status !== "superseded")}>{t("drw.qr.button")}</Button>
+        <Button variant="secondary" small icon={<FileDown size={14} />} onClick={() => setExportOpen(true)} title={t("drw.ex.buttonHint")} disabled={!viewed?.pdfUrl}>{t("drw.ex.button")}</Button>
         <Button variant="secondary" small icon={<Download size={14} />} onClick={() => download(viewed)} disabled={!viewed?.pdfUrl}>PDF</Button>
         {can.upload ? <Button small icon={<Upload size={14} />} onClick={() => setUploadOpen(true)}>{t("drw.v.newRevision")}</Button> : null}
       </div>
 
+      {scan && scanShown && (isCurrent || scan.kind === "unknown") ? (
+        <div className={`m-drw-scan is-${scan.kind}`} role={scan.kind === "current" ? "status" : "alert"}>
+          {scan.kind === "current" ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
+          <span>
+            {scan.kind === "current" ? fmt(t("drw.qr.upToDate"), { label: scan.printed.revisionLabel })
+              : scan.kind === "old" ? fmt(t("drw.qr.outOfDate"), { printed: scan.printed.revisionLabel, current: scan.current.revisionLabel, date: fmtDate(scan.current.issuedDate) })
+              : scan.kind === "void" ? `${fmt(t("drw.qr.voided"), { printed: scan.printed.revisionLabel })}${scan.current ? ` ${fmt(t("drw.qr.voidedCurrent"), { current: scan.current.revisionLabel })}` : ""}`
+              : t("drw.qr.unknown")}
+          </span>
+          {scan.kind === "old" && data.impact ? <button type="button" onClick={() => setTab("changes")}>{t("drw.qr.whatChanged")}</button> : null}
+          {scan.kind === "old" ? <button type="button" onClick={() => viewRev(scan.printed.revisionIndex)}>{fmt(t("drw.qr.viewPrint"), { label: scan.printed.revisionLabel })}</button> : null}
+          <button type="button" className="m-drw-scan-x" onClick={() => setScanShown(false)} aria-label={t("drw.qr.dismiss")} title={t("drw.qr.dismiss")}><X size={15} /></button>
+        </div>
+      ) : null}
       {viewed && viewed.status === "superseded" && current ? (
         <div className="m-drw-banner" role="alert">
           <span>{fmt(t("drw.v.banner"), { current: current.revisionLabel, date: fmtDate(current.issuedDate), viewing: viewed.revisionLabel })}</span>
@@ -608,29 +1074,65 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
               onClick={() => { setAddMode((v) => !v); setDraft(null); setSelPin(null); setMoving(undefined); }}
             ><MapPin size={15} /> {addMode ? t("drw.v.tapSheet") : t("drw.v.addPin")}</button>
             <button type="button" className="m-drw-tool" disabled title={t("drw.v.compareHint")}><Columns2 size={15} /> {t("drw.v.compare")} <ReleaseTag release="R2" /></button>
-            <span className="m-drw-markup" title={t("drw.v.markupHint")}>
-              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.cloud")}><Cloud size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.arrow")}><MoveUpRight size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.text")}><Type size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled aria-label={t("drw.tool.measure")}><Ruler size={15} /></button>
-              <button type="button" className="m-drw-tool" disabled><Lock size={13} /> {t("drw.v.private")}</button>
-              <ReleaseTag release="R3" />
+            <span className="m-drw-markup" title={markupReason || t("drw.mk.hint")}>
+              {MARKUP_TOOLS.map(([kind, Icon, key]) => (
+                <button key={kind} type="button" className={cx("m-drw-tool", tool === kind && "m-drw-tool-on")} disabled={Boolean(markupReason)} aria-label={t(key)} title={markupReason || t(key)} aria-pressed={tool === kind} onClick={() => pickTool(kind)}>
+                  <Icon size={15} />
+                </button>
+              ))}
+              {MARKUP_COLOR_LIST.map((c) => (
+                <button key={c} type="button" className={cx("m-mk-swatch", penColor === c && "is-on")} disabled={Boolean(markupReason)} aria-pressed={penColor === c}
+                  aria-label={fmt(t("drw.tool.colour"), { name: t(`drw.colour.${c}`) })} title={fmt(t("drw.tool.colour"), { name: t(`drw.colour.${c}`) })} onClick={() => setPenColor(c)}>
+                  <span style={{ background: MARKUP_COLORS[c] }} />
+                </button>
+              ))}
+              {can.shareMarkup ? (
+                <button type="button" className={cx("m-drw-tool", shareNew && "m-drw-tool-on")} disabled={Boolean(markupReason)} aria-pressed={shareNew} title={t(shareNew ? "drw.mk.newShared" : "drw.mk.newPrivate")} onClick={() => setShareNew((v) => !v)}>
+                  {shareNew ? <Users size={13} /> : <Lock size={13} />} {t(shareNew ? "drw.mk.shared" : "drw.mk.private")}
+                </button>
+              ) : can.markup ? <span className="m-drw-tool m-mk-static" title={t("drw.mk.privateOnly")}><Lock size={13} /> {t("drw.mk.private")}</span> : null}
+              <button type="button" className="m-drw-tool" aria-pressed={!showMarkups} title={fmt(t(showMarkups ? "drw.mk.hide" : "drw.mk.show"), { count: markupsHere.length })}
+                onClick={() => { setShowMarkups((v) => !v); setSelMarkup(null); setTool(null); }}>
+                {showMarkups ? <Eye size={15} /> : <EyeOff size={15} />} {markupsHere.length}
+              </button>
             </span>
+            <span className="m-drw-markup" title={t("drw.ms.hint")}>
+              {MEASURE_TOOLS.map(([kind, Icon, key]) => (
+                <button key={kind} type="button" className={cx("m-drw-tool", tool === kind && "m-drw-tool-on")} disabled={Boolean(markupReason)} aria-label={t(key)} title={markupReason || t(key)} aria-pressed={tool === kind}
+                  onClick={() => { pickTool(kind); setDraftShape(null); setHoverPt(null); setCalibrating(false); setCalLine(null); }}>
+                  <Icon size={15} />
+                </button>
+              ))}
+              <button type="button" className={cx("m-drw-tool", (scaleOpen || calibrating) && "m-drw-tool-on")} disabled={!viewed || viewed.status === "void"} onClick={() => setScaleOpen(true)}
+                title={effScale ? fmt(t(effScale.local ? "drw.sc.btnLocal" : "drw.sc.btn"), { label: effScale.label || t("drw.sc.calibrated") }) : t("drw.sc.set")}>
+                {effScale ? (effScale.label || t("drw.sc.calibratedShort")) : t("drw.sc.set")}
+              </button>
+            </span>
+            <button type="button" className={cx("m-drw-tool", findOpen && "m-drw-tool-on")} aria-pressed={findOpen} title={t("drw.find.onSheet")}
+              onClick={() => { setFindOpen((v) => !v); setTool(null); }}>
+              <SearchIcon size={15} />
+            </button>
+            {editsLinks ? (
+              <button type="button" className={cx("m-drw-tool", linkEdit && "m-drw-tool-on")} aria-pressed={linkEdit} title={t("drw.ln.editHint")}
+                onClick={() => { setLinkEdit((v) => !v); setTool(null); setPickedLink(null); setNewLinkBox(null); setAddingLink(false); }}>
+                <Link2 size={15} /> {t("drw.ln.links")} {links.filter((l) => !l.hidden).length}
+              </button>
+            ) : links.length ? <span className="m-drw-tool m-mk-static" title={t("drw.ln.tapHint")}><Link2 size={14} /> {links.length}</span> : null}
             <span className="m-drw-spacer" />
             <button type="button" className="m-drw-tool" disabled title={t("drw.v.offlineHint")}><WifiOff size={15} /> {t("drw.v.offline")} <ReleaseTag release="R3" /></button>
           </div>
 
           <div
             ref={canvasRef}
-            className={cx("m-drw-canvas", (addMode || moving || placePhoto) && "m-drw-adding")}
+            className={cx("m-drw-canvas", (addMode || moving || placePhoto || calibrating || addingLink || (tool && !markupReason)) && "m-drw-adding", hoverLink && "m-drw-on-link")}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
-            onPointerCancel={(e) => ptrs.current.delete(e.pointerId)}
-            onDoubleClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, 1.6); }}
+            onPointerCancel={(e) => { ptrs.current.delete(e.pointerId); if (drawingRef.current === e.pointerId) { drawingRef.current = null; setDraftShape(null); } }}
+            onDoubleClick={(e) => { if (isPoly(tool) && mkDraftRef.current) { finishPoly(); return; } if (tool || calibrating) return; const r = e.currentTarget.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, 1.6); }}
           >
             <div ref={stageRef} className="m-drw-stage" style={{ width: PAPER_W, height: paperH, transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.s})` }}>
-              {viewed?.pdfUrl ? <PdfSheet key={viewed.ItemId} url={viewed.pdfUrl} paperW={PAPER_W} paperH={paperH} scale={view.s} t={t} /> : (
+              {viewed?.pdfUrl ? <PdfSheet key={viewed.ItemId} url={viewed.pdfUrl} paperW={PAPER_W} paperH={paperH} scale={view.s} t={t} onText={onPageText} /> : (
                 <div className="m-drw-sheet-wait" style={{ width: PAPER_W, height: paperH }}><Ban size={30} /><span>{t(viewed?.status === "void" ? "drw.v.voidNoPdf" : "drw.v.noPdf")}</span></div>
               )}
               {clouds.map((a, i) => (
@@ -638,9 +1140,35 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                   <b style={{ transform: `scale(${1 / view.s})` }}>{i + 1}</b>
                 </span>
               ))}
+              {found7.length ? (
+                <div className="m-drw-finds" aria-hidden>
+                  {found7.map((m, i) => (
+                    <span key={i} className={cx("m-drw-found", i === findAt && "is-current")}
+                      style={{ left: m.x * PAPER_W - 2, top: m.y * paperH - 2, width: m.w * PAPER_W + 4, height: m.h * paperH + 4 }} />
+                  ))}
+                </div>
+              ) : null}
+              <div className={cx("m-drw-links", linkEdit && "is-editing")} aria-label={t("drw.ln.links")}>
+                {links.map((l) => {
+                  const target = titleOf(l.to);
+                  const pad = 3;
+                  return (
+                    <button key={l.key} type="button" tabIndex={0}
+                      className={cx("m-drw-link", l.manual && "is-manual", l.hidden && "is-hidden", (hoverLink === l.key || pickedLink?.key === l.key) && "is-on")}
+                      style={{ left: l.x * PAPER_W - pad, top: l.y * paperH - pad, width: l.w * PAPER_W + 2 * pad, height: l.h * paperH + 2 * pad }}
+                      aria-label={fmt(t("drw.ln.open"), { number: target?.number ?? l.number })}
+                      onClick={() => (linkEdit ? setPickedLink(l) : openLink(l))} />
+                  );
+                })}
+              </div>
+              <MarkupLayer
+                markups={markupsShown}
+                draft={newLinkBox ? { kind: "box", color: "blue", points: newLinkBox } : calLine ? { kind: "distance", color: "blue", points: calLine } : mkDraft && hoverPt && isPoly(mkDraft.kind) ? { ...mkDraft, points: [...mkDraft.points, hoverPt.x, hoverPt.y] } : mkDraft}
+                W={PAPER_W} H={paperH} scale={view.s} selectedId={selMarkup} carried={carried} drawing={Boolean(tool) || calibrating}
+                toPage={toPage} onSelect={selectMarkup} onMoved={(m, points) => editMarkup(m, { points })} measure={measure} />
               {shown.map((p) => (
                 <PinMarker key={p.ItemId} pin={p} scale={view.s} paperW={PAPER_W} paperH={paperH} warn={outOfPlace(p) || toCheckIds.has(p.ItemId)} selected={p.ItemId === selPin}
-                  onSelect={() => { setDraft(null); setConfirmRemove(false); setSelPin(p.ItemId); setTab("pins"); }} />
+                  onSelect={() => { setDraft(null); setConfirmRemove(false); setSelMarkup(null); setTextAt(null); setSelPin(p.ItemId); setTab("pins"); }} />
               ))}
               {draft ? (
                 <span className="m-drw-pin m-drw-pin-rfi" style={{ left: draft.x * PAPER_W, top: draft.y * paperH, transform: `translate(-50%, -100%) scale(${1 / view.s})`, opacity: 0.75 }}>
@@ -651,6 +1179,35 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
             </div>
             {addMode && !draft ? <div className="m-drw-hint">{t("drw.v.tapHint")}</div> : null}
             {moving ? <div className="m-drw-hint">{t("drw.v.moveHint")}</div> : null}
+            {tool && !isPoly(tool) && !markupReason && !mkDraft && !textAt ? (
+              <div className="m-drw-hint">{t(tool === "text" ? "drw.mk.textHint" : tool === "distance" ? "drw.ms.distanceHint" : "drw.mk.drawHint")}{isMeasure(tool) && !effScale ? ` ${t("drw.ms.noScaleHint")}` : ""}</div>
+            ) : null}
+            {isPoly(tool) && !markupReason ? (
+              <div className="m-drw-hint m-drw-hint-photo" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+                <span>{mkDraft ? fmt(t("drw.ms.points"), { count: mkDraft.points.length / 2 }) : t(tool === "area" ? "drw.ms.areaHint" : "drw.ms.pathHint")}{!effScale ? ` ${t("drw.ms.noScaleHint")}` : ""}</span>
+                {mkDraft ? <button type="button" className="m-link m-small" onClick={undoPoint}><Undo2 size={12} style={{ display: "inline", verticalAlign: -2 }} /> {t("drw.ms.undo")}</button> : null}
+                {mkDraft ? <button type="button" className="m-link m-small" onClick={finishPoly}>{t("drw.ms.finish")}</button> : null}
+              </div>
+            ) : null}
+            {findOpen && !tool && !calibrating && !addingLink && !linkEdit ? (
+              <div className="m-drw-findbar" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+                <SearchIcon size={14} />
+                <input className="m-drw-findbar-input" value={findQ} autoFocus={!cameFind.current} placeholder={t("drw.find.placeholder")} aria-label={t("drw.find.onSheet")}
+                  onChange={(e) => setFindQ(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goFind(e.shiftKey ? findAt - 1 : findStepped.current ? findAt + 1 : findAt); } if (e.key === "Escape") setFindOpen(false); }} />
+                <span className="m-small">{findQ.trim().length < 2 ? "" : !wordsRead ? t("drw.find.readingSheet") : found7.length ? fmt(t("drw.find.place"), { at: findAt + 1, count: found7.length }) : pageWords.length ? t("drw.find.notHere") : t("drw.find.noText")}</span>
+                {found7.length > 1 ? <button type="button" className="m-link m-small" aria-label={t("drw.find.next")} onClick={() => goFind(findAt + 1)}><ChevronDown size={14} /></button> : null}
+                <button type="button" className="m-link m-small" aria-label={t("common.close")} onClick={() => setFindOpen(false)}><X size={14} /></button>
+              </div>
+            ) : null}
+            {calibrating ? <div className="m-drw-hint">{t("drw.sc.calHint")}</div> : null}
+            {addingLink ? <div className="m-drw-hint">{t("drw.ln.drawHint")}</div> : linkEdit && !tool && !newLinkBox && !pickedLink ? (
+              <div className="m-drw-hint m-drw-hint-photo" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+                <span>{found.length || linkEdits.add.length ? t("drw.ln.editing") : pageWords.length ? t("drw.ln.noneFound") : t("drw.ln.noText")}</span>
+                <button type="button" className="m-link m-small" onClick={() => { setAddingLink(true); setPickedLink(null); }}>{t("drw.ln.add")}</button>
+                <button type="button" className="m-link m-small" onClick={() => setLinkEdit(false)}>{t("drw.ln.done")}</button>
+              </div>
+            ) : null}
             {placePhoto ? (
               <div className="m-drw-hint m-drw-hint-photo" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
                 <Camera size={15} />
@@ -742,6 +1299,110 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
                         ) : null}
                       </div>
                     )}
+                  </>
+                ) : selMk ? (
+                  <>
+                    <div className="m-drw-pop-head">
+                      <span className="m-row"><span className="m-mk-dot" style={{ background: MARKUP_COLORS[selMk.color] }} /><b>{t(`drw.mk.kind.${selMk.kind}`)}</b>{isMeasure(selMk.kind) ? <span className="m-strong">{measure(selMk.kind, selMk.points) || t("drw.ms.noScale")}</span> : null}</span>
+                      <Badge tone={selMk.shared ? "blue" : "gray"}>{selMk.shared ? t("drw.mk.shared") : t("drw.mk.private")}</Badge>
+                    </div>
+                    <span className="m-small m-muted">{fmt(t("drw.mk.byOn"), { name: selMk.mine ? t("drw.mk.you") : selMk.createdByName, label: revLabelOf(selMk.fromRevisionIndex) })}</span>
+                    {selMk.canEdit && !selMk.saving ? (
+                      <>
+                        <Field label={t(selMk.kind === "text" ? "drw.tool.text" : "drw.mk.note")}>
+                          <textarea className="m-input" rows={2} maxLength={500} value={mkText} onChange={(e) => setMkText(e.target.value)} placeholder={t(selMk.kind === "text" ? "drw.mk.textPh" : "drw.mk.notePh")} />
+                        </Field>
+                        <span className="m-row" style={{ gap: 4 }}>
+                          {MARKUP_COLOR_LIST.map((c) => (
+                            <button key={c} type="button" className={cx("m-mk-swatch", selMk.color === c && "is-on")} aria-pressed={selMk.color === c} aria-label={fmt(t("drw.tool.colour"), { name: t(`drw.colour.${c}`) })}
+                              onClick={() => { if (c !== selMk.color) editMarkup(selMk, { color: c }); }}>
+                              <span style={{ background: MARKUP_COLORS[c] }} />
+                            </button>
+                          ))}
+                          <span className="m-small m-muted" style={{ marginLeft: 6 }}>{t("drw.mk.dragHint")}</span>
+                        </span>
+                      </>
+                    ) : selMk.text && selMk.kind !== "text" ? <div>{selMk.text}</div> : null}
+                    {carried(selMk) && selMk.canRemove && !selMk.saving ? (
+                      <div className="m-drw-pop-confirm">
+                        <span className="m-small">{fmt(t("drw.mk.carried"), { from: revLabelOf(selMk.fromRevisionIndex), label: viewed?.revisionLabel ?? "" })}</span>
+                        <div className="m-row" style={{ justifyContent: "flex-end" }}>
+                          <Button variant="ghost" small onClick={() => keepMarkup(selMk, false)}>{t("drw.mk.end")}</Button>
+                          <Button small icon={<Check size={13} />} onClick={() => keepMarkup(selMk, true)}>{t("drw.mk.keep")}</Button>
+                        </div>
+                      </div>
+                    ) : null}
+                    {selMk.saving ? <span className="m-small m-muted"><Loader2 className="spin" size={12} /> {t("drw.v.saving")}</span> : null}
+                    {mkConfirm ? (
+                      <div className="m-drw-pop-confirm">
+                        <span className="m-small">{t("drw.mk.removeAsk")}</span>
+                        <div className="m-row" style={{ justifyContent: "flex-end" }}>
+                          <Button variant="ghost" small onClick={() => setMkConfirm(false)}>{t("common.cancel")}</Button>
+                          <Button variant="danger" small icon={<Trash size={13} />} onClick={() => removeMarkup(selMk)}>{t("drw.v.remove")}</Button>
+                        </div>
+                      </div>
+                    ) : selMk.saving ? null : (
+                      <div className="m-row m-row-wrap" style={{ justifyContent: "flex-end" }}>
+                        {selMk.canRemove ? <Button variant="ghost" small icon={<Trash size={13} />} onClick={() => setMkConfirm(true)}>{t("drw.v.remove")}</Button> : null}
+                        {selMk.canShare ? (
+                          <Button variant="secondary" small icon={selMk.shared ? <Lock size={13} /> : <Users size={13} />} onClick={() => shareMarkup(selMk)}>{t(selMk.shared ? "drw.mk.unshare" : "drw.mk.share")}</Button>
+                        ) : null}
+                        {selMk.canEdit && mkText.trim() !== selMk.text ? (
+                          <Button small onClick={() => editMarkup(selMk, { text: mkText.trim() })} disabled={selMk.kind === "text" && !mkText.trim()}>{t("drw.mk.save")}</Button>
+                        ) : null}
+                      </div>
+                    )}
+                  </>
+                ) : pickedLink ? (
+                  <>
+                    <div className="m-drw-pop-head">
+                      <span className="m-row"><Link2 size={15} /><b className="m-mono">{titleOf(pickedLink.to)?.number ?? pickedLink.number}</b></span>
+                      <button type="button" className="m-link m-small" onClick={() => setPickedLink(null)}>{t("common.close")}</button>
+                    </div>
+                    <span className="m-small">{titleOf(pickedLink.to)?.title ?? ""}</span>
+                    <span className="m-small m-muted">{t(pickedLink.manual ? "drw.ln.manual" : pickedLink.hidden ? "drw.ln.hiddenNote" : "drw.ln.foundNote")}</span>
+                    <div className="m-row" style={{ justifyContent: "flex-end", flexWrap: "wrap" }}>
+                      {editsLinks && pickedLink.manual ? <Button variant="ghost" small busy={linksAction.isPending} onClick={() => saveLinks({ add: linkEdits.add.filter((_l, i) => `m${i}` !== pickedLink.key), hide: linkEdits.hide }, t("drw.ln.removed"))}>{t("drw.ln.remove")}</Button> : null}
+                      {editsLinks && !pickedLink.manual && !pickedLink.hidden ? <Button variant="ghost" small busy={linksAction.isPending} onClick={() => saveLinks({ add: linkEdits.add, hide: [...linkEdits.hide, pickedLink.key] }, t("drw.ln.hidden"))}>{t("drw.ln.hide")}</Button> : null}
+                      {editsLinks && pickedLink.hidden ? <Button variant="ghost" small busy={linksAction.isPending} onClick={() => saveLinks({ add: linkEdits.add, hide: linkEdits.hide.filter((k) => k !== pickedLink.key) }, t("drw.ln.shown"))}>{t("drw.ln.show")}</Button> : null}
+                      <Button small onClick={() => openLink(pickedLink)}>{fmt(t("drw.ln.open"), { number: titleOf(pickedLink.to)?.number ?? pickedLink.number })}</Button>
+                    </div>
+                  </>
+                ) : newLinkBox ? (
+                  <>
+                    <div className="m-drw-pop-head"><b>{t("drw.ln.addTitle")}</b><button type="button" className="m-link m-small" onClick={() => setNewLinkBox(null)}>{t("common.cancel")}</button></div>
+                    <Select value={linkTo} onChange={setLinkTo} placeholder={t("drw.ln.pick")}
+                      options={targets.filter((x) => x.id !== data.sheet.ItemId).map((x) => ({ value: x.id, label: `${x.number} · ${x.title}` }))} />
+                    <div className="m-row" style={{ justifyContent: "flex-end" }}>
+                      <Button small disabled={!linkTo} busy={linksAction.isPending} onClick={() => {
+                        const [x1, y1, x2, y2] = newLinkBox as [number, number, number, number];
+                        const box = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), to: linkTo };
+                        setNewLinkBox(null);
+                        saveLinks({ add: [...linkEdits.add, box], hide: linkEdits.hide }, fmt(t("drw.ln.added"), { number: titleOf(linkTo)?.number ?? "" }));
+                      }}>{t("drw.ln.addIt")}</Button>
+                    </div>
+                  </>
+                ) : calLine ? (
+                  <>
+                    <div className="m-drw-pop-head"><b>{t("drw.sc.calTitle")}</b><button type="button" className="m-link m-small" onClick={() => setCalLine(null)}>{t("common.cancel")}</button></div>
+                    <span className="m-row">
+                      <input className="m-input" inputMode="decimal" autoFocus value={calLen} onChange={(e) => setCalLen(e.target.value)} placeholder="2.40" style={{ width: 110 }}
+                        onKeyDown={(e) => { if (e.key === "Enter" && calWidth > 0) saveScale({ widthMetres: calWidth, label: "", source: "calibrated" }); }} />
+                      <span>m</span>
+                    </span>
+                    <span className="m-small m-muted">{t(can.setScale ? "drw.sc.everyone" : "drw.sc.justYou")}</span>
+                    <div className="m-row" style={{ justifyContent: "flex-end" }}>
+                      <Button variant="ghost" small onClick={startCalibrating}>{t("drw.sc.again")}</Button>
+                      <Button small disabled={!(calWidth > 0)} busy={scaleAction.isPending} onClick={() => saveScale({ widthMetres: calWidth, label: "", source: "calibrated" })}>{t("drw.sc.useLength")}</Button>
+                    </div>
+                  </>
+                ) : textAt ? (
+                  <>
+                    <div className="m-drw-pop-head"><b>{t("drw.mk.kind.text")}</b><button type="button" className="m-link m-small" onClick={() => setTextAt(null)}>{t("common.cancel")}</button></div>
+                    <textarea className="m-input" rows={2} maxLength={500} autoFocus value={mkText} onChange={(e) => setMkText(e.target.value)} placeholder={t("drw.mk.textPh")} />
+                    <div className="m-row" style={{ justifyContent: "flex-end" }}>
+                      <Button small disabled={!mkText.trim()} onClick={() => { addMarkup("text", [textAt.x, textAt.y], mkText.trim()); setTextAt(null); setMkText(""); }}>{t("drw.mk.add")}</Button>
+                    </div>
                   </>
                 ) : draft ? (
                   <>
@@ -922,6 +1583,10 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
         />
       ) : null}
 
+      {scaleOpen && viewed ? (
+        <ScaleDialog revision={viewed} scale={effScale} forEveryone={Boolean(can.setScale)} busy={scaleAction.isPending}
+          onSave={saveScale} onClear={clearScale} onCalibrate={startCalibrating} onClose={() => setScaleOpen(false)} t={t} />
+      ) : null}
       {uploadOpen ? (
         <UploadDialog
           projectId={projectId}
@@ -947,6 +1612,18 @@ function Viewer({ projectId, data, onNavigate, toast, t }: { projectId: string; 
             toast(fmt(t(deciding === "approve" ? "drw.p.approved" : "drw.p.rejected"), { number: sheet.sheetNumber, label: proposal.revisionLabel }));
           })
           .catch((error) => toast(errorText(t, error), "warn"))} /> : null}
+
+      {qrOpen && viewed ? (
+        <QrDialog label={qrLabelOf(viewed)} words={qrWords} printedOn={fmtDate(todayIso())} t={t} onClose={() => setQrOpen(false)}
+          onPrint={() => { setQrOpen(false); setPrinting([qrLabelOf(viewed)]); }} />
+      ) : null}
+      {exportOpen && viewed ? (
+        <ExportDialog t={t} number={sheet.sheetNumber} label={viewed.revisionLabel} busy={exporting}
+          old={viewed.status !== "current" && current ? current.revisionLabel : ""}
+          counts={{ pins: shown.length, shared: markupsHere.filter((m) => m.shared).length, mine: markupsHere.filter((m) => !m.shared).length }}
+          onClose={() => setExportOpen(false)} onExport={(o) => void runExport(o)} />
+      ) : null}
+      {printing ? <PrintLabels labels={printing} words={qrWords} printedOn={fmtDate(todayIso())} onDone={() => setPrinting(null)} /> : null}
 
       {voiding ? <VoidDialog revision={voiding} sheetNumber={sheet.sheetNumber} isCurrent={voiding.status === "current"} busy={action.isPending} t={t} onClose={() => setVoiding(undefined)}
         onSave={(reason) => action.mutateAsync({ action: "voidRevision", sheetId: sheet.ItemId, revisionId: voiding.ItemId, reason })
@@ -1050,4 +1727,84 @@ function VoidDialog({ revision, sheetNumber, isCurrent, busy, t, onClose, onSave
       </div>
     </Dialog>
   );
+}
+/** F5: preview of the QR label for the revision in view, and Print. */
+function QrDialog({ label, words, printedOn, t, onClose, onPrint }: { label: LabelData; words: LabelWords; printedOn: string; t: T; onClose: () => void; onPrint: () => void }) {
+  return (
+    <Dialog title={<span className="m-row"><QrIcon size={17} /> {fmt(t("drw.qr.title"), { number: label.number })}</span>} onClose={onClose} size="md"
+      footer={<>
+        <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
+        <Button onClick={onPrint} icon={<Printer size={15} />}>{t("drw.qr.print")}</Button>
+      </>}
+    >
+      <div className="m-stack-v">
+        <p className="m-muted m-small" style={{ margin: 0 }}>{fmt(t("drw.qr.intro"), { number: label.number, label: label.revLabel })}</p>
+        <div className="m-qr-preview"><QrLabel label={label} words={words} printedOn={printedOn} /></div>
+      </div>
+    </Dialog>
+  );
+}
+
+type ExportChoice = { pins: boolean; shared: boolean; mine: boolean; list: boolean };
+
+/** F6: what goes into the exported PDF. Private markups are left out unless asked for. */
+function ExportDialog({ t, number, label, old, counts, busy, onClose, onExport }: {
+  t: T; number: string; label: string; old: string; counts: { pins: number; shared: number; mine: number }; busy: boolean;
+  onClose: () => void; onExport: (o: ExportChoice) => void;
+}) {
+  const [o, setO] = useState<ExportChoice>({ pins: counts.pins > 0, shared: counts.shared > 0, mine: false, list: true });
+  const set = (k: keyof ExportChoice) => (v: boolean) => setO((x) => ({ ...x, [k]: v }));
+  return (
+    <Dialog title={<span className="m-row"><FileDown size={17} /> {fmt(t("drw.ex.title"), { number, label })}</span>} onClose={busy ? () => undefined : onClose} size="md"
+      footer={<>
+        <Button variant="secondary" onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>
+        <Button onClick={() => onExport(o)} disabled={busy} icon={busy ? <Loader2 className="spin" size={15} /> : <Download size={15} />}>{busy ? t("drw.ex.working") : t("drw.ex.download")}</Button>
+      </>}
+    >
+      <div className="m-stack-v">
+        <p className="m-muted m-small" style={{ margin: 0 }}>{t("drw.ex.intro")}</p>
+        {old ? <Note tone="warn">{fmt(t("drw.ex.old"), { current: old })}</Note> : null}
+        <div className="m-drw-ex-opts">
+          {counts.pins ? <Checkbox checked={o.pins} onChange={set("pins")} label={fmt(t("drw.ex.pins"), { count: counts.pins })} /> : null}
+          {counts.shared ? <Checkbox checked={o.shared} onChange={set("shared")} label={fmt(t("drw.ex.shared"), { count: counts.shared })} /> : null}
+          {counts.mine ? (
+            <div>
+              <Checkbox checked={o.mine} onChange={set("mine")} label={fmt(t("drw.ex.mine"), { count: counts.mine })} />
+              <p className="m-muted m-small" style={{ margin: "2px 0 0 26px" }}>{t("drw.ex.mineHint")}</p>
+            </div>
+          ) : null}
+          <Checkbox checked={o.list} onChange={set("list")} label={t("drw.ex.list")} />
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** The company's letterhead for the export (logo, colour, legal line); none if it can't be read. */
+async function brandFor(projectId: string): Promise<ExportBrand | undefined> {
+  try {
+    const { letterhead } = await callFunction<{ letterhead: Letterhead }>(FUNCTIONS.drawings, { action: "letterhead", projectId });
+    return { name: letterhead.companyName, color: letterhead.brandColor, footer: letterhead.footer, logo: letterhead.logoUrl ? await logoBytes(letterhead.logoUrl) : undefined };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The logo as PNG or JPEG bytes; another picture type is redrawn as PNG. */
+async function logoBytes(url: string): Promise<ExportBrand["logo"]> {
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) return undefined;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const type = imageKind(bytes);
+    if (type) return { bytes, type };
+    const bitmap = await createImageBitmap(new Blob([bytes]));
+    const canvas = Object.assign(document.createElement("canvas"), { width: bitmap.width, height: bitmap.height });
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    return blob ? { bytes: new Uint8Array(await blob.arrayBuffer()), type: "png" } : undefined;
+  } catch {
+    return undefined;
+  }
 }

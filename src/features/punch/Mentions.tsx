@@ -46,8 +46,16 @@ export function MentionBox({ t, value, onChange, picked, onPick, people, placeho
   const [active, setActive] = useState(0);
   const [closed, setClosed] = useState(false);
   const listId = useId();
-  const q = disabled ? null : queryAt(value, caret);
   const taken = new Set(mentionIds(value, picked));
+  // Right after a name is picked the caret sits behind "@Kai Schulz ": that mention is finished, not
+  // a new search (it used to leave "No one on this item matches" open under the box, 15 Dec 2026).
+  const typed = disabled ? null : queryAt(value, caret);
+  const finished = typed && people.some((p) => {
+    const name = p.displayName.toLowerCase();
+    const query = typed.query.toLowerCase();
+    return query.startsWith(`${name} `) || (taken.has(p.userId) && query === name);
+  });
+  const q = finished ? null : typed;
   const options = q && !closed
     ? people.filter((p) => !taken.has(p.userId) && (!q.query || norm(p.displayName).includes(norm(q.query)) || norm(p.companyName ?? "").includes(norm(q.query)))).slice(0, 8)
     : [];

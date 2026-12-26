@@ -272,8 +272,8 @@ function CoDialog({ project, list, existing, onClose, onDone, toast }: { project
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{err || fmt(t("co.totalLine"), { total: signed(total, currency) })}</span>
         <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
-        <Button variant="secondary" onClick={() => save(false)} disabled={!!err || uploading || act.isPending}>{t("co.saveDraft")}</Button>
-        <Button icon={<Send size={14} />} onClick={() => save(true)} disabled={!!submitErr || uploading || act.isPending} title={submitErr || undefined}>{t("co.submit")}</Button>
+        <Button variant="secondary" onClick={() => save(false)} disabled={!!err || uploading || act.isPending} busy={act.isPending && !(act.variables?.action === "save" && act.variables.submit)}>{t("co.saveDraft")}</Button>
+        <Button icon={<Send size={14} />} onClick={() => save(true)} disabled={!!submitErr || uploading || act.isPending} busy={act.isPending && act.variables?.action === "save" && !!act.variables.submit} title={submitErr || undefined}>{t("co.submit")}</Button>
       </>}
     >
       <div className="m-stack-v" style={{ gap: 16 }}>
@@ -323,7 +323,7 @@ function CoDialog({ project, list, existing, onClose, onDone, toast }: { project
             <Select value={approver} onChange={setApprover} placeholder={approverOpts.length ? t("co.chooseApprover") : t("co.noApprover")} options={approverOpts.map((p) => ({ value: p.userId, label: `${p.displayName}${p.companyName ? ` · ${p.companyName}` : ""}` }))} />
           </Field>
           <Field label={t("co.field.files")} wide hint={t("co.filesHint")}>
-            <AttachmentPicker value={files} onChange={setFiles} requestLinks={requestLinks} onBusyChange={setUploading} toast={toast} compact />
+            <AttachmentPicker projectId={project.ItemId} value={files} onChange={setFiles} requestLinks={requestLinks} onBusyChange={setUploading} toast={toast} compact />
           </Field>
           <Field label={t("co.field.internalNote")} wide hint={t("co.internalNoteHint")}><textarea className="m-input" rows={2} value={internalNote} onChange={(e) => setInternalNote(e.target.value)} /></Field>
         </div>
@@ -379,6 +379,7 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
   const co = d.changeOrder;
   const currency = d.budget?.currency || project.currency || "EUR";
   const can = co.can;
+  const going = (action: string) => act.isPending && act.variables?.action === action;
   const run = (body: Parameters<typeof act.mutate>[0], done?: (d: CoDetail) => void) =>
     act.mutate(body, { onSuccess: (x) => done?.(x), onError: (e) => toast(refusalText(e, t("common.error")), "warn") });
 
@@ -400,10 +401,10 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
         </div>
         <div className="m-actions">
           {can.edit ? <Button variant="secondary" onClick={() => setEdit(true)}>{t("co.editDraft")}</Button> : null}
-          {can.submit ? <Button icon={<Send size={15} />} disabled={act.isPending} onClick={() => run({ action: "submit", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.submitted"), { number: x.changeOrder.number, who: x.changeOrder.approverName ?? "" })))}>{t("co.submit")}</Button> : null}
-          {can.withdraw ? <Button variant="secondary" icon={<Undo2 size={15} />} disabled={act.isPending} onClick={() => run({ action: "withdraw", changeOrderId: co.ItemId }, () => toast(fmt(t("co.withdrawn"), { number: co.number })))}>{t("co.withdraw")}</Button> : null}
-          {can.revise ? <Button icon={<RefreshCw size={15} />} disabled={act.isPending} onClick={() => run({ action: "revise", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.revised"), { number: x.changeOrder.number, rev: x.changeOrder.revision })))}>{t("co.revise")}</Button> : null}
-          {can.retryApply ? <Button variant="danger" icon={<RefreshCw size={15} />} disabled={act.isPending} onClick={() => run({ action: "retryApply", changeOrderId: co.ItemId }, (x) => toast(x.changeOrder.budgetState === "applied" ? t("co.budgetApplied") : t("co.budgetStillFailed"), x.changeOrder.budgetState === "applied" ? undefined : "warn"))}>{t("co.retryApply")}</Button> : null}
+          {can.submit ? <Button icon={<Send size={15} />} disabled={act.isPending} busy={going("submit")} onClick={() => run({ action: "submit", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.submitted"), { number: x.changeOrder.number, who: x.changeOrder.approverName ?? "" })))}>{t("co.submit")}</Button> : null}
+          {can.withdraw ? <Button variant="secondary" icon={<Undo2 size={15} />} disabled={act.isPending} busy={going("withdraw")} onClick={() => run({ action: "withdraw", changeOrderId: co.ItemId }, () => toast(fmt(t("co.withdrawn"), { number: co.number })))}>{t("co.withdraw")}</Button> : null}
+          {can.revise ? <Button icon={<RefreshCw size={15} />} disabled={act.isPending} busy={going("revise")} onClick={() => run({ action: "revise", changeOrderId: co.ItemId }, (x) => toast(fmt(t("co.revised"), { number: x.changeOrder.number, rev: x.changeOrder.revision })))}>{t("co.revise")}</Button> : null}
+          {can.retryApply ? <Button variant="danger" icon={<RefreshCw size={15} />} disabled={act.isPending} busy={going("retryApply")} onClick={() => run({ action: "retryApply", changeOrderId: co.ItemId }, (x) => toast(x.changeOrder.budgetState === "applied" ? t("co.budgetApplied") : t("co.budgetStillFailed"), x.changeOrder.budgetState === "applied" ? undefined : "warn"))}>{t("co.retryApply")}</Button> : null}
           {can.void ? <Button variant="ghost" icon={<Ban size={15} />} onClick={() => setConfirm("void")} title={t("co.voidHint")}>{t("co.void")}</Button> : null}
         </div>
       </div>
@@ -478,8 +479,8 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
                 <Note tone="warn">{fmt(t("co.approval.waiting"), { total: signed(co.total, currency) })}{co.scheduleImpactDays ? ` ${fmt(t("co.approval.andDays"), { days: co.scheduleImpactDays })}` : ""}</Note>
                 <Field label={t("co.approval.comment")}><textarea className="m-input" rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t("co.approval.commentPlaceholder")} /></Field>
                 <div className="m-row">
-                  <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={act.isPending} onClick={() => run({ action: "approve", changeOrderId: co.ItemId, comment: comment.trim() }, (x) => { toast(fmt(t("co.approved"), { number: x.changeOrder.number, total: signed(x.changeOrder.total, currency) })); setComment(""); })}>{t("co.approve")}</Button>
-                  <Button variant="danger" icon={<XCircle size={15} />} disabled={!comment.trim() || act.isPending} title={!comment.trim() ? t("co.approval.needComment") : undefined} onClick={() => run({ action: "reject", changeOrderId: co.ItemId, comment: comment.trim() }, (x) => { toast(fmt(t("co.rejected"), { number: x.changeOrder.number }), "warn"); setComment(""); })}>{t("co.reject")}</Button>
+                  <Button variant="success" icon={<CheckCircle2 size={15} />} disabled={act.isPending} busy={going("approve")} onClick={() => run({ action: "approve", changeOrderId: co.ItemId, comment: comment.trim() }, (x) => { toast(fmt(t("co.approved"), { number: x.changeOrder.number, total: signed(x.changeOrder.total, currency) })); setComment(""); })}>{t("co.approve")}</Button>
+                  <Button variant="danger" icon={<XCircle size={15} />} disabled={!comment.trim() || act.isPending} busy={going("reject")} title={!comment.trim() ? t("co.approval.needComment") : undefined} onClick={() => run({ action: "reject", changeOrderId: co.ItemId, comment: comment.trim() }, (x) => { toast(fmt(t("co.rejected"), { number: x.changeOrder.number }), "warn"); setComment(""); })}>{t("co.reject")}</Button>
                 </div>
               </div>
             ) : (
@@ -504,7 +505,7 @@ function CoDetailPage({ project, id, onNavigate }: { project: ProjectRow; id: st
 
       {edit && list.data ? <CoDialog project={project} list={list.data} existing={co} onClose={() => setEdit(false)} onDone={() => setEdit(false)} toast={toast} /> : null}
       {confirm === "void" ? (
-        <Dialog title={fmt(t("co.voidTitle"), { number: co.number })} size="sm" onClose={() => setConfirm(null)} footer={<><Button variant="secondary" onClick={() => setConfirm(null)}>{t("common.cancel")}</Button><Button variant="danger" icon={<Ban size={14} />} disabled={act.isPending || (co.status === "approved" && !voidReason.trim())} onClick={() => run({ action: "void", changeOrderId: co.ItemId, reason: voidReason.trim() }, () => { toast(fmt(t("co.voided"), { number: co.number }), "warn"); setConfirm(null); })}>{t("co.void")}</Button></>}>
+        <Dialog title={fmt(t("co.voidTitle"), { number: co.number })} size="sm" onClose={() => setConfirm(null)} footer={<><Button variant="secondary" onClick={() => setConfirm(null)}>{t("common.cancel")}</Button><Button variant="danger" icon={<Ban size={14} />} disabled={act.isPending || (co.status === "approved" && !voidReason.trim())} busy={going("void")} onClick={() => run({ action: "void", changeOrderId: co.ItemId, reason: voidReason.trim() }, () => { toast(fmt(t("co.voided"), { number: co.number }), "warn"); setConfirm(null); })}>{t("co.void")}</Button></>}>
           <div className="m-stack-v">
             <p style={{ margin: 0 }}>{t("co.voidText")}</p>
             {co.status === "approved" ? <Note tone="warn">{fmt(t("co.voidApproved"), { total: signed(-co.total, currency) })}</Note> : co.status === "pending" ? <Note tone="info">{fmt(t("co.voidPending"), { total: signed(co.total, currency) })}</Note> : <Note tone="info">{t("co.voidDraft")}</Note>}

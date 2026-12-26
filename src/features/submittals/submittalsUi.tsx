@@ -15,6 +15,8 @@ import type { ProjectRow, TeamRow } from "../projects/projectsApi";
 import { fmtDate, fmtShortDate } from "../projects/ProjectsPage";
 import { SUBMITTAL_TYPES, submitByOf, useSubmittalAction, viewOf } from "./submittalsApi";
 import type { SubmittalInput, SubmittalList, SubmittalRow, SubmittalType, SubmittalView } from "./submittalsApi";
+import { AttachmentPicker } from "../files/Attachments";
+import type { PickedFile } from "../files/Attachments";
 
 export type T = (key: TranslationKey) => string;
 export type Ctx = {
@@ -101,6 +103,9 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
     internalNotes: initial?.internalNotes ?? ""
   }));
   const set = <K extends keyof Form>(k: K, value: Form[K]) => setV((prev) => ({ ...prev, [k]: value }));
+  // The spec it is checked against, from Documents (sent apart from the form fields).
+  const [specFiles, setSpecFiles] = useState<PickedFile[]>(initial?.specFiles ?? []);
+  const specChanged = specFiles.map((a) => a.fileId).join(",") !== (initial?.specFiles ?? []).map((a) => a.fileId).join(",");
 
   const editing = Boolean(initial);
   const companyLocked = editing && initial!.status !== "draft" && initial!.status !== "awaitingSubmission";
@@ -166,13 +171,14 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
             .filter((k) => !(k === "gcReviewerUserId" && !next.gcReviewerUserId))
             .map((k) => [k, next[k]])
         ) as Partial<SubmittalInput>;
+        if (specChanged) changes.specFiles = specFiles;
         if (!Object.keys(changes).length) { onClose(); return; }
         const d = await action.mutateAsync({ action: "edit", submittalId: initial.ItemId, version: initial.version, changes });
         toast(fmt(t("sub.toast.edited"), { number: d.submittal.number }));
         onDone(d.submittal.ItemId);
         return;
       }
-      const d = await action.mutateAsync({ action: "create", clientRequestId: requestId, send, ...input(), ...(v.responsibleUserId ? {} : { responsibleUserId: undefined }), ...(v.gcReviewerUserId ? {} : { gcReviewerUserId: undefined }) });
+      const d = await action.mutateAsync({ action: "create", clientRequestId: requestId, send, ...input(), ...(specFiles.length ? { specFiles } : {}), ...(v.responsibleUserId ? {} : { responsibleUserId: undefined }), ...(v.gcReviewerUserId ? {} : { gcReviewerUserId: undefined }) });
       const s = d.submittal;
       toast(send ? fmt(t("sub.toast.sent"), { number: s.number, company: s.responsibleCompanyName ?? "" }) : fmt(t("sub.toast.draft"), { number: s.number }));
       onDone(s.ItemId);
@@ -218,6 +224,9 @@ export function SubmittalFormDialog({ ctx, list, initial, onClose, onDone }: {
         </Field>
         <Field label={t("sub.form.specTitle")}>
           <input className="m-input" value={v.specSectionTitle} maxLength={120} onChange={(e) => set("specSectionTitle", e.target.value)} placeholder={t("sub.form.specTitlePh")} />
+        </Field>
+        <Field label={t("sub.form.specFiles")} wide hint={t("sub.form.specFilesHint")}>
+          <AttachmentPicker projectId={project.ItemId} documentsOnly value={specFiles} onChange={setSpecFiles} toast={toast} />
         </Field>
         <Field label={`${t("sub.form.title")} *`} wide hint={hint("title")}>
           <input className="m-input" value={v.title} maxLength={200} onChange={(e) => set("title", e.target.value)} placeholder={t("sub.form.titlePh")} />

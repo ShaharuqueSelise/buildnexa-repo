@@ -21,13 +21,13 @@ import type { BudgetChange, BudgetLineRow, BudgetView, CostCodeRow, ImportRow } 
 import "./BudgetPage.css";
 
 type T = (key: TranslationKey, fallback?: string) => string;
-type Nav = { onNavigate: (path: string) => void };
+type Nav = { onNavigate: (path: string) => void; params?: string[] };
 type Toast = (text: string, tone?: ToastTone) => void;
 
 const CO_STATUS_LABEL: Record<string, TranslationKey> = { pending: "co.status.pending", approved: "co.status.approved" };
 const CO_STATUS_BADGE: Record<string, string> = { pending: "Pending", approved: "Approved" };
 
-export function BudgetPage({ onNavigate }: Nav) {
+export function BudgetPage({ onNavigate, params = [] }: Nav) {
   const { t } = useT();
   const { query, ws, project, myRole } = useProjects();
   if (query.isLoading || !ws) {
@@ -50,10 +50,10 @@ export function BudgetPage({ onNavigate }: Nav) {
       </div>
     );
   }
-  return <BudgetBody project={project} onNavigate={onNavigate} />;
+  return <BudgetBody project={project} onNavigate={onNavigate} params={params} />;
 }
 
-function BudgetBody({ project, onNavigate }: { project: ProjectRow } & Nav) {
+function BudgetBody({ project, onNavigate, params }: { project: ProjectRow } & Nav) {
   const { t } = useT();
   const { items: toasts, toast } = useToasts();
   const view = useBudget(project.ItemId);
@@ -69,7 +69,7 @@ function BudgetBody({ project, onNavigate }: { project: ProjectRow } & Nav) {
   const data = view.data;
   return (
     <div>
-      {data.summaryOnly ? <OwnerSummary data={data} project={project} onNavigate={onNavigate} toast={toast} /> : <BudgetFull data={data} project={project} onNavigate={onNavigate} toast={toast} />}
+      {data.summaryOnly ? <OwnerSummary data={data} project={project} onNavigate={onNavigate} toast={toast} /> : <BudgetFull data={data} project={project} onNavigate={onNavigate} params={params} toast={toast} />}
       <Toasts items={toasts} />
     </div>
   );
@@ -78,7 +78,7 @@ function BudgetBody({ project, onNavigate }: { project: ProjectRow } & Nav) {
 // ---------- the project manager's budget ----------
 type ViewFilter = "all" | "changes" | "fromCo";
 
-function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; project: ProjectRow; toast: Toast } & Nav) {
+function BudgetFull({ data, project, onNavigate, params = [], toast }: { data: BudgetView; project: ProjectRow; toast: Toast } & Nav) {
   const { t } = useT();
   const act = useBudgetAction(project.ItemId);
   const [q, setQ] = useState("");
@@ -86,7 +86,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
-  const [dialog, setDialog] = useState<"lock" | "unlock" | "add" | "import" | "codes" | null>(null);
+  const [dialog, setDialog] = useState<"lock" | "unlock" | "add" | "import" | "codes" | null>(params[0] === "codes" ? "codes" : null);
 
   const budget = data.budget;
   const lines = data.lines ?? [];
@@ -197,7 +197,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
         <Note tone="info">
           <div className="m-budget-seed">
             <span>{t("bud.codes.seedText")}</span>
-            <Button small onClick={() => act.mutate({ action: "seedCostCodes" }, { onSuccess: (r) => toast(fmt(t("bud.codes.seeded"), { count: r.added ?? 0 })), onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} disabled={act.isPending}>{t("bud.codes.seedButton")}</Button>
+            <Button small onClick={() => act.mutate({ action: "seedCostCodes" }, { onSuccess: (r) => toast(fmt(t("bud.codes.seeded"), { count: r.added ?? 0 })), onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending}>{t("bud.codes.seedButton")}</Button>
             <Button small variant="secondary" onClick={() => setDialog("codes")}>{t("bud.codes.own")}</Button>
           </div>
         </Note>
@@ -291,7 +291,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
       )}
 
       {dialog === "lock" ? (
-        <Dialog title={t("bud.lock.button")} size="sm" onClose={() => setDialog(null)} footer={<><Button variant="secondary" onClick={() => setDialog(null)}>{t("common.cancel")}</Button><Button icon={<Lock size={15} />} disabled={act.isPending} onClick={() => act.mutate({ action: "lock" }, { onSuccess: () => { toast(t("bud.lock.done")); setDialog(null); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })}>{t("bud.lock.confirm")}</Button></>}>
+        <Dialog title={t("bud.lock.button")} size="sm" onClose={() => setDialog(null)} footer={<><Button variant="secondary" onClick={() => setDialog(null)}>{t("common.cancel")}</Button><Button icon={<Lock size={15} />} busy={act.isPending} onClick={() => act.mutate({ action: "lock" }, { onSuccess: () => { toast(t("bud.lock.done")); setDialog(null); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })}>{t("bud.lock.confirm")}</Button></>}>
           <div className="m-stack-v">
             <p style={{ margin: 0 }}>{fmt(t("bud.lock.question"), { amount: money(total.original, currency), count: lines.length })}</p>
             <Note tone="warn">{t("bud.lock.warning")}</Note>
@@ -301,7 +301,7 @@ function BudgetFull({ data, project, onNavigate, toast }: { data: BudgetView; pr
       {dialog === "unlock" ? <UnlockDialog onClose={() => setDialog(null)} onSave={(reason, done) => act.mutate({ action: "unlock", reason }, { onSuccess: () => { toast(t("bud.unlock.done")); done(); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending} /> : null}
       {dialog === "add" ? <AddLineDialog costCodes={costCodes} lines={lines} currency={currency} onClose={() => setDialog(null)} onSave={(costCodeId, originalAmount, description, done) => act.mutate({ action: "saveLine", costCodeId, originalAmount, description }, { onSuccess: (r) => { toast(fmt(t("bud.lineAdded"), { code: r.lines?.find((l) => l.costCodeId === costCodeId)?.costCode ?? "" })); done(); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending} /> : null}
       {dialog === "import" ? <ImportDialog lines={lines} costCodes={costCodes} currency={currency} onClose={() => setDialog(null)} onImport={(rows, mode, done) => act.mutate({ action: "importLines", rows, mode }, { onSuccess: (r) => { toast(fmt(t("bud.import.done"), { added: r.added ?? 0, updated: r.updated ?? 0, unchanged: r.unchanged ?? 0 })); if (r.kept?.length) toast(fmt(t("bud.import.kept"), { codes: r.kept.join(", ") }), "warn"); done(); }, onError: (e) => toast(refusalText(e, t("common.error")), "warn") })} busy={act.isPending} /> : null}
-      {dialog === "codes" ? <CostCodesDialog costCodes={costCodes} onClose={() => setDialog(null)} act={act} toast={toast} /> : null}
+      {dialog === "codes" && data.can.codes ? <CostCodesDialog costCodes={costCodes} onClose={() => setDialog(null)} act={act} toast={toast} /> : null}
     </>
   );
 }
@@ -367,7 +367,7 @@ function UnlockDialog({ onClose, onSave, busy }: { onClose: () => void; onSave: 
   const { t } = useT();
   const [reason, setReason] = useState("");
   return (
-    <Dialog title={t("bud.unlock.title")} size="sm" onClose={onClose} footer={<><Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button><Button variant="danger" icon={<Unlock size={14} />} disabled={!reason.trim() || busy} onClick={() => onSave(reason.trim(), onClose)}>{t("bud.unlock.button")}</Button></>}>
+    <Dialog title={t("bud.unlock.title")} size="sm" onClose={onClose} footer={<><Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button><Button variant="danger" icon={<Unlock size={14} />} disabled={!reason.trim()} busy={busy} onClick={() => onSave(reason.trim(), onClose)}>{t("bud.unlock.button")}</Button></>}>
       <div className="m-stack-v">
         <Note tone="warn">{t("bud.unlock.warning")}</Note>
         <Field label={t("bud.unlock.reason")} wide><textarea className="m-input" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
@@ -386,7 +386,7 @@ function AddLineDialog({ costCodes, lines, currency, onClose, onSave, busy }: { 
   const n = Number(amount.replace(",", "."));
   const err = !codeId ? t("bud.add.chooseCode") : !amount.trim() || !Number.isFinite(n) || n < 0 ? t("bud.badAmount") : "";
   return (
-    <Dialog title={t("bud.add.title")} onClose={onClose} footer={<><Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={!!err || busy} onClick={() => onSave(codeId, amount.replace(",", "."), description.trim() || code?.name || "", onClose)}>{t("bud.addLine")}</Button></>}>
+    <Dialog title={t("bud.add.title")} onClose={onClose} footer={<><Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={!!err} busy={busy} onClick={() => onSave(codeId, amount.replace(",", "."), description.trim() || code?.name || "", onClose)}>{t("bud.addLine")}</Button></>}>
       <div className="m-form">
         <Field label={t("bud.col.code")} wide>
           <Select value={codeId} onChange={setCodeId} placeholder={unused.length ? t("bud.add.chooseCode") : t("bud.add.allUsed")} options={unused.map((c) => ({ value: c.ItemId, label: `${c.code} · ${c.name}${c.division ? ` (${c.division})` : ""}` }))} />
@@ -422,7 +422,7 @@ function CostCodesDialog({ costCodes, onClose, act, toast }: { costCodes: CostCo
         <p className="m-muted m-small" style={{ margin: 0 }}>{t("bud.codes.text")}</p>
         <div className="m-row">
           <Button small icon={<Plus size={13} />} onClick={() => { setAdding(true); start(); }} disabled={formOpen}>{t("bud.codes.add")}</Button>
-          {costCodes.length === 0 ? <Button small variant="secondary" onClick={() => act.mutate({ action: "seedCostCodes" }, { onSuccess: (r) => toast(fmt(t("bud.codes.seeded"), { count: r.added ?? 0 })), onError: (e) => toast(refusalText(e, t("common.error")), "warn") })}>{t("bud.codes.seedButton")}</Button> : null}
+          {costCodes.length === 0 ? <Button small variant="secondary" busy={act.isPending} onClick={() => act.mutate({ action: "seedCostCodes" }, { onSuccess: (r) => toast(fmt(t("bud.codes.seeded"), { count: r.added ?? 0 })), onError: (e) => toast(refusalText(e, t("common.error")), "warn") })}>{t("bud.codes.seedButton")}</Button> : null}
         </div>
         {formOpen ? (
           <div className="m-budget-codeform">
@@ -430,7 +430,7 @@ function CostCodesDialog({ costCodes, onClose, act, toast }: { costCodes: CostCo
             <Field label={t("bud.codes.name")}><input className="m-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
             <Field label={t("bud.col.division")}><input className="m-input" value={form.division} onChange={(e) => setForm({ ...form, division: e.target.value })} placeholder="26 Electrical" /></Field>
             <div className="m-row" style={{ alignSelf: "end" }}>
-              <Button small onClick={save} disabled={!form.code.trim() || !form.name.trim() || act.isPending}>{t("common.save")}</Button>
+              <Button small onClick={save} disabled={!form.code.trim() || !form.name.trim()} busy={act.isPending}>{t("common.save")}</Button>
               <Button small variant="ghost" onClick={() => { setAdding(false); setEditing(null); }}>{t("common.cancel")}</Button>
             </div>
           </div>
@@ -528,7 +528,7 @@ function ImportDialog({ lines, costCodes, currency, onClose, onImport, busy }: {
       footer={<>
         <span className="m-muted m-small" style={{ marginRight: "auto" }}>{rows.length ? fmt(t("bud.import.summary"), { good: good.length, bad: bad.length, newLines, newCodes }) : t("bud.import.hint")}{unlisted ? ` · ${fmt(t("bud.import.willRemove"), { count: unlisted })}` : ""}</span>
         <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
-        <Button icon={<Upload size={14} />} disabled={good.length === 0 || busy} onClick={() => onImport(good.map((g) => ({ code: g.code, name: g.name || undefined, division: g.division || undefined, amount: g.amount })), mode, onClose)}>{fmt(t("bud.import.go"), { count: good.length })}</Button>
+        <Button icon={<Upload size={14} />} disabled={good.length === 0} busy={busy} onClick={() => onImport(good.map((g) => ({ code: g.code, name: g.name || undefined, division: g.division || undefined, amount: g.amount })), mode, onClose)}>{fmt(t("bud.import.go"), { count: good.length })}</Button>
       </>}
     >
       <div className="m-stack-v" style={{ gap: 14 }}>

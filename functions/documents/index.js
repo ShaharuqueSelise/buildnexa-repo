@@ -18,6 +18,8 @@
 //   { action: "createFolder", projectId, name, viewRoles, uploadRoles }            -> listing + { folderId }
 //   { action: "setFolderAccess", projectId, folderId, viewRoles, uploadRoles }     -> listing
 //   { action: "downloadLink", projectId, documentId, versionNo? }                  -> { url, fileName }
+//   { action: "attachTickets", projectId, documentIds }   -> { uploads }  ("From Documents": the current
+//     versions, signed like uploads, for the attachments of RFIs, submittals, change orders, meetings)
 //   (the listing already carries `url` for each file's current version, valid until linksExpireAt)
 // listing = { role, archived, can, folders, hiddenFolders, documents }. Every change answers with
 // the fresh listing, so the screen needs no second call.
@@ -140,11 +142,11 @@ function client(ctx, token) {
         at: new Date().toISOString(),
         fromStatus: entry.fromStatus,
         toStatus: entry.toStatus,
-        reason: entry.reason,
+        reason: firewallSafe(entry.reason),
         changedFields: entry.changedFields,
         beforeJson: entry.before === undefined ? undefined : JSON.stringify(entry.before),
         afterJson: entry.after === undefined ? undefined : JSON.stringify(entry.after),
-        summary: entry.summary,
+        summary: firewallSafe(entry.summary),
         source: "app"
       });
     } catch {
@@ -230,8 +232,8 @@ function client(ctx, token) {
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
-      subjectDataContext: { Subject: subject },
-      bodyDataContext: { ...brand, ...data }
+      subjectDataContext: { Subject: firewallSafe(subject) },
+      bodyDataContext: Object.fromEntries(Object.entries({ ...brand, ...data }).map(([k, v]) => [k, /Url$/.test(k) ? v : firewallSafe(v)]))
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -380,6 +382,17 @@ const fileCount = (n) => (n ? ` · ${n} file${n === 1 ? "" : "s"}` : "");
 // language fallback, and the app is English only).
 const NOTIFIER_CONFIGURATION = "cpm-inbox";
 const MAIL_TEMPLATE = "BuildnexaNotice";
+
+// The firewall in front of Blocks (docs/BLOCKS_GATEWAY_NESTED_ID_403.md) refuses a request whose
+// text has a closing bracket followed by an opening one, such as "Meeting 14 (test) (1 decision)"
+// or "(test)" (19 Dec); quotes in between don't help. Measured 2026-12-20 with signed-out probes. A
+// comma between the brackets, and typographic quotes in place of straight ones, read the same and
+// pass. Used on the free text of emails and history lines, which carry people's titles.
+function firewallSafe(value) {
+  if (typeof value !== "string" || !/[)\]][\s"'\u201d\u2019]*\(/.test(value)) return value;
+  const s = value.replace(/"([^"\n]*)"/g, "\u201c$1\u201d").replace(/"/g, "\u201d").replace(/'/g, "\u2019");
+  return s.replace(/([)\]])([\s\u201d\u2019]*)\(/g, (_, close, between) => `${close}${between.trim()}, (`);
+}
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
@@ -446,7 +459,9 @@ const SEQUENCES = {
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
   changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
-  inspection: { prefix: "INS", targetSchema: "Inspection" }
+  inspection: { prefix: "INS", targetSchema: "Inspection" },
+  meeting: { prefix: "MTG", targetSchema: "Meeting" },
+  task: { prefix: "TSK", targetSchema: "Task" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -619,6 +634,17 @@ const PROJECT_PERMISSIONS = {
   "drawing.pin": [PM, SUPT, DC, SUB], // DC added 2026-11-25 (P8, client agreed)
   "drawing.upload": [PM, DC, DESIGN], // design: revisions of their own discipline
   "drawing.manage_versions": [PM, DC], // supersede, void, register
+  // Markups (F2, docs/R2_DRAWINGS_PLAN.md, decisions D1-D2 of 17 Dec 2026): everyone who opens a sheet
+  // draws private markups; the GC team and the designer share theirs with the team; the PM and the
+  // document controller may remove a shared markup that is wrong or out of date.
+  "drawing.markup": ALL,
+  "drawing.share_markup": [PM, SUPT, DC, DESIGN],
+  "drawing.remove_shared_markup": [PM, DC],
+  // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
+  // just for themselves in their browser.
+  "drawing.set_scale": [PM, SUPT, DC, DESIGN],
+  // Sheet links (F4): who fixes the links found on a drawing (adds one by hand, hides a wrong one).
+  "drawing.edit_links": [PM, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
@@ -675,6 +701,16 @@ const PROJECT_PERMISSIONS = {
   "change_order.create": [PM],
   "change_order.approve": [PM], // within thresholds, never their own (comes with change orders)
   "change_order.approve_assigned": [OWNER],
+  // Meetings and tasks (docs/R2_MEETINGS_PLAN.md, decisions M1-M7): the contractor's team writes and
+  // issues minutes and sees all of them; everyone else sees issued minutes they attended or got a
+  // task from, and the tasks that are theirs or their company's.
+  "meeting.view": [PM, SUPT, DC],
+  "meeting.view_involved": [SUB, DESIGN, OWNER],
+  "meeting.run": [PM, SUPT, DC],
+  "task.view": [PM, SUPT, DC],
+  "task.view_own": [SUB, DESIGN, OWNER],
+  "task.create": [PM, SUPT, DC],
+  "task.complete_assigned": ALL,
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
@@ -1190,6 +1226,40 @@ async function downloadLink(db, me, args) {
   return { ok: true, url, fileName, contentType: v.contentType ?? "" };
 }
 
+// "From Documents" (R2): attach a file that is already in Documents to an RFI, a submittal, a
+// change order or the minutes of a meeting, instead of uploading it again. The answer is what an
+// upload answers (the file's facts, signed like an upload ticket), so the other Functions accept it
+// with the attachments they already take. All Functions share one service identity and its secret,
+// and every file belongs to that identity, so the record's own download links work for it.
+// The record keeps the version current now ("Door schedule v3.pdf"); a later version doesn't change it.
+// Only files the caller can see are offered; whoever sees the record then sees that copy.
+async function attachTickets(db, me, args) {
+  const ids = [...new Set((Array.isArray(args.documentIds) ? args.documentIds : []).map(String).filter(Boolean))];
+  if (!ids.length) throw new Refused("NO_FILES", "Choose a file first.");
+  if (ids.length > 10) throw new Refused("TOO_MANY_FILES", "Add at most 10 files at a time.");
+  const c = await projectContext(db, me, args.projectId);
+  await loadFolders(db, c);
+  const uploads = [];
+  for (const id of ids) {
+    const { doc } = await loadDoc(db, c, id);
+    if (doc.trashed) throw new Refused("NOT_FOUND", `${doc.name} is in the trash.`);
+    const v = (doc.versions ?? []).find((x) => Number(x.versionNo) === Number(doc.currentVersion));
+    if (!v?.fileId) throw new Refused("NOT_FOUND", `${doc.name} has no file yet.`);
+    const stem = doc.name.replace(/\.[^.]+$/, "");
+    const ext = extOf(v.fileName) || doc.ext;
+    const a = {
+      fileId: v.fileId,
+      thumbnailFileId: "",
+      fileName: `${stem} v${v.versionNo}${ext ? `.${ext}` : ""}`,
+      contentType: v.contentType || doc.contentType || "application/octet-stream",
+      sizeBytes: Number(v.sizeBytes ?? doc.sizeBytes ?? 0),
+      uploadedAt: new Date().toISOString()
+    };
+    uploads.push({ ...a, documentId: doc.ItemId, versionNo: Number(v.versionNo), ticket: await db.sign(ticketParts(a, me, c.projectId)) });
+  }
+  return { ok: true, uploads };
+}
+
 export default async function handler(input, ctx) {
   return handle(input, ctx, "documents", {
     list: (args, { db, me }) => list(db, me, args),
@@ -1203,6 +1273,7 @@ export default async function handler(input, ctx) {
     restore: (args, { db, me }) => restore(db, me, args),
     createFolder: (args, { db, me }) => createFolder(db, me, args),
     setFolderAccess: (args, { db, me }) => setFolderAccess(db, me, args),
-    downloadLink: (args, { db, me }) => downloadLink(db, me, args)
+    downloadLink: (args, { db, me }) => downloadLink(db, me, args),
+    attachTickets: (args, { db, me }) => attachTickets(db, me, args)
   });
 }

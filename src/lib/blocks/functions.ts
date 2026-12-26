@@ -20,7 +20,9 @@ export const FUNCTIONS = {
   budget: "052996c3-8afc-4b26-b62f-5eb1311d6fb1",
   changeOrders: "9baf2d8c-4321-4ba6-9ed3-18ead914b143",
   // Inspections (Part 1, 2026-12-13): pass/fail/N/A walks from templates, sign off, re-inspection.
-  inspections: "bfe53cbf-3a85-403f-9551-0ba5b3dbf1a2"
+  inspections: "bfe53cbf-3a85-403f-9551-0ba5b3dbf1a2",
+  // Meetings and tasks (Release 2, E1; docs/R2_MEETINGS_PLAN.md): minutes that become tasks.
+  meetings: "c951ce1f-88f3-46ec-bc8f-11ab629b7b29" as string
 } as const;
 
 // Every Buildnexa Function answers { ok: true, ... } or { ok: false, code, error }.

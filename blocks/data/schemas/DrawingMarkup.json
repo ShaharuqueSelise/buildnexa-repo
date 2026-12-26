@@ -1,0 +1,132 @@
+{
+  "schemaName": "DrawingMarkup",
+  "collectionName": "DrawingMarkups",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "sheetId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "fromRevisionIndex",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "toRevisionIndex",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "checkedRevisionIndex",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "version",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "kind",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "color",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "text",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "visibility",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "points",
+      "type": "Float",
+      "isArray": true
+    },
+    {
+      "name": "createdByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByCompanyId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "sharedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "voidedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "checkedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "updatedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "sharedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "voidedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "checkedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "lastChange",
+      "type": "LastChange",
+      "isArray": false
+    },
+    {
+      "name": "isVoided",
+      "type": "Boolean",
+      "isArray": false
+    }
+  ]
+}

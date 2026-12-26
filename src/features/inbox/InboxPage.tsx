@@ -33,7 +33,7 @@ const REMINDER_KINDS = ["rfi.due", "rfi.overdue", "rfi.digest", "punch.overdue",
 // Work that lands on me: an RFI's ball, new punch items for my company, a fix to check, a fix sent
 // back, failed checks on my company's work.
 const TURN_KINDS = ["rfi.turn", "punch.assigned", "punch.ready", "punch.rejected", "inspection.failed"];
-const DECIDED_KINDS = ["rfi.decided", "punch.closed", "inspection.signedOff", "inspection.passed"];
+const DECIDED_KINDS = ["rfi.decided", "punch.closed", "inspection.signedOff", "inspection.passed", "inspection.ownerSignedOff"];
 const kindOf = (n: AppNotification): Kind =>
   TURN_KINDS.includes(n.kind ?? "") ? "turn" : REMINDER_KINDS.includes(n.kind ?? "") ? "reminder" : DECIDED_KINDS.includes(n.kind ?? "") ? "decided" : "info";
 

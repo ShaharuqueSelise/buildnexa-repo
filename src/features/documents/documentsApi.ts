@@ -135,3 +135,12 @@ export async function uploadDocs(projectId: string, folderId: string, files: Fil
 export function docLink(projectId: string, documentId: string, versionNo?: number) {
   return call<{ url: string; fileName: string; contentType: string }>({ action: "downloadLink", projectId, documentId, versionNo });
 }
+
+/**
+ * "From Documents": the current versions of these files, signed like fresh uploads, to add to an
+ * RFI, submittal, change order or meeting. Refused for files the person can't see.
+ */
+export async function attachFromDocuments(projectId: string, documentIds: string[]) {
+  const { uploads } = await call<{ uploads: (NewAttachment & { documentId: string; versionNo: number })[] }>({ action: "attachTickets", projectId, documentIds });
+  return uploads.map(({ documentId: _d, versionNo: _v, ...a }) => a as NewAttachment);
+}

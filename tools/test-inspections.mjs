@@ -314,7 +314,7 @@ await test("numbers have no gaps and stay per project", async () => {
 const bells = (kind) => sent.filter((x) => x.type === "bell" && x.payload.kind === kind);
 const mails = () => sent.filter((x) => x.type === "mail");
 let six;
-await test("signed off with a fail: the company gets bell + email, the office a bell, nobody else", async () => {
+await test("signed off with a fail: the company and the owner get bell + email, the office a bell, nobody else", async () => {
   const c = await call("supt", { action: "create", clientRequestId: "n1", templateId: "tpl-dry", placeCode: "A.L2", companyId: "sub-co" });
   ok(c, "create");
   six = c.inspection;
@@ -330,9 +330,15 @@ await test("signed off with a fail: the company gets bell + email, the office a 
   expect(failedBell[0].payload.link === `/inspections/${six.id}`, "link");
   const office = bells("inspection.signedOff");
   expect(office.length === 1 && office[0].userIds.join() === "pm", `office bell to ${office.map((b) => b.userIds)} (not the supt who signed)`);
-  expect(mails().length === 1 && mails()[0].to.join() === "sub@test.example", `mail to ${mails().map((m) => m.to)}`);
-  expect(mails()[0].data.Text.includes("“Boxes fixed”") && !mails()[0].data.Text.includes("&"), "plain text in the email");
-  expect(r.told.bell === 2 && r.told.email === 1 && !r.told.failed.length, JSON.stringify(r.told));
+  const ownerBell = bells("inspection.ownerSignedOff");
+  expect(ownerBell.length === 1 && ownerBell[0].userIds.join() === "owner" && /INS-00\d signed off: 1 check failed/.test(ownerBell[0].payload.title), JSON.stringify(ownerBell.map((b) => [b.userIds, b.payload.title])));
+  expect(ownerBell[0].payload.body.includes("signed off by") && ownerBell[0].payload.link === `/inspections/${six.id}`, ownerBell[0].payload.body);
+  const subMail = mails().find((m) => m.to.join() === "sub@test.example");
+  const ownerMail = mails().find((m) => m.to.join() === "owner@test.example");
+  expect(mails().length === 2 && subMail && ownerMail, `mail to ${mails().map((m) => m.to)}`);
+  expect(subMail.data.Text.includes("“Boxes fixed”") && !subMail.data.Text.includes("&"), "plain text in the email");
+  expect(ownerMail.data.Heading.includes("signed off: 1 check failed") && ownerMail.data.ButtonLabel === "Open the inspection", JSON.stringify(ownerMail.data));
+  expect(r.told.bell === 3 && r.told.email === 2 && !r.told.failed.length, JSON.stringify(r.told));
 });
 
 await test("email off in the settings: bell only; the supt hears when the PM signs", async () => {
@@ -341,7 +347,7 @@ await test("email off in the settings: bell only; the supt hears when the PM sig
   ok(await call("pm", { action: "answer", inspectionId: c.inspection.id, answers: [{ lineId: c.inspection.lines[0].id, result: "fail", note: "Loose" }] }), "answer");
   sent.length = 0;
   ok(await call("pm", { action: "signOff", inspectionId: c.inspection.id }), "sign off");
-  expect(bells("inspection.failed").length === 1 && mails().length === 0, `bells ${bells("inspection.failed").length} mails ${mails().length}`);
+  expect(bells("inspection.failed").length === 1 && mails().every((m) => m.to.join() !== "sub@test.example"), `bells ${bells("inspection.failed").length} mails ${mails().map((m) => m.to)}`);
   expect(bells("inspection.signedOff")[0]?.userIds.join() === "supt", "the supt hears when the PM signs");
   rows("NotificationPreference").length = 0;
 });
@@ -370,6 +376,9 @@ await test("a re-inspection: the company hears it's coming; each line shows what
   ok(await call("supt", { action: "signOff", inspectionId: r.inspection.id }), "sign off");
   const passed = bells("inspection.passed");
   expect(passed.length === 1 && /passed: every check is OK/.test(passed[0].payload.title) && /re-inspection of INS-00\d/.test(passed[0].payload.body), JSON.stringify(passed.map((x) => x.payload)));
+  const ownerPassed = bells("inspection.ownerSignedOff");
+  expect(ownerPassed.length === 1 && ownerPassed[0].userIds.join() === "owner" && /signed off: everything passed/.test(ownerPassed[0].payload.title), JSON.stringify(ownerPassed.map((x) => x.payload.title)));
+  expect(mails().length === 1 && mails()[0].to.join() === "owner@test.example", `passed: only the owner gets an email, got ${mails().map((m) => m.to)}`);
   const owner = await call("owner", { action: "get", inspectionId: r.inspection.id });
   ok(owner, "owner reads the signed-off re-inspection");
   expect(owner.previous[line.id]?.note === "Box loose at C3", "owner sees last time (the first one is signed off too)");

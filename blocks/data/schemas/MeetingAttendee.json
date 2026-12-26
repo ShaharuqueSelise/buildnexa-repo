@@ -1,0 +1,22 @@
+{
+  "schemaName": "MeetingAttendee",
+  "collectionName": "MeetingAttendees",
+  "schemaType": 2,
+  "fields": [
+    {
+      "name": "userId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "name",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "companyName",
+      "type": "String",
+      "isArray": false
+    }
+  ]
+}

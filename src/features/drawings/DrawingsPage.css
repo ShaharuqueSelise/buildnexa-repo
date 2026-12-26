@@ -198,3 +198,111 @@
 /* styles.css centres every <section> at 1100 px; these sit in the page's own grid. */
 .m-drw-recent, .m-imp section { margin: 0 0 16px; max-width: none; }
 .m-imp section { margin: 0; }
+
+/* A whole set in the upload dialog (SetTable.tsx, F1) */
+.m-drw-set { border: 1px solid hsl(var(--border)); border-radius: 10px; display: grid; gap: 10px; padding: 10px 12px; min-width: 0; }
+.m-drw-set-fields { display: grid; gap: 8px 10px; grid-template-columns: minmax(0, 1.3fr) 150px minmax(0, 1fr) 120px; }
+.m-drw-set-fields > :nth-child(5) { grid-column: 1 / -1; }
+.m-drw-set-scroll { max-height: 52vh; overflow: auto; border: 1px solid hsl(var(--border)); border-radius: 8px; }
+.m-drw-set-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.m-drw-set-table th { position: sticky; top: 0; z-index: 1; background: hsl(var(--card)); text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: hsl(var(--muted-foreground)); padding: 6px 6px; border-bottom: 1px solid hsl(var(--border)); }
+.m-drw-set-table td { padding: 4px 6px; border-bottom: 1px solid hsl(var(--border) / .6); vertical-align: middle; }
+.m-drw-set-table td:nth-child(1) { width: 34px; text-align: right; }
+.m-drw-set-table td:nth-child(3) { width: 130px; }
+.m-drw-set-table td:nth-child(4) { min-width: 200px; }
+.m-drw-set-table td:nth-child(5) { width: 150px; }
+.m-drw-set-table td:nth-child(6) { width: 64px; }
+.m-drw-set-table .m-input { height: 32px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
+.m-drw-set-table tr.is-done td { opacity: .6; }
+.m-drw-set-table tr.is-bad td { background: hsl(var(--m-red-bg, 0 80% 96%) / .5); }
+.m-drw-set-thumb { display: block; width: 52px; height: 36px; object-fit: contain; background: #fff; border: 1px solid hsl(var(--border)); border-radius: 4px; }
+.m-drw-set-unsure { border-color: hsl(var(--warning-fg, 35 90% 40%)) !important; }
+.m-drw-set-rev { text-align: center; }
+.m-drw-set-state { width: 170px; }
+.m-drw-set-x { width: 28px; text-align: center; }
+.m-drw-set-state > * { vertical-align: middle; }
+.m-drw-set-err { color: hsl(var(--m-red-fg)); font-weight: 600; display: inline-flex; gap: 4px; align-items: flex-start; }
+@media (max-width: 720px) {
+  .m-drw-set-fields { grid-template-columns: 1fr 1fr; }
+  .m-drw-set-table td:nth-child(5), .m-drw-set-table th:nth-child(5) { display: none; }
+}
+
+/* Markups (F2): an SVG on the stage, in sheet units; only the shapes take the pointer, and none while a tool is drawing. */
+.m-mk-layer { left: 0; overflow: visible; pointer-events: none; position: absolute; top: 0; z-index: 1; }
+.m-mk-layer .m-mk { cursor: pointer; pointer-events: visiblePainted; }
+.m-mk-layer .m-mk.is-movable { cursor: move; }
+.m-mk-layer.is-drawing .m-mk { pointer-events: none; }
+.m-mk-text { font-family: inherit; paint-order: stroke; stroke: #fff; stroke-linejoin: round; stroke-width: 3px; user-select: none; }
+.m-mk-sel { stroke: hsl(var(--m-blue-fg)); }
+.m-mk-swatch { align-items: center; background: none; border: 1px solid transparent; border-radius: 999px; cursor: pointer; display: inline-flex; flex-shrink: 0; height: 26px; justify-content: center; padding: 0; width: 26px; }
+.m-mk-swatch span { border-radius: 999px; display: block; height: 14px; width: 14px; }
+.m-mk-swatch.is-on { border-color: hsl(var(--foreground) / .55); }
+.m-mk-swatch:disabled { cursor: not-allowed; opacity: .45; }
+.m-mk-static { cursor: default; opacity: .75; }
+.m-mk-dot { border-radius: 999px; display: inline-block; height: 12px; width: 12px; }
+
+/* Scale (F3): the 1:n chips in the Scale dialog; a scale found on the sheet is marked. */
+.m-sc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.m-sc-chip { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; padding: 4px 10px; }
+.m-sc-chip.is-found { border-color: hsl(var(--m-blue-fg) / .5); font-weight: 600; }
+.m-sc-chip.is-on { background: hsl(var(--foreground)); border-color: hsl(var(--foreground)); color: hsl(var(--background)); }
+.m-mk-reading { font-variant-numeric: tabular-nums; stroke-width: 4px; }
+
+/* Sheet links (F4): sheet numbers on the drawing open that sheet. Taps go through the stage (it holds the pointer); the buttons are for the keyboard. */
+.m-drw-links { inset: 0; pointer-events: none; position: absolute; }
+.m-drw-link { background: hsl(217 91% 60% / .08); border: 0; border-bottom: 2px solid hsl(217 91% 55% / .55); border-radius: 3px; padding: 0; pointer-events: none; position: absolute; }
+.m-drw-link.is-on, .m-drw-link:focus-visible { background: hsl(217 91% 60% / .22); border-bottom-color: hsl(217 91% 50%); outline: none; }
+.m-drw-links.is-editing .m-drw-link { border: 1.5px dashed hsl(217 91% 50% / .8); }
+.m-drw-link.is-manual { border-bottom-style: dotted; }
+.m-drw-links.is-editing .m-drw-link.is-hidden { background: hsl(0 0% 50% / .10); border-color: hsl(0 0% 50% / .6); }
+.m-drw-canvas.m-drw-on-link { cursor: pointer; }
+.m-drw-back-chip { align-items: center; background: hsl(217 91% 60% / .12); border: 1px solid hsl(217 91% 50% / .35); border-radius: 999px; color: inherit; cursor: pointer; display: inline-flex; font: inherit; font-size: 12px; gap: 4px; padding: 3px 10px; }
+
+/* Search inside drawings (F7): the register note, a hit's quote, highlights on the sheet, the find bar. */
+.m-drw-find-note { display: flex; flex-direction: column; gap: 4px; margin: -4px 0 12px; }
+.m-drw-card-hit { background: hsl(48 100% 60% / .18); border-radius: 4px; display: -webkit-box; font-size: 12px; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding: 2px 6px; }
+.m-drw-finds { inset: 0; pointer-events: none; position: absolute; }
+.m-drw-found { background: hsl(48 100% 55% / .35); border-radius: 3px; position: absolute; }
+.m-drw-found.is-current { background: hsl(32 100% 55% / .55); outline: 2px solid hsl(32 100% 45%); }
+.m-drw-findbar { align-items: center; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 999px; box-shadow: 0 4px 14px hsl(0 0% 0% / .12); display: flex; gap: 8px; left: 50%; padding: 4px 8px 4px 12px; position: absolute; top: 10px; transform: translateX(-50%); z-index: 5; }
+.m-drw-findbar-input { background: transparent; border: 0; color: inherit; font: inherit; min-width: 180px; outline: none; }
+
+/* ---------- QR labels (R2 drawings F5) ---------- */
+/* What a scanned label means: green = the print is current; red = out of date or withdrawn; amber = unknown. */
+.m-drw-scan { align-items: center; border-radius: 10px; display: flex; flex-wrap: wrap; font-weight: 600; gap: 10px; margin-bottom: 10px; padding: 10px 14px; }
+.m-drw-scan > span { flex: 1 1 260px; }
+.m-drw-scan button { border-radius: 7px; cursor: pointer; font-weight: 600; padding: 5px 10px; }
+.m-drw-scan.is-current { background: hsl(var(--m-green-bg)); border: 1px solid hsl(var(--m-green-fg) / 0.35); color: hsl(var(--m-green-fg)); }
+.m-drw-scan.is-old, .m-drw-scan.is-void { background: hsl(var(--m-red-fg)); color: #fff; }
+.m-drw-scan.is-old button, .m-drw-scan.is-void button { background: #fff; border: 0; color: hsl(var(--m-red-fg)); }
+.m-drw-scan.is-unknown { background: hsl(var(--m-amber-bg)); border: 1px solid hsl(var(--m-amber-fg) / 0.35); color: hsl(var(--m-amber-fg)); }
+.m-drw-scan.is-current button, .m-drw-scan.is-unknown button { background: transparent; border: 0; color: inherit; }
+.m-drw-scan button.m-drw-scan-x { align-items: center; background: transparent; color: inherit; display: inline-flex; padding: 4px; }
+.m-drw-scan button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.m-drw-scan-cant { align-items: center; display: flex; font-weight: 600; gap: 8px; margin: 10px 0 6px; }
+
+/* The label itself, in millimetres so the print is the same size on every printer. */
+.m-qr-label { background: #fff; border: 0.3mm dashed #9a9a9a; border-radius: 2mm; box-sizing: border-box; color: #000; display: flex; gap: 4mm; height: 52mm; overflow: hidden; padding: 4mm; width: 92mm; }
+.m-qr-code { flex: 0 0 38mm; height: 38mm; width: 38mm; }
+.m-qr-text { display: flex; flex-direction: column; font-family: inherit; gap: 0.8mm; min-width: 0; }
+.m-qr-number { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15pt; font-weight: 700; line-height: 1.1; }
+.m-qr-title { font-size: 9pt; font-weight: 600; line-height: 1.2; max-height: 2.4em; overflow: hidden; }
+.m-qr-rev { font-size: 8.5pt; font-weight: 700; }
+.m-qr-project { color: #444; font-size: 7pt; line-height: 1.2; max-height: 2.4em; overflow: hidden; }
+.m-qr-scan { font-size: 7pt; line-height: 1.2; margin-top: auto; }
+.m-qr-printed { color: #666; font-size: 6.5pt; }
+.m-qr-preview { display: flex; justify-content: center; overflow-x: auto; padding: 4px 0; }
+
+/* Printing: only the labels, ten to an A4 page (two across, five down). */
+.m-qr-print { display: none; }
+@media print {
+  @page { margin: 10mm; size: A4 portrait; }
+  body.m-printing-qr > *:not(.m-qr-print) { display: none !important; }
+  body.m-printing-qr { background: #fff !important; }
+  body.m-printing-qr .m-qr-print { display: block; }
+  .m-qr-sheet { display: grid; gap: 3mm 6mm; grid-auto-rows: 52mm; grid-template-columns: repeat(2, 92mm); }
+  .m-qr-label { break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
+/* ---------- export with pins and markups (R2 drawings F6) ---------- */
+.m-drw-ex-opts { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }

@@ -52,6 +52,17 @@ const PROJECT_PERMISSIONS = {
   "drawing.pin": [PM, SUPT, DC, SUB], // DC added 2026-11-25 (P8, client agreed)
   "drawing.upload": [PM, DC, DESIGN], // design: revisions of their own discipline
   "drawing.manage_versions": [PM, DC], // supersede, void, register
+  // Markups (F2, docs/R2_DRAWINGS_PLAN.md, decisions D1-D2 of 17 Dec 2026): everyone who opens a sheet
+  // draws private markups; the GC team and the designer share theirs with the team; the PM and the
+  // document controller may remove a shared markup that is wrong or out of date.
+  "drawing.markup": ALL,
+  "drawing.share_markup": [PM, SUPT, DC, DESIGN],
+  "drawing.remove_shared_markup": [PM, DC],
+  // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
+  // just for themselves in their browser.
+  "drawing.set_scale": [PM, SUPT, DC, DESIGN],
+  // Sheet links (F4): who fixes the links found on a drawing (adds one by hand, hides a wrong one).
+  "drawing.edit_links": [PM, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
@@ -108,6 +119,16 @@ const PROJECT_PERMISSIONS = {
   "change_order.create": [PM],
   "change_order.approve": [PM], // within thresholds, never their own (comes with change orders)
   "change_order.approve_assigned": [OWNER],
+  // Meetings and tasks (docs/R2_MEETINGS_PLAN.md, decisions M1-M7): the contractor's team writes and
+  // issues minutes and sees all of them; everyone else sees issued minutes they attended or got a
+  // task from, and the tasks that are theirs or their company's.
+  "meeting.view": [PM, SUPT, DC],
+  "meeting.view_involved": [SUB, DESIGN, OWNER],
+  "meeting.run": [PM, SUPT, DC],
+  "task.view": [PM, SUPT, DC],
+  "task.view_own": [SUB, DESIGN, OWNER],
+  "task.create": [PM, SUPT, DC],
+  "task.complete_assigned": ALL,
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],

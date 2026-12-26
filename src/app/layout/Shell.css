@@ -97,3 +97,14 @@
   .m-top > .m-rel:has(.m-project-switch), .m-top > .m-top-spacer { flex-shrink: 1; }
   .m-content { padding: 16px 12px; }
 }
+
+/* The outbox in the top bar (R2 · A3): changes still going out, or not saved. */
+.m-outbox-btn { align-items: center; background: hsl(var(--muted)); border: 1px solid hsl(var(--border)); border-radius: 999px; color: hsl(var(--muted-foreground)); cursor: pointer; display: inline-flex; font-size: 12px; font-weight: 500; gap: 6px; height: 30px; padding: 0 11px; white-space: nowrap; }
+.m-outbox-btn:hover { color: hsl(var(--foreground)); }
+.m-outbox-btn.is-failed { background: hsl(var(--warning-bg)); border-color: hsl(var(--warning-fg) / 0.4); color: hsl(var(--warning-fg)); }
+.m-outbox-row { align-items: flex-start; border-top: 1px solid hsl(var(--border)); display: flex; gap: 10px; padding: 9px 10px; }
+.m-outbox-row b { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-outbox-icon { color: hsl(var(--muted-foreground)); padding-top: 2px; }
+.m-outbox-state { color: hsl(var(--muted-foreground)); display: block; font-size: 12px; }
+.m-outbox-state.is-failed { color: hsl(var(--warning-fg)); }
+@media (max-width: 880px) { .m-outbox-btn span { display: none; } .m-outbox-btn { padding: 0 8px; } }

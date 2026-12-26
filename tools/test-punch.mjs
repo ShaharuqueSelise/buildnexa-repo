@@ -308,6 +308,8 @@ await test("send back needs a reason and asks for a NEW after photo", async () =
   ok(r, "send back");
   expect(r.item.status === "inProgress" && r.item.reopenCount === 1 && r.item.lastRejectReason === "Gap still visible at the head", "back in progress");
   expect(r.item.ballInCourtUserId === "sub" && r.item.afterPhotos === 0, "ball back with the company; old after photo no longer counts");
+  const sentBack = r.photos.filter((p) => p.role === "after");
+  expect(sentBack.length >= 1 && sentBack.every((p) => p.earlier === true), "the sent-back after photo is still shown, marked earlier");
   refused(await call("sub", { action: "markReady", itemId: first }), "AFTER_PHOTO_REQUIRED", "old photo");
   addPhoto(first, "after", "sub");
   ok(await call("sub", { action: "markReady", itemId: first }), "ready again");

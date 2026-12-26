@@ -15,8 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import {
   AlertTriangle, Camera, CheckCircle2, ClipboardCheck, Download, FileText, ImageOff, Kanban, Loader2, Lock, MapPin, MessageSquare, Pencil,
-  Play, Plus, RefreshCw, RotateCcw, Table2, Upload, UserRoundCog, Users, Wrench, XCircle
-} from "lucide-react";
+  Play, Plus, RefreshCw, RotateCcw, Table2, Upload, UserRoundCog, Users, Wrench, XCircle, Hourglass } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "../../lib/i18n/LocalizationProvider";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
@@ -44,10 +43,14 @@ import { DueLabel } from "../rfis/RfisPage";
 import { photoRefusal, retryPhoto } from "../photos/photosApi";
 import {
   BULK_MAX, PUNCH_ACTIVE, PUNCH_STATUSES, addPunchPhoto, createPunch, dropCreate, refusalText, retryCreate, runBulk, usePendingCreates, usePunchAction,
-  usePunchItem, usePunchList, usePunchPhotoQueue
+  usePunchItem, usePunchList, usePunchOutbox, usePunchOutboxByItem, usePunchPhotoQueue, sendPunch
 } from "./punchApi";
-import type { PendingCreate, PunchBulkOp, PunchDetail, PunchInput, PunchList, PunchPhoto, PunchPin, PunchPriority, PunchRow, PunchStatus } from "./punchApi";
+import type { InstantBody, InstantShow, PendingCreate, PunchBulkOp, PunchDetail, PunchInput, PunchList, PunchPhoto, PunchPin, PunchPriority, PunchRow, PunchStatus } from "./punchApi";
 import "./PunchPage.css";
+import { OutboxNote, SendingMark } from "../../shared/m/OutboxNote";
+import type { OutboxEntry } from "../../lib/outbox";
+import { useCurrentUser, userDisplayName } from "../profile/useCurrentUser";
+import { useWorkspace } from "../projects/projectsApi";
 import { SkLines, SkRows, SkStatus, SkTable, SkeletonPage } from "../../shared/m/Skeleton";
 import { uiLocale } from "../../lib/region";
 
@@ -371,7 +374,7 @@ function PendingRows({ ctx, pending }: { ctx: Ctx; pending: PendingCreate[] }) {
           <div style={{ minWidth: 0, flex: 1 }}>
             <div className="m-strong">{p.input.title}</div>
             <div className="m-small m-muted">{p.companyName}{p.input.location ? ` · ${p.input.location}` : ""}</div>
-            {p.state === "failed" ? <div className="m-small m-due-over">{p.error}</div> : null}
+            {p.state === "failed" ? <div className="m-small m-due-over">{p.error === "NO_CONNECTION" ? t("outbox.noConnection") : p.error || t("punch.sendFailed")}</div> : null}
           </div>
           {p.state === "sending" ? (
             <span className="m-small m-muted m-row" style={{ gap: 6 }}><Loader2 size={14} className="spin" />{fmt(t("punch.sending"), { secs: Math.round((Date.now() - p.startedAt) / 1000) })}</span>
@@ -406,6 +409,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
   const { t, projectId, today, onNavigate } = ctx;
   const queryClient = useQueryClient();
   const action = usePunchAction(projectId);
+  const outbox = usePunchOutboxByItem(projectId);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkCompany, setBulkCompany] = useState("");
   const [bulkOp, setBulkOp] = useState("");
@@ -534,7 +538,7 @@ function TableView({ ctx, items, data, photoQueue }: { ctx: Ctx; items: PunchRow
                   <td className="m-small m-hide-mobile">{placeLabel(p.placeCode, p.location, places) || <span className="m-muted">—</span>}</td>
                   <td className="m-hide-mobile">{p.assigneeCompanyName ? <CompanyChip name={p.assigneeCompanyName} color={colorFor(p.assigneeCompanyId)} /> : null}</td>
                   <td className="m-hide-mobile"><PriorityPill priority={p.priority} t={t} /></td>
-                  <td><StatusPill status={p.status} t={t} /></td>
+                  <td><StatusPill status={p.status} t={t} /><RowOutboxMark entries={outbox.get(p.ItemId)} t={t} /></td>
                   <td><DueLabel due={p.dueDate} done={!isActive(p.status)} today={today} t={t} /></td>
                   <td className="m-hide-mobile" onClick={(e) => e.stopPropagation()}>
                     <div className="m-row">
@@ -589,14 +593,28 @@ function moveOf(from: PunchStatus, to: PunchStatus): { op: "start" | "markReady"
   return { why: "punch.move.notThere" };
 }
 
+/** Under a row's status: "Sending…" while its changes go out, "Not saved" when one failed (A3). */
+function RowOutboxMark({ entries, t }: { entries?: OutboxEntry[]; t: T }) {
+  if (!entries?.length) return null;
+  const failed = entries.some((e) => e.state === "failed");
+  return <span className={cx("m-row-outbox", failed && "is-failed")}>{t(failed ? "outbox.notSavedMark" : "outbox.sendingMark")}</span>;
+}
+
 function BoardView({ ctx, items, trades, places, photoQueue }: { ctx: Ctx; items: PunchRow[]; trades: TradeCategory[]; places: Place[]; photoQueue: PhotoQueueState }) {
   const { t, projectId, today, onNavigate } = ctx;
   const action = usePunchAction(projectId);
+  const queryClient = useQueryClient();
+  const outbox = usePunchOutboxByItem(projectId);
   const [over, setOver] = useState<PunchStatus | null>(null);
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState<null | { kind: "void" | "sendBack" | "reopen"; item: PunchRow }>(null);
 
   const run = async (item: PunchRow, op: "start" | "markReady" | "close" | "sendBack" | "reopen" | "void", why?: string) => {
+    // Start and mark ready are shown at once and saved in the background (A3); the rest wait for the server.
+    if (op === "start" || op === "markReady") {
+      void sendPunch(queryClient, projectId, item, { action: op, itemId: item.ItemId });
+      return;
+    }
     setBusy((s) => new Set(s).add(item.ItemId));
     try {
       const body = op === "sendBack" || op === "reopen" || op === "void" ? { action: op, itemId: item.ItemId, reason: why ?? "" } : { action: op, itemId: item.ItemId };
@@ -653,7 +671,7 @@ function BoardView({ ctx, items, trades, places, photoQueue }: { ctx: Ctx; items
                   >
                     <div className="m-row" style={{ justifyContent: "space-between" }}>
                       <span className="m-row" style={{ gap: 6 }}><span className="m-mono m-muted">{p.number}</span><TradeChip trades={trades} value={p.trade} /><ChecklistChip entries={p.checklist} t={t} /></span>
-                      {busy.has(p.ItemId) ? <Loader2 size={14} className="spin" /> : <PriorityPill priority={p.priority} t={t} />}
+                      {busy.has(p.ItemId) ? <Loader2 size={14} className="spin" /> : outbox.get(p.ItemId) ? <RowOutboxMark entries={outbox.get(p.ItemId)} t={t} /> : <PriorityPill priority={p.priority} t={t} />}
                     </div>
                     <div className="m-row" style={{ alignItems: "flex-start" }}>
                       <Thumb url={p.beforeThumbUrl} size={48} state={rowThumb(p, photoQueue).state} />
@@ -1170,6 +1188,10 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   const { t, projectId, onNavigate } = ctx;
   const detail = usePunchItem(projectId, itemId);
   const action = usePunchAction(projectId);
+  const queryClient = useQueryClient();
+  const pendingHere = usePunchOutbox(projectId, itemId);
+  const me = useCurrentUser();
+  const { myUserId } = useWorkspace();
   const [reason, setReason] = useState<null | "sendBack" | "reopen" | "void">(null);
   const [comment, setComment] = useState("");
   const [mentioned, setMentioned] = useState<MentionPerson[]>([]);
@@ -1195,10 +1217,14 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   const can = d.can;
   const q = photoQueue.get(p.ItemId);
   const before = d.photos.filter((x) => x.role === "before");
-  const after = d.photos.filter((x) => x.role === "after");
+  const after = d.photos.filter((x) => x.role === "after" && !x.earlier);
+  // After photos from before a send-back: still shown, as the attempts that were sent back.
+  const earlierAfter = d.photos.filter((x) => x.role === "after" && x.earlier);
   const at = STEPS.indexOf(p.status);
   const busy = action.isPending;
   const anything = can.start || can.markReady || can.close || can.sendBack || can.reopen || can.void;
+  // Start / mark ready on its way: the buttons wait for the server's answer, and the line says so.
+  const stepping = stepGoing(pendingHere);
 
   const run = async (body: Parameters<typeof action.mutateAsync>[0], ok: string) => {
     try {
@@ -1211,6 +1237,16 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
     }
   };
 
+  // Everyday changes are shown at once and saved in the background (R2 · A3); decisions use run().
+  const instant = (body: InstantBody, show?: InstantShow) => void sendPunch(queryClient, projectId, p, body, show);
+  /** Start or mark ready: shown at once as "Starting work…", then "PI-015 in progress" when the server has it. */
+  const step = (action: "start" | "markReady") =>
+    void sendPunch(queryClient, projectId, p, { action, itemId: p.ItemId }).done.then(
+      () => ctx.toast(fmt(t(action === "start" ? "punch.startedToast" : "punch.readyToast"), { number: p.number })),
+      () => undefined // the item's "Not saved" note offers Retry / Discard
+    );
+  const myName = d.people.find((x) => x.userId === myUserId)?.displayName || userDisplayName(me.data?.data);
+
   const addPhotos = (role: "before" | "after", files: FileList | null) => {
     const list = [...(files ?? [])];
     const bad = list.filter((f) => photoRefusal(f));
@@ -1222,46 +1258,32 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
   };
 
   const photoColumn = (role: "before" | "after", photos: PunchPhoto[]) => {
-    const uploading = q && q[role] > 0 && q.uploading > 0;
-    const failed = q?.failed.length ? q.failed : [];
-    const canAdd = role === "before" ? can.addBeforePhoto : can.addAfterPhoto;
+    const uploading = Boolean(q && q[role] > 0 && q.uploading > 0);
+    const empty =
+      role === "before" && p.pinId && !p.photoMissing ? <><MapPin size={22} /><span>{t("punch.fromPin")}</span></>
+      : (
+        <>
+          {role === "before" && p.photoMissing ? <AlertTriangle size={22} /> : <Camera size={22} />}
+          <span>{role === "before" ? (p.photoMissing ? t("punch.photoMissingLong") : t("punch.noBefore")) : t("punch.noAfter")}</span>
+        </>
+      );
     return (
-      <div>
-        <h4>{t(role === "before" ? "punch.before" : "punch.after")}{photos.length > 1 ? ` · ${photos.length}` : ""}</h4>
-        {photos.length ? (
-          <div className="m-punch-photo-list">
-            {photos.map((ph) => (
-              <button key={ph.ItemId} type="button" className="m-punch-photo" onClick={() => onNavigate(`/photos/${ph.ItemId}`)} title={`${ph.uploadedByName} · ${fmtDateTime(ph.uploadedAt)}`}>
-                {ph.thumbUrl || ph.previewUrl ? <img src={ph.previewUrl ?? ph.thumbUrl} alt="" loading="lazy" /> : <span className="m-punch-nophoto"><ImageOff size={20} /></span>}
-                <small>{ph.uploadedByName} · {fmtDateTime(ph.uploadedAt)}</small>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="m-punch-nophoto">
-            {uploading && q.previews[role][0] ? (
-              <span className="m-punch-sending"><img src={q.previews[role][0]} alt="" /><small><Upload size={12} /> {t("punch.photoUploading")}</small></span>
-            ) : uploading ? (
-              <><Upload size={22} /><span>{t("punch.photoUploading")}</span></>
-            ) : role === "before" && p.pinId && !p.photoMissing ? (
-              <><MapPin size={22} /><span>{t("punch.fromPin")}</span></>
-            ) : (
-              <>
-                {role === "before" && p.photoMissing ? <AlertTriangle size={22} /> : <Camera size={22} />}
-                <span>{role === "before" ? (p.photoMissing ? t("punch.photoMissingLong") : t("punch.noBefore")) : t("punch.noAfter")}</span>
-              </>
-            )}
-          </div>
-        )}
-        <div className="m-row m-row-wrap" style={{ marginTop: 6 }}>
-          {failed.length ? <Button small variant="secondary" icon={<RefreshCw size={13} />} onClick={() => failed.forEach(retryPhoto)}>{t("punch.retryPhoto")}</Button> : null}
-          {canAdd ? (
-            <Button small variant={role === "after" && !photos.length ? "primary" : "secondary"} icon={<Camera size={13} />} onClick={() => (role === "before" ? beforeInput : afterInput).current?.click()}>
-              {t(role === "before" ? "punch.addBefore" : "punch.addAfter")}
-            </Button>
-          ) : null}
-        </div>
-      </div>
+      <PhotoColumn
+        t={t}
+        title={t(role === "before" ? "punch.before" : "punch.after")}
+        photos={photos}
+        earlier={role === "after" ? earlierAfter : []}
+        previews={uploading ? q?.previews[role] ?? [] : []}
+        uploading={uploading}
+        failed={q?.failed ?? []}
+        empty={empty}
+        addLabel={t(role === "before" ? "punch.addBefore" : "punch.addAfter")}
+        addPrimary={role === "after" && !photos.length}
+        canAdd={role === "before" ? can.addBeforePhoto : can.addAfterPhoto}
+        onAdd={() => (role === "before" ? beforeInput : afterInput).current?.click()}
+        onOpen={(id) => onNavigate(`/photos/${id}`)}
+        fmtWhen={fmtDateTime}
+      />
     );
   };
 
@@ -1282,7 +1304,9 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         {p.inspectionId && p.inspectionNumber ? (
           <button type="button" className="m-link m-small" onClick={() => onNavigate(`/inspections/${p.inspectionId}`)}>{fmt(t("punch.fromInspection"), { number: p.inspectionNumber })}</button>
         ) : null}
+        <SendingMark entries={pendingHere} />
       </div>
+      <OutboxNote entries={pendingHere} />
 
       {p.status === "inProgress" && p.lastRejectReason ? <div style={{ marginBottom: 12 }}><Note tone="warn"><b>{t("punch.sentBackBecause")}</b> {p.lastRejectReason}</Note></div> : null}
       {p.status === "void" && p.voidReason ? <div style={{ marginBottom: 12 }}><Note>{fmt(t("punch.voidedBecause"), { reason: p.voidReason })}</Note></div> : null}
@@ -1316,14 +1340,14 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
       />
 
       <div className="m-punch-actions">
-        {can.start ? <Button icon={<Play size={15} />} disabled={busy} onClick={() => void run({ action: "start", itemId: p.ItemId }, fmt(t("punch.startedToast"), { number: p.number }))}>{t("punch.action.start")}</Button> : null}
+        {can.start ? <Button icon={<Play size={15} />} disabled={busy} onClick={() => step("start")}>{t("punch.action.start")}</Button> : null}
         {can.markReady ? (
           <Button
             variant="success"
             icon={<CheckCircle2 size={15} />}
             disabled={busy || !can.hasAfterPhoto || can.checklistOpen > 0}
             title={!can.hasAfterPhoto ? t("punch.needAfterFirst") : can.checklistOpen ? fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 }) : t("punch.markReadyHint")}
-            onClick={() => void run({ action: "markReady", itemId: p.ItemId }, fmt(t("punch.readyToast"), { number: p.number }))}
+            onClick={() => step("markReady")}
           >
             {t("punch.action.markReady")}
           </Button>
@@ -1342,7 +1366,7 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         {can.reopen ? <Button variant="secondary" icon={<RotateCcw size={15} />} disabled={busy} onClick={() => setReason("reopen")}>{t("punch.action.reopen")}…</Button> : null}
         {can.void ? <Button variant="ghost" icon={<XCircle size={15} />} disabled={busy} onClick={() => setReason("void")}>{t("punch.action.void")}…</Button> : null}
         {busy ? <Loader2 size={16} className="spin" style={{ alignSelf: "center" }} /> : null}
-        {!anything ? <span className="m-small m-muted" style={{ alignSelf: "center" }}><Lock size={12} /> {isActive(p.status) ? t("punch.viewOnly") : t("punch.nothingToDo")}</span> : null}
+        {stepping ? <StepGoing kind={stepping} t={t} /> : !anything ? <WaitingLine item={p} canComment={can.comment} t={t} /> : null}
         {(can.markReady || can.close) && !can.hasAfterPhoto ? <span className="m-small m-muted" style={{ alignSelf: "center", flexBasis: "100%" }}>{t("punch.afterFirstNote")}</span> : null}
         {(can.markReady || can.close) && can.hasAfterPhoto && can.checklistOpen > 0 ? <span className="m-small m-muted" style={{ alignSelf: "center", flexBasis: "100%" }}>{fmt(t("punch.checklistOpen"), { open: can.checklistOpen, total: p.checklist?.length ?? 0 })} · {t("punch.checklistFirst")}</span> : null}
       </div>
@@ -1375,8 +1399,11 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
         <h4><MessageSquare size={13} /> {fmt(t("punch.comments"), { count: d.comments.length })}</h4>
         <div className="m-thread">
           {d.comments.map((c) => (
-            <div key={c.ItemId} className="m-msg">
-              <div className="m-row" style={{ justifyContent: "space-between" }}><b>{c.authorName}</b><span className="m-small m-muted">{fmtDateTime(c.postedAt)}</span></div>
+            <div key={c.ItemId} className={cx("m-msg", c.outbox === "sending" && "is-sending", c.outbox === "failed" && "is-failed")}>
+              <div className="m-row" style={{ justifyContent: "space-between" }}>
+                <b>{c.authorName}</b>
+                {c.outbox === "failed" ? <span className="m-small m-due-over">{t("outbox.notSavedMark")}</span> : c.outbox ? <span className="m-small m-muted">{t("outbox.sendingMark")}</span> : <span className="m-small m-muted">{fmtDateTime(c.postedAt)}</span>}
+              </div>
               <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}><MentionText body={c.body} mentions={c.mentions ?? []} /></p>
             </div>
           ))}
@@ -1387,7 +1414,15 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
             <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={d.people ?? []} placeholder={t("punch.commentMentionPh")} disabled={busy} />
             <Button
               disabled={!comment.trim() || busy}
-              onClick={() => void run({ action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: mentionIds(comment, mentioned) }, t("punch.commentPosted")).then((ok) => { if (ok) { setComment(""); setMentioned([]); } })}
+              onClick={() => {
+                const ids = mentionIds(comment, mentioned);
+                instant(
+                  { action: "comment", itemId: p.ItemId, body: comment.trim(), mentionUserIds: ids },
+                  { author: { userId: myUserId, name: myName }, mentions: mentioned.filter((m) => ids.includes(m.userId)).map((m) => ({ userId: m.userId, displayName: m.displayName })) }
+                );
+                setComment("");
+                setMentioned([]);
+              }}
             >
               {t("punch.post")}
             </Button>
@@ -1429,7 +1464,10 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           places={placesOf(list?.places)}
           trades={list?.trades ?? []}
           onClose={() => setEditing(false)}
-          onSave={(changes) => void run({ action: "edit", itemId: p.ItemId, version: p.version, changes }, fmt(t("punch.savedChanges"), { number: p.number })).then((ok) => ok && setEditing(false))}
+          onSave={(changes) => {
+            instant({ action: "edit", itemId: p.ItemId, version: p.version, changes });
+            setEditing(false);
+          }}
         />
       ) : null}
       {reassign ? (
@@ -1439,10 +1477,136 @@ function PunchDrawer({ ctx, itemId, list, photoQueue, onClose }: { ctx: Ctx; ite
           companies={list?.companies ?? []}
           busy={busy}
           onClose={() => setReassign(false)}
-          onSave={(companyId, userId) => void run({ action: "reassign", itemId: p.ItemId, assigneeCompanyId: companyId, assigneeUserId: userId || undefined }, fmt(t("punch.reassignedToast"), { number: p.number })).then((ok) => ok && setReassign(false))}
+          onSave={(companyId, userId) => {
+            const company = list?.companies.find((c) => c.companyId === companyId);
+            instant(
+              { action: "reassign", itemId: p.ItemId, assigneeCompanyId: companyId, assigneeUserId: userId || undefined },
+              { assigneeCompanyName: company?.companyName, assigneeName: company?.people.find((x) => x.userId === userId)?.displayName }
+            );
+            setReassign(false);
+          }}
         />
       ) : null}
     </Drawer>
+  );
+}
+
+/**
+ * One side of the item's photos (before or after): the chosen photo large, with who took it and
+ * when; a row of thumbnails to switch between them, with uploads still going up; and, for after
+ * photos, the earlier attempts that were sent back (17 Dec 2026).
+ */
+function PhotoColumn(props: {
+  t: T;
+  title: string;
+  photos: PunchPhoto[];
+  earlier: PunchPhoto[];
+  previews: string[];
+  uploading: boolean;
+  failed: string[];
+  empty: ReactNode;
+  addLabel: string;
+  addPrimary: boolean;
+  canAdd: boolean;
+  onAdd: () => void;
+  onOpen: (photoId: string) => void;
+  fmtWhen: (iso?: string) => string;
+}) {
+  const { t, photos, earlier, previews, uploading, failed } = props;
+  const [chosen, setChosen] = useState<string | null>(null);
+  const main = photos.find((x) => x.ItemId === chosen) ?? photos[0];
+  // Without a saved photo yet, the first upload in progress takes the big spot.
+  const mainPreview = !main ? previews[0] : undefined;
+  const stripPreviews = main ? previews : previews.slice(1);
+  const tiles = photos.length + stripPreviews.length;
+  return (
+    <div className="m-pcol">
+      <h4>{props.title}{photos.length > 1 ? ` · ${photos.length}` : ""}</h4>
+      {main ? (
+        <button type="button" className="m-pcol-main" onClick={() => props.onOpen(main.ItemId)} title={t("punch.openPhoto")}>
+          {main.previewUrl || main.thumbUrl ? <img src={main.previewUrl ?? main.thumbUrl} alt={main.caption || props.title} /> : <span className="m-pcol-none"><ImageOff size={22} /></span>}
+          <span className="m-pcol-cap">{main.uploadedByName} · {props.fmtWhen(main.uploadedAt)}</span>
+        </button>
+      ) : mainPreview ? (
+        <div className="m-pcol-main is-sending">
+          <img src={mainPreview} alt="" />
+          <span className="m-pcol-cap"><Loader2 size={12} className="spin" /> {t("punch.photoUploading")}</span>
+        </div>
+      ) : (
+        <div className="m-punch-nophoto">{uploading ? <><Upload size={22} /><span>{t("punch.photoUploading")}</span></> : props.empty}</div>
+      )}
+      {tiles > 1 ? (
+        <div className="m-pcol-strip">
+          {photos.map((ph) => (
+            <button key={ph.ItemId} type="button" className={cx("m-pcol-thumb", ph.ItemId === main?.ItemId && "is-on")} onClick={() => setChosen(ph.ItemId)} title={`${ph.uploadedByName} · ${props.fmtWhen(ph.uploadedAt)}`}>
+              {ph.thumbUrl || ph.previewUrl ? <img src={ph.thumbUrl ?? ph.previewUrl} alt="" loading="lazy" /> : <ImageOff size={16} />}
+            </button>
+          ))}
+          {stripPreviews.map((url) => (
+            <span key={url} className="m-pcol-thumb is-sending" title={t("punch.photoUploading")}><img src={url} alt="" /><Loader2 size={16} className="spin" /></span>
+          ))}
+        </div>
+      ) : null}
+      {failed.length || props.canAdd ? (
+        <div className="m-row m-row-wrap" style={{ marginTop: 8 }}>
+          {failed.length ? <Button small variant="secondary" icon={<RefreshCw size={13} />} onClick={() => failed.forEach(retryPhoto)}>{t("punch.retryPhoto")}</Button> : null}
+          {props.canAdd ? <Button small variant={props.addPrimary ? "primary" : "secondary"} icon={<Camera size={13} />} onClick={props.onAdd}>{props.addLabel}</Button> : null}
+        </div>
+      ) : null}
+      {earlier.length ? (
+        <div className="m-pcol-earlier">
+          <span className="m-small m-muted"><RotateCcw size={12} /> {fmt(t("punch.earlierAfter"), { count: earlier.length })}</span>
+          <div className="m-pcol-strip">
+            {earlier.map((ph) => (
+              <button key={ph.ItemId} type="button" className="m-pcol-thumb is-earlier" onClick={() => props.onOpen(ph.ItemId)} title={`${ph.uploadedByName} · ${props.fmtWhen(ph.uploadedAt)}`}>
+                {ph.thumbUrl || ph.previewUrl ? <img src={ph.thumbUrl ?? ph.previewUrl} alt="" loading="lazy" /> : <ImageOff size={16} />}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Which status step of the person's is on its way to the server, if any. */
+export function stepGoing(pending: OutboxEntry[]): "start" | "markReady" | undefined {
+  const e = pending.find((x) => x.state !== "failed" && (x.kind === "start" || x.kind === "markReady"));
+  return e?.kind as "start" | "markReady" | undefined;
+}
+
+/** "Starting work…" / "Marking it ready…" in place of the buttons while the step is saved. */
+export function StepGoing({ kind, t, big }: { kind: "start" | "markReady"; t: T; big?: boolean }) {
+  return (
+    <div className={cx("m-punch-waiting", big && "is-big")}>
+      <Loader2 size={big ? 18 : 16} className="spin" />
+      <span>
+        <b>{t(kind === "start" ? "punch.going.start" : "punch.going.markReady")}</b>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Shown instead of the action buttons when the person has nothing to do on the item: who has it
+ * now and what they do next, instead of a bare "view only" (17 Dec 2026).
+ */
+export function WaitingLine({ item, canComment, t, big }: { item: PunchRow; canComment: boolean; t: T; big?: boolean }) {
+  const done = !isActive(item.status);
+  const name = item.ballInCourtName || (item.ballInCourtRole !== "verifier" ? item.assigneeCompanyName : "");
+  const text = done
+    ? t("punch.nothingToDo")
+    : name
+      ? fmt(t(item.ballInCourtRole === "verifier" ? "punch.waitingCheck" : "punch.waitingFix"), { name })
+      : t("punch.waitingNobody");
+  return (
+    <div className={cx("m-punch-waiting", big && "is-big")}>
+      {done ? <CheckCircle2 size={big ? 18 : 16} /> : <Hourglass size={big ? 18 : 16} />}
+      <span>
+        <b>{text}</b>
+        {!done ? <small>{t(canComment ? "punch.waitingComment" : "punch.waitingFollow")}</small> : null}
+      </span>
+    </div>
   );
 }
 

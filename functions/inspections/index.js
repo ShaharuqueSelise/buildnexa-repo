@@ -149,11 +149,11 @@ function client(ctx, token) {
         at: new Date().toISOString(),
         fromStatus: entry.fromStatus,
         toStatus: entry.toStatus,
-        reason: entry.reason,
+        reason: firewallSafe(entry.reason),
         changedFields: entry.changedFields,
         beforeJson: entry.before === undefined ? undefined : JSON.stringify(entry.before),
         afterJson: entry.after === undefined ? undefined : JSON.stringify(entry.after),
-        summary: entry.summary,
+        summary: firewallSafe(entry.summary),
         source: "app"
       });
     } catch {
@@ -239,8 +239,8 @@ function client(ctx, token) {
       purpose: MAIL_TEMPLATE,
       language: MAIL_LANGUAGE,
       projectKey: ctx.context.tenantId,
-      subjectDataContext: { Subject: subject },
-      bodyDataContext: { ...brand, ...data }
+      subjectDataContext: { Subject: firewallSafe(subject) },
+      bodyDataContext: Object.fromEntries(Object.entries({ ...brand, ...data }).map(([k, v]) => [k, /Url$/.test(k) ? v : firewallSafe(v)]))
     });
   }
   // Where links in emails point: the app's address in this environment.
@@ -389,6 +389,17 @@ const fileCount = (n) => (n ? ` · ${n} file${n === 1 ? "" : "s"}` : "");
 // language fallback, and the app is English only).
 const NOTIFIER_CONFIGURATION = "cpm-inbox";
 const MAIL_TEMPLATE = "BuildnexaNotice";
+
+// The firewall in front of Blocks (docs/BLOCKS_GATEWAY_NESTED_ID_403.md) refuses a request whose
+// text has a closing bracket followed by an opening one, such as "Meeting 14 (test) (1 decision)"
+// or "(test)" (19 Dec); quotes in between don't help. Measured 2026-12-20 with signed-out probes. A
+// comma between the brackets, and typographic quotes in place of straight ones, read the same and
+// pass. Used on the free text of emails and history lines, which carry people's titles.
+function firewallSafe(value) {
+  if (typeof value !== "string" || !/[)\]][\s"'\u201d\u2019]*\(/.test(value)) return value;
+  const s = value.replace(/"([^"\n]*)"/g, "\u201c$1\u201d").replace(/"/g, "\u201d").replace(/'/g, "\u2019");
+  return s.replace(/([)\]])([\s\u201d\u2019]*)\(/g, (_, close, between) => `${close}${between.trim()}, (`);
+}
 const MAIL_LANGUAGE = "en-US";
 // Development until the app is released (then the Function variable APP_URL says where it runs).
 const DEFAULT_APP_URL = "https://dbldiu.slsblx.com:5173";
@@ -455,7 +466,9 @@ const SEQUENCES = {
   punchItem: { prefix: "PI", targetSchema: "PunchItem" },
   changeEvent: { prefix: "CE", targetSchema: "ChangeEvent" },
   changeOrder: { prefix: "CO", targetSchema: "ChangeOrder" },
-  inspection: { prefix: "INS", targetSchema: "Inspection" }
+  inspection: { prefix: "INS", targetSchema: "Inspection" },
+  meeting: { prefix: "MTG", targetSchema: "Meeting" },
+  task: { prefix: "TSK", targetSchema: "Task" }
 };
 const formatNumber = (prefix, n, padWidth = 3) => `${prefix}-${String(n).padStart(padWidth, "0")}`;
 const SEQ_FIELDS = "ItemId projectId key prefix padWidth lastValue claimRef claimedAt";
@@ -628,6 +641,17 @@ const PROJECT_PERMISSIONS = {
   "drawing.pin": [PM, SUPT, DC, SUB], // DC added 2026-11-25 (P8, client agreed)
   "drawing.upload": [PM, DC, DESIGN], // design: revisions of their own discipline
   "drawing.manage_versions": [PM, DC], // supersede, void, register
+  // Markups (F2, docs/R2_DRAWINGS_PLAN.md, decisions D1-D2 of 17 Dec 2026): everyone who opens a sheet
+  // draws private markups; the GC team and the designer share theirs with the team; the PM and the
+  // document controller may remove a shared markup that is wrong or out of date.
+  "drawing.markup": ALL,
+  "drawing.share_markup": [PM, SUPT, DC, DESIGN],
+  "drawing.remove_shared_markup": [PM, DC],
+  // Scale (F3): the GC team and the designer set a revision's scale for everyone; the others set one
+  // just for themselves in their browser.
+  "drawing.set_scale": [PM, SUPT, DC, DESIGN],
+  // Sheet links (F4): who fixes the links found on a drawing (adds one by hand, hides a wrong one).
+  "drawing.edit_links": [PM, DC, DESIGN],
   // Revision impact (2026-11-27): the GC team follows up a new revision (who confirmed, reminders,
   // flagged pins still valid); each subcontractor company confirms it builds to the new revision.
   "drawing.follow_up_revision": [PM, SUPT, DC],
@@ -684,6 +708,16 @@ const PROJECT_PERMISSIONS = {
   "change_order.create": [PM],
   "change_order.approve": [PM], // within thresholds, never their own (comes with change orders)
   "change_order.approve_assigned": [OWNER],
+  // Meetings and tasks (docs/R2_MEETINGS_PLAN.md, decisions M1-M7): the contractor's team writes and
+  // issues minutes and sees all of them; everyone else sees issued minutes they attended or got a
+  // task from, and the tasks that are theirs or their company's.
+  "meeting.view": [PM, SUPT, DC],
+  "meeting.view_involved": [SUB, DESIGN, OWNER],
+  "meeting.run": [PM, SUPT, DC],
+  "task.view": [PM, SUPT, DC],
+  "task.view_own": [SUB, DESIGN, OWNER],
+  "task.create": [PM, SUPT, DC],
+  "task.complete_assigned": ALL,
   // Reports
   "report.view": [PM, OWNER],
   "report.view_relevant": [SUPT, DC, SUB, DESIGN],
@@ -1217,6 +1251,8 @@ async function linePunch(db, c, punchItemIds) {
 // - signed off with failed checks: the inspected company's people (bell + email: there is work);
 // - signed off, everything passed: the inspected company's people (bell);
 // - signed off, either way: the other PMs and superintendents on the team (bell);
+// - signed off, either way: the owner's representatives (bell + email: owners seldom open the
+//   app, and a signed-off inspection is the first time they may see it; added 2026-12-15);
 // - a re-inspection started: the inspected company's people (bell), so they know it's coming.
 // The person who did it is never told. Punch items made from failed lines tell their company
 // through the punch Function. A notice that fails never fails the change.
@@ -1224,6 +1260,7 @@ const PREF_FIELDS = "ItemId userId emailEnabled";
 const inspLink = (i) => `/inspections/${i.ItemId}`;
 const companyPeople = (c, i) => (i.companyId ? c.active.filter((m) => m.role === SUB && m.companyId === i.companyId) : []);
 const officePeople = (c) => c.active.filter((m) => m.role === PM || m.role === SUPT);
+const ownerPeople = (c) => c.active.filter((m) => m.role === OWNER);
 const whereText = (i, c) => (i.placeCode ? placePathOf(i.placeCode, c.sitePlaces) : "") || i.location || "";
 const listOf = (texts, max = 3) => texts.slice(0, max).map((x) => `“${x}”`).join(", ") + (texts.length > max ? `, +${texts.length - max} more` : "");
 
@@ -1240,6 +1277,13 @@ function noticesFor(c, insp, event, extra = {}) {
       body: `${head}${re}${insp.companyName ? ` · ${insp.companyName}` : ""}`,
       email: false
     }];
+    out.push({
+      kind: "ownerSignedOff",
+      to: ownerPeople(c),
+      title: `${insp.number} signed off: ${outcome}`,
+      body: `${head}${re}${insp.companyName ? ` · ${insp.companyName}` : ""} · signed off by ${actor(c)}`,
+      email: true
+    });
     if (failed.length) {
       out.push({
         kind: "failed",

@@ -11,7 +11,7 @@
 
 const RR_PROPOSED = ["pending", "rejected"];
 const RR_PREF_FIELDS = "ItemId userId emailEnabled";
-const rrHtml = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Mail escapes every template value itself: values go in as plain text (17 Dec 2026, "&amp;" fix).
 const rrName = (c) => c.mine?.displayName || "Someone";
 
 /** Issued to the team (current or superseded): not a proposal and not voided. */
@@ -141,10 +141,10 @@ async function rrSend(db, c, people, { title, body, link, kind, subject, text, b
       for (const m of people) {
         if (!m.email || off.has(m.userId)) continue;
         tasks.push(db.mail(m.email, fullSubject, {
-          DisplayName: rrHtml(m.displayName || ""),
-          Heading: rrHtml(subject),
-          Text: rrHtml(text),
-          ProjectName: rrHtml(c.project?.name || ""),
+          DisplayName: m.displayName || "",
+          Heading: subject,
+          Text: text,
+          ProjectName: c.project?.name || "",
           ButtonLabel: button,
           ButtonUrl: `${db.appUrl}${link}`,
           SettingsUrl: `${db.appUrl}/inbox?tab=settings`

@@ -1,0 +1,137 @@
+{
+  "schemaName": "Meeting",
+  "collectionName": "Meetings",
+  "schemaType": 1,
+  "fields": [
+    {
+      "name": "tenantRole",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "projectId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "number",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "seq",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "version",
+      "type": "Int",
+      "isArray": false
+    },
+    {
+      "name": "clientRequestId",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "title",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "heldOn",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "location",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "attendees",
+      "type": "MeetingAttendee",
+      "isArray": true
+    },
+    {
+      "name": "guests",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "notesB64",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "summary",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "decisions",
+      "type": "String",
+      "isArray": true
+    },
+    {
+      "name": "actions",
+      "type": "MeetingAction",
+      "isArray": true
+    },
+    {
+      "name": "openQuestions",
+      "type": "String",
+      "isArray": true
+    },
+    {
+      "name": "status",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "aiDrafted",
+      "type": "Boolean",
+      "isArray": false
+    },
+    {
+      "name": "attachments",
+      "type": "Attachment",
+      "isArray": true
+    },
+    {
+      "name": "createdByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "issuedByUserId",
+      "type": "ID",
+      "isArray": false
+    },
+    {
+      "name": "createdByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "issuedByName",
+      "type": "String",
+      "isArray": false
+    },
+    {
+      "name": "createdAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "issuedAt",
+      "type": "DateTime",
+      "isArray": false
+    },
+    {
+      "name": "lastChange",
+      "type": "LastChange",
+      "isArray": false
+    }
+  ]
+}

@@ -141,7 +141,7 @@ const sheetBy = (n) => mine("Sheet").find((s) => s.sheetNumber === n && !s.isVoi
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 // Publishes sheets the way the browser does: upload links (PDF + thumbnail), the PUTs are skipped, then publish.
-async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper, projectId = P, name, withDetail } = {}) {
+async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper, projectId = P, name, withDetail, quiet } = {}) {
   const files = list.map((x) => ({ name: name ?? x.fileName ?? `${x.sheetNumber}.pdf`, sizeBytes, ...(thumb ? { thumb: { contentType: "image/png", sizeBytes: 60_000 } } : {}) }));
   const links = await call(user, { action: "uploadLinks", files }, projectId);
   if (!links.ok) return links;
@@ -157,7 +157,7 @@ async function publish(user, list, { sizeBytes = 8_000_000, thumb = true, tamper
     ...list[i],
     ...(tamper ?? {})
   }));
-  return call(user, { action: "publish", sheets, ...(withDetail ? { withDetail: true } : {}) }, projectId);
+  return call(user, { action: "publish", sheets, ...(withDetail ? { withDetail: true } : {}), ...(quiet ? { quiet: true } : {}) }, projectId);
 }
 const bells = (kind) => sent.filter((s) => s.type === "bell" && s.payload.kind === kind);
 
@@ -170,12 +170,12 @@ await test("company admin not on the team gets nothing; what each role may do", 
   expect(r.sheets.length === 0, "foreign sheet hidden");
   expect(r.disciplines.some((d) => d.name === "Architectural"), "default disciplines");
   const want = {
-    pm: "upload manage pin createRfi createPunch followUp approve",
-    dc: "upload manage pin createRfi followUp approve", // P8
-    design: "upload",
-    supt: "pin createRfi createPunch followUp approve",
-    sub: "pin createRfi confirm",
-    owner: ""
+    pm: "upload manage pin createRfi createPunch followUp approve markup shareMarkup setScale editLinks",
+    dc: "upload manage pin createRfi followUp approve markup shareMarkup setScale editLinks", // P8
+    design: "upload markup shareMarkup setScale editLinks",
+    supt: "pin createRfi createPunch followUp approve markup shareMarkup setScale",
+    sub: "pin createRfi confirm markup", // F2: private markups only
+    owner: "markup"
   };
   for (const [u, w] of Object.entries(want)) {
     const x = await call(u, { action: "list" });
@@ -813,6 +813,183 @@ await test("a revision uploaded for an RFI: checked, linked, approvers sent to t
   const issued = await publish("pm", [{ ...row, revisionLabel: "4" }]);
   expect(issued.results[0].ok && !issued.results[0].proposed, JSON.stringify(issued.results));
   expect((mine("SheetRevision").find((x) => x.ItemId === issued.results[0].revisionId).rfiIds ?? []).join() === "rfi-gc", "issued and linked");
+});
+
+await test("a whole set: batches publish quietly, then one notice for all of it", async () => {
+  sent.length = 0;
+  const one = await publish("pm", [{ sheetNumber: "Z-901" }, { sheetNumber: "Z-902" }], { quiet: true });
+  const two = await publish("pm", [{ sheetNumber: "Z-903" }], { quiet: true });
+  expect([...one.results, ...two.results].every((x) => x.ok), JSON.stringify([one, two]));
+  expect(!bells("drawing.revision_published").length && !sent.some((x) => x.type === "mail"), "quiet batches tell nobody");
+  const ids = [...one.results, ...two.results].map((x) => x.revisionId);
+  // Someone else can't announce the PM's revisions.
+  const other = await call("dc", { action: "announce", revisionIds: ids });
+  ok(other, "dc call");
+  expect(other.notified.bell === 0 && !bells("drawing.revision_published").length, "not dc's uploads");
+  const told = await call("pm", { action: "announce", revisionIds: [...ids, "made-up-id"] });
+  ok(told, "announce");
+  const b = bells("drawing.revision_published");
+  expect(b.length === 1 && b[0].payload.title === "3 drawing revisions issued" && b[0].payload.body.includes("Z-903"), JSON.stringify(b.map((x) => x.payload)));
+  // A designer's set: proposals, the approvers told once.
+  sent.length = 0;
+  const d = await publish("design", [{ sheetNumber: "Z-904" }, { sheetNumber: "Z-905" }], { quiet: true });
+  expect(d.results.every((x) => x.ok && x.proposed) && !bells("drawing.revision_proposed").length, JSON.stringify(d.results));
+  ok(await call("design", { action: "announce", revisionIds: d.results.map((x) => x.revisionId) }), "designer announce");
+  const p = bells("drawing.revision_proposed");
+  expect(p.length === 1 && p[0].payload.title === "Approve 2 drawing revisions", JSON.stringify(p.map((x) => x.payload)));
+  refused(await call("owner", { action: "announce", revisionIds: ids }), "NOT_ALLOWED", "owner");
+});
+
+await test("markups: private by default, shared by the GC team and the designer, removed by their author or the PM/DC", async () => {
+  sent.length = 0;
+  const made = await publish("pm", [{ sheetNumber: "K-101", title: "Markup sheet" }]);
+  ok(made, "sheet");
+  const sheetId = made.results[0].sheetId;
+  const detail = (u) => call(u, { action: "sheet", sheetId });
+  const rev = (await detail("pm")).revisions.find((r) => r.status === "current").revisionIndex;
+  const cloud = { action: "addMarkup", sheetId, revisionIndex: rev, kind: "cloud", color: "red", points: [0.1, 0.1, 0.3, 0.2], text: "Check with the architect" };
+  // Private: only its author sees it.
+  const mine = await call("pm", cloud);
+  ok(mine, "pm cloud");
+  expect(!mine.markup.shared && mine.markup.mine && mine.markup.canEdit && mine.markup.canShare && mine.notified === 0, JSON.stringify(mine.markup));
+  expect((await detail("pm")).markups.length === 1, "pm sees it");
+  expect((await detail("dc")).markups.length === 0, "dc doesn't see a private markup");
+  // Everyone who opens drawings draws private markups; only the GC team and the designer share.
+  ok(await call("owner", { ...cloud, text: "Owner's own note" }), "owner private");
+  ok(await call("sub", { ...cloud, kind: "pen", points: [0.1, 0.1, 0.2, 0.2, 0.25, 0.3] }), "sub private pen");
+  refused(await call("sub", { ...cloud, shared: true }), "NOT_ALLOWED", "sub can't share");
+  const subOwn = (await detail("sub")).markups[0];
+  refused(await call("sub", { action: "shareMarkup", markupId: subOwn.ItemId, shared: true }), "NOT_ALLOWED", "sub can't share later either");
+  expect(!subOwn.canShare && subOwn.canEdit, "sub: edit yes, share no");
+  // Shapes, text and colour are checked.
+  refused(await call("pm", { ...cloud, kind: "arrow", points: [0.1, 0.2, 0.3] }), "BAD_SHAPE", "3 numbers");
+  refused(await call("pm", { ...cloud, kind: "text", points: [0.5, 0.5], text: "  " }), "NO_TEXT", "empty text");
+  refused(await call("pm", { ...cloud, color: "pink" }), "BAD_COLOR", "colour");
+  refused(await call("pm", { ...cloud, points: [0.1, 0.1, 1.4, 0.2] }), "BAD_SHAPE", "off the sheet");
+  refused(await call("pm", { ...cloud, kind: "laser" }), "BAD_KIND", "kind");
+  refused(await call("pm", { ...cloud, revisionIndex: rev + 5 }), "NOT_CURRENT", "not current");
+  // Sharing tells the team once, on the bell only.
+  const shared = await call("pm", { action: "shareMarkup", markupId: mine.markup.ItemId, shared: true });
+  ok(shared, "share");
+  const bell = bells("drawing.markup_shared");
+  expect(bell.length === 1 && !bell[0].userIds.includes("pm") && bell[0].userIds.includes("sub") && bell[0].userIds.includes("owner"), JSON.stringify(bell.map((b) => b.userIds)));
+  expect(bell[0].payload.body.includes("Check with the architect") && bell[0].payload.link.includes(`markup=${mine.markup.ItemId}`), JSON.stringify(bell[0].payload));
+  expect(!sent.some((x) => x.type === "mail"), "no email for a markup");
+  const dcSees = (await detail("dc")).markups.find((m) => m.ItemId === mine.markup.ItemId);
+  expect(dcSees && dcSees.shared && !dcSees.canEdit && dcSees.canRemove && !dcSees.mine, JSON.stringify(dcSees));
+  const suptSees = (await detail("supt")).markups.find((m) => m.ItemId === mine.markup.ItemId);
+  expect(suptSees && !suptSees.canRemove, "supt sees it but doesn't remove others' markups");
+  expect((await detail("owner")).markups.length === 2, "owner: the shared one and their own");
+  // Only the author edits; versions catch a stale edit.
+  refused(await call("dc", { action: "editMarkup", markupId: mine.markup.ItemId, text: "dc's change" }), "NOT_ALLOWED", "dc edit");
+  const edited = await call("pm", { action: "editMarkup", markupId: mine.markup.ItemId, version: shared.markup.version, text: "Check with the architect today", color: "blue" });
+  ok(edited, "pm edit");
+  expect(edited.markup.text === "Check with the architect today" && edited.markup.color === "blue", JSON.stringify(edited.markup));
+  refused(await call("pm", { action: "editMarkup", markupId: mine.markup.ItemId, version: shared.markup.version, text: "stale" }), "STATE_CHANGED", "stale edit");
+  // The DC removes the PM's shared markup; it's gone for everyone.
+  refused(await call("supt", { action: "removeMarkup", markupId: mine.markup.ItemId }), "NOT_ALLOWED", "supt remove");
+  ok(await call("dc", { action: "removeMarkup", markupId: mine.markup.ItemId }), "dc remove");
+  expect(!(await detail("pm")).markups.some((m) => m.ItemId === mine.markup.ItemId), "gone for pm");
+  refused(await call("pm", { action: "removeMarkup", markupId: mine.markup.ItemId }), "NOT_FOUND", "already gone");
+});
+
+await test("markups on a newer revision: kept or ended by their author", async () => {
+  const sheetId = sheetBy("K-101").ItemId;
+  const rev = (await call("pm", { action: "sheet", sheetId })).revisions.find((r) => r.status === "current").revisionIndex;
+  const box = await call("pm", { action: "addMarkup", sheetId, revisionIndex: rev, kind: "box", color: "amber", points: [0.4, 0.4, 0.5, 0.5], shared: true });
+  const note = await call("pm", { action: "addMarkup", sheetId, revisionIndex: rev, kind: "text", color: "red", points: [0.6, 0.6], text: "Old note" });
+  ok(box, "box");
+  ok(note, "note");
+  refused(await call("pm", { action: "keepMarkup", markupId: box.markup.ItemId, revisionIndex: rev, keep: true }), "NOT_CARRIED", "drawn on this revision");
+  ok(await publish("pm", [{ sheetNumber: "K-101", revisionLabel: "A" }]), "rev A");
+  const next = (await call("pm", { action: "sheet", sheetId })).revisions.find((r) => r.status === "current").revisionIndex;
+  expect(next > rev, "newer revision");
+  refused(await call("pm", { action: "keepMarkup", markupId: box.markup.ItemId, revisionIndex: rev, keep: true }), "NOT_CURRENT", "old revision");
+  refused(await call("supt", { action: "keepMarkup", markupId: box.markup.ItemId, revisionIndex: next, keep: true }), "NOT_ALLOWED", "supt decides nobody's markup");
+  const kept = await call("pm", { action: "keepMarkup", markupId: box.markup.ItemId, revisionIndex: next, keep: true });
+  ok(kept, "keep");
+  expect(kept.markup.checkedRevisionIndex === next && kept.markup.toRevisionIndex === 0, JSON.stringify(kept.markup));
+  const ended = await call("pm", { action: "keepMarkup", markupId: note.markup.ItemId, revisionIndex: next, keep: false });
+  ok(ended, "end");
+  expect(ended.markup.toRevisionIndex === next - 1, JSON.stringify(ended.markup));
+});
+
+await test("scale and measurements: the GC team and the designer set a revision's scale; everyone measures", async () => {
+  const sheetId = sheetBy("K-101").ItemId;
+  const cur = (await call("pm", { action: "sheet", sheetId })).revisions.find((r) => r.status === "current");
+  refused(await call("sub", { action: "setScale", revisionId: cur.ItemId, widthMetres: 42, label: "1:100", source: "paper" }), "NOT_ALLOWED", "sub sets no scale for everyone");
+  refused(await call("owner", { action: "setScale", revisionId: cur.ItemId, widthMetres: 42, source: "paper" }), "NOT_ALLOWED", "owner");
+  refused(await call("supt", { action: "setScale", revisionId: cur.ItemId, widthMetres: -1, source: "paper" }), "BAD_SCALE", "negative");
+  refused(await call("supt", { action: "setScale", revisionId: cur.ItemId, widthMetres: 12, source: "guess" }), "BAD_SCALE", "source");
+  const set = await call("supt", { action: "setScale", revisionId: cur.ItemId, widthMetres: 42.04, label: "1:100", source: "paper" });
+  ok(set, "supt sets 1:100");
+  expect(set.revision.scale && set.revision.scale.widthMetres === 42.04 && set.revision.scale.label === "1:100" && set.revision.scale.setByName === "SUPT", JSON.stringify(set.revision.scale));
+  const seen = (await call("sub", { action: "sheet", sheetId })).revisions.find((r) => r.ItemId === cur.ItemId);
+  expect(seen.scale && seen.scale.widthMetres === 42.04, "sub sees the scale");
+  ok(await call("design", { action: "setScale", revisionId: cur.ItemId, widthMetres: 10.5, label: "", source: "calibrated" }), "designer calibrates");
+  const cleared = await call("dc", { action: "setScale", revisionId: cur.ItemId, widthMetres: 0 });
+  ok(cleared, "dc clears");
+  expect(!cleared.revision.scale, "no scale after clearing");
+  const can = (await call("supt", { action: "sheet", sheetId })).can;
+  expect(can.setScale && !(await call("sub", { action: "sheet", sheetId })).can.setScale, "can.setScale");
+  // Measurements are markups: distance two points, path two or more, area three or more.
+  const at = { action: "addMarkup", sheetId, revisionIndex: cur.revisionIndex, color: "blue" };
+  ok(await call("sub", { ...at, kind: "distance", points: [0.1, 0.1, 0.4, 0.1] }), "sub measures a distance");
+  ok(await call("sub", { ...at, kind: "path", points: [0.1, 0.1, 0.4, 0.1, 0.4, 0.3] }), "path");
+  ok(await call("pm", { ...at, kind: "area", points: [0.1, 0.1, 0.4, 0.1, 0.4, 0.3], shared: true }), "pm shares an area");
+  refused(await call("pm", { ...at, kind: "area", points: [0.1, 0.1, 0.4, 0.1] }), "BAD_SHAPE", "area of two points");
+  refused(await call("pm", { ...at, kind: "distance", points: [0.1, 0.1, 0.4, 0.1, 0.5, 0.5] }), "BAD_SHAPE", "distance of three points");
+});
+
+await test("sheet links: the PM, DC and designer keep the hand-made link changes on a revision", async () => {
+  const sheetId = sheetBy("K-101").ItemId;
+  const other = mine("Sheet").find((s) => !s.isVoided && s.ItemId !== sheetId);
+  const cur = (await call("pm", { action: "sheet", sheetId })).revisions.find((r) => r.status === "current");
+  const one = { x: 0.1, y: 0.2, w: 0.05, h: 0.02, to: other.ItemId };
+  refused(await call("sub", { action: "setLinks", revisionId: cur.ItemId, add: [one], hide: [] }), "NOT_ALLOWED", "sub");
+  refused(await call("supt", { action: "setLinks", revisionId: cur.ItemId, add: [one], hide: [] }), "NOT_ALLOWED", "supt");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [{ ...one, to: sheetId }], hide: [] }), "BAD_LINK", "to itself");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [{ ...one, to: "nope" }], hide: [] }), "BAD_LINK", "unknown sheet");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [{ ...one, x: 1.5 }], hide: [] }), "BAD_LINK", "off the sheet");
+  refused(await call("pm", { action: "setLinks", revisionId: cur.ItemId, add: [], hide: ["<script>"] }), "BAD_LINK", "bad key");
+  const set = await call("dc", { action: "setLinks", revisionId: cur.ItemId, add: [one], hide: ["A501@512,388", "A501@512,388"] });
+  ok(set, "dc adds one and hides one");
+  expect(set.revision.linkEdits && set.revision.linkEdits.add.length === 1 && set.revision.linkEdits.hide.length === 1 && set.revision.linkEdits.byName === "DC", JSON.stringify(set.revision.linkEdits));
+  const seen = (await call("sub", { action: "sheet", sheetId })).revisions.find((r) => r.ItemId === cur.ItemId);
+  expect(seen.linkEdits && seen.linkEdits.add[0].to === other.ItemId, "sub sees the link");
+  const cleared = await call("design", { action: "setLinks", revisionId: cur.ItemId, add: [], hide: [] });
+  ok(cleared, "designer clears");
+  expect(!cleared.revision.linkEdits, "no edits after clearing");
+});
+
+await test("search inside drawings: text kept at upload or read later; a search finds sheets by their words", async () => {
+  ok(await publish("pm", [{ sheetNumber: "Q-101", title: "Fire plan", pageText: "FIRE DAMPER FD-1\n  see  detail 3/Q-501\nfire   damper FD-2\u0007" }]), "with text");
+  ok(await publish("pm", [{ sheetNumber: "Q-102", title: "Scan" }]), "without text");
+  ok(await publish("pm", [{ sheetNumber: "Q-103", title: "Encoded", pageText64: Buffer.from("Brandschutzklappe BSK-7", "utf8").toString("base64") }]), "text sent base64 at upload");
+  expect((await call("pm", { action: "search", q: "bsk-7" })).hits.some((h) => h.sheetId === sheetBy("Q-103").ItemId), "found from base64 upload");
+  const q101 = sheetBy("Q-101").ItemId;
+  const found = await call("sub", { action: "search", q: "Fire Damper" });
+  ok(found, "sub searches");
+  const hit = found.hits.find((h) => h.sheetId === q101);
+  expect(hit && hit.count === 2 && /FIRE DAMPER/.test(hit.snippet), JSON.stringify(found.hits));
+  expect(found.unread >= 1, "unread counts the sheet without text");
+  refused(await call("pm", { action: "search", q: "x" }), "BAD_SEARCH", "too short");
+  const rev = (await call("pm", { action: "sheet", sheetId: q101 })).revisions.find((r) => r.status === "current");
+  expect(rev.textRead === true, "textRead on the revision");
+  refused(await call("sub", { action: "textTodo" }), "NOT_ALLOWED", "sub gets no todo");
+  const todo = await call("dc", { action: "textTodo" });
+  ok(todo, "dc todo");
+  const scan = todo.todo.find((x) => x.sheetNumber === "Q-102");
+  expect(scan && scan.pdfUrl && !todo.todo.some((x) => x.sheetNumber === "Q-101"), JSON.stringify(todo.todo.map((x) => x.sheetNumber)));
+  refused(await call("sub", { action: "saveText", items: [{ revisionId: scan.revisionId, text: "x" }] }), "NOT_ALLOWED", "sub saves no text");
+  const saved = await call("design", { action: "saveText", items: [{ revisionId: scan.revisionId, text: "Sprinkler riser SR-3" }] });
+  expect(saved.ok && saved.saved === 1, JSON.stringify(saved));
+  const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+  ok(await call("pm", { action: "saveText", items: [{ revisionId: scan.revisionId, text64: b64("Client: Western Refinery GmbH\nSprinkler riser SR-3 · Lüftung") }] }), "text sent base64");
+  const enc = await call("sub", { action: "search", q64: b64("LÜFTUNG") });
+  expect(enc.hits.some((h) => h.sheetId === sheetBy("Q-102").ItemId), "base64 search words, umlauts kept");
+  const again = await call("owner", { action: "search", q: "sprinkler riser" });
+  expect(again.hits.some((h) => h.sheetId === sheetBy("Q-102").ItemId), "found after reading later");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

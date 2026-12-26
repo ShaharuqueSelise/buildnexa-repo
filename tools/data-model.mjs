@@ -89,6 +89,10 @@ const dtos = {
   // between two revisions, as fractions 0..1 of the page (origin top left, like pins).
   ChangeArea: [f("x", "Float"), f("y", "Float"), f("w", "Float"), f("h", "Float")],
   // One priced line of a change order (08-change-orders.md): the cost code it moves money on.
+  // Meetings (docs/R2_MEETINGS_PLAN.md): who was there, and one agreed action. An action becomes a
+  // Task when the minutes are issued (taskId, taskNumber); `source` is the sentence it came from.
+  MeetingAttendee: [...id("userId"), ...str("name", "companyName")],
+  MeetingAction: [...str("id", "title", "details"), ...id("ownerUserId"), ...str("ownerName", "dueDate", "source"), ...id("taskId"), ...str("taskNumber")],
   ChangeOrderLine: [...id("costCodeId"), ...str("costCode", "description"), f("amount", "Float")],
   // One version of a document (newest last). A restored version points at the same file.
   DocVersion: [
@@ -325,6 +329,22 @@ const entities = {
     ...str("fileName"),
     f("pageWidthPt", "Float"), // page size after rotation, from pdf.js in the browser
     f("pageHeightPt", "Float"),
+    // Scale (F3, docs/R2_DRAWINGS_PLAN.md): the real width in metres the whole page covers, so a length
+    // on the sheet in page fractions becomes metres. scaleSource: paper (a 1:n scale on a true-size PDF,
+    // scaleLabel "1:100") | calibrated (two points and a known length). 0 = no scale yet.
+    f("scaleWidthMetres", "Float"),
+    ...str("scaleLabel", "scaleSource", "scaleSetByName"),
+    ...id("scaleSetByUserId"),
+    ...date("scaleSetAt"),
+    // Sheet links (F4): sheet numbers in the drawing's text are found in the browser each time; only the
+    // hand-made changes are kept here, as JSON { add: [{ x, y, w, h, to }], hide: ["A101@512,388"] }.
+    ...str("linkEdits", "linksEditedByName"),
+    ...date("linksEditedAt"),
+    // Search (F7): the drawing's text, read in the browser (pdf.js) at upload or later, one line per
+    // line of text, up to 20 000 characters, kept BASE64 (UTF-8): the gateway's firewall refuses plain
+    // drawing text. textReadAt set = read (pageText "" = a scan, nothing to read).
+    ...str("pageText"),
+    ...date("textReadAt"),
     ...id("uploadedByUserId", "uploadedByCompanyId"),
     ...str("uploadedByName"),
     ...date("uploadedAt", "supersededAt", "voidedAt"),
@@ -368,6 +388,25 @@ const entities = {
     ...id("checkedByUserId"),
     ...str("checkedByName"),
     ...date("checkedAt")
+  ],
+  // A markup drawn on a sheet (F2, docs/R2_DRAWINGS_PLAN.md): cloud, box, arrow, pen or text, private to
+  // the person who drew it until they share it with the team. Like a pin it belongs to the sheet and
+  // shows from fromRevisionIndex up to toRevisionIndex (0 = still open); on a newer revision its author
+  // says it still fits (checkedRevisionIndex) or ends it there (toRevisionIndex).
+  // points: page fractions (0..1 of the rotated page, origin top left), x,y pairs: box/cloud/arrow
+  // [x1, y1, x2, y2], pen [x, y, x, y, …], text [x, y]. kind: cloud | box | arrow | pen | text | distance | path | area (F3 measurements: lengths from the revision scale);
+  // color: red | blue | green | amber; visibility: private | shared.
+  DrawingMarkup: [
+    ...PROJECT,
+    ...id("sheetId"),
+    ...int("fromRevisionIndex", "toRevisionIndex", "checkedRevisionIndex", "version"),
+    ...str("kind", "color", "text", "visibility"),
+    f("points", "Float", true),
+    ...id("createdByUserId", "createdByCompanyId", "sharedByUserId", "voidedByUserId", "checkedByUserId"),
+    ...str("createdByName"),
+    ...date("createdAt", "updatedAt", "sharedAt", "voidedAt", "checkedAt"),
+    f("lastChange", "LastChange"),
+    ...bool("isVoided")
   ],
   // Revision impact: one row per subcontractor company and revision. "opened" when someone of the
   // company first opens the revision, "confirmed" when they confirm they build to it.
@@ -458,6 +497,7 @@ const entities = {
     ...str("ballInCourtName", "ballInCourtRole"), // role: gc | sub | reviewer | none
     f("files", "Attachment", true), // the current revision's package, from the submit step
     f("decisionFiles", "Attachment", true), // the last decision's marked-up files
+    f("specFiles", "Attachment", true), // the spec it is checked against, attached from Documents by the PM or DC
     ...str("decisionComment", "description", "internalNotes"),
     ...id("createdByUserId", "createdByCompanyId"),
     ...str("createdByName"),
@@ -570,6 +610,43 @@ const entities = {
     ...str("changeOrderNumber"),
     f("amount", "Float"),
     ...date("appliedAt")
+  ],
+  // Meeting minutes (docs/R2_MEETINGS_PLAN.md): a draft the contractor's team writes (by hand or from
+  // an AI draft of pasted notes), then issues. Issued minutes are a record and aren't edited.
+  // notesB64: the pasted notes or transcript, UTF-8 as base64 (the firewall drops some plain text).
+  Meeting: [
+    ...PROJECT,
+    ...str("number"), // MTG-004
+    ...int("seq", "version"),
+    ...str("clientRequestId", "title", "heldOn", "location"), // heldOn: yyyy-MM-dd
+    f("attendees", "MeetingAttendee", true),
+    ...str("guests", "notesB64", "summary"),
+    f("decisions", "String", true),
+    f("actions", "MeetingAction", true),
+    f("openQuestions", "String", true),
+    ...str("status"), // draft | issued | void
+    ...bool("aiDrafted"),
+    f("attachments", "Attachment", true), // files of the minutes: uploaded, or attached from Documents
+    ...id("createdByUserId", "issuedByUserId"),
+    ...str("createdByName", "issuedByName"),
+    ...date("createdAt", "issuedAt"),
+    f("lastChange", "LastChange")
+  ],
+  // A task: one thing one person owes by a date, from a meeting or on its own.
+  Task: [
+    ...PROJECT,
+    ...str("number"), // TSK-012
+    ...int("seq", "version"),
+    ...str("clientRequestId", "title", "details"),
+    ...id("assigneeUserId", "assigneeCompanyId"),
+    ...str("assigneeName", "assigneeCompanyName", "dueDate"), // dueDate: yyyy-MM-dd or empty
+    ...str("status"), // open | done | void
+    ...id("meetingId"),
+    ...str("meetingNumber"),
+    ...id("createdByUserId", "doneByUserId"),
+    ...str("createdByName", "doneByName", "doneNote"),
+    ...date("createdAt", "doneAt"),
+    f("lastChange", "LastChange")
   ],
   // A change order: priced lines per cost code, sent to one approver (the owner for an owner
   // change, the PM for an internal one), approved or rejected with a comment. The change event of
@@ -729,6 +806,8 @@ const access = {
   SheetRevision: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   RevisionAck: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   Pin: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Markups: only through the drawings Function (private ones are their author's alone).
+  DrawingMarkup: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   // Photos: only through the photos Function (subcontractors see their company's photos and
   // photos on records they can open).
   Photo: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
@@ -759,7 +838,11 @@ const access = {
   Budget: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   BudgetLine: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
   BudgetLineChange: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
-  ChangeOrder: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
+  ChangeOrder: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  // Meetings and tasks: only through the meetings Function (who sees which minutes and tasks is
+  // decided per record there).
+  Meeting: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] },
+  Task: { view: [SERVICE], create: [SERVICE], edit: [SERVICE] }
 };
 
 const security = [];

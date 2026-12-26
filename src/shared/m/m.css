@@ -438,3 +438,11 @@ button.m-card:hover, a.m-card:hover { border-color: hsl(var(--ink)); }
 .m-mention-menu button[aria-selected="true"] { background: hsl(var(--paper)); }
 .m-mention-menu button small { color: hsl(var(--ink-3)); }
 .m-mention-note, .m-mention-empty { color: hsl(var(--ink-3)); font-size: 13px; padding: 9px 12px; }
+
+/* Changes still going out (R2 · A3): the quiet mark and the "not saved" note. */
+.m-sending-mark { align-items: center; color: hsl(var(--muted-foreground)); display: inline-flex; font-size: 12px; gap: 5px; white-space: nowrap; }
+.m-outbox-note { margin-bottom: 12px; }
+.m-outbox-note-row { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; }
+.m-outbox-note-row + .m-outbox-note-row { border-top: 1px solid hsl(var(--warning-fg) / 0.2); margin-top: 8px; padding-top: 8px; }
+.m-msg.is-sending { opacity: 0.7; }
+.m-msg.is-failed { border-color: hsl(var(--warning-fg) / 0.45); }

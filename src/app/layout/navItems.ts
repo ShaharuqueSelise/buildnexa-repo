@@ -4,13 +4,13 @@
 // (docs/PROJECT_PHASES.md); their page says so.
 import {
   Building2, CalendarDays, ClipboardCheck, FileQuestion, FileStack, FolderOpen, Home, Images, Inbox, LayoutGrid, LineChart,
-  ListChecks, Map as MapIcon, Receipt, ScrollText, Settings, ShieldCheck, Smartphone, Users, Wallet
+  ListChecks, ListTodo, Map as MapIcon, NotebookPen, Receipt, ScrollText, Settings, ShieldCheck, Smartphone, Users, Wallet
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/dictionary";
 
 export type ModuleKey =
-  | "home" | "drawings" | "rfis" | "submittals" | "logs" | "punch" | "inspections" | "photos" | "documents"
+  | "home" | "drawings" | "rfis" | "submittals" | "logs" | "punch" | "inspections" | "meetings" | "tasks" | "photos" | "documents"
   | "budget" | "changeOrders" | "directory" | "reports" | "audit" | "settings" | "inbox"
   | "portfolio" | "companyAdmin" | "platformAdmin" | "field";
 
@@ -42,6 +42,8 @@ export const navItems: readonly NavItem[] = [
   { href: "/daily-logs", labelKey: "nav.dailyLogs", icon: CalendarDays, module: "logs", group: "project" },
   { href: "/punch", labelKey: "nav.punch", icon: ClipboardCheck, module: "punch", group: "project" },
   { href: "/inspections", labelKey: "nav.inspections", icon: ListChecks, module: "inspections", group: "project" },
+  { href: "/meetings", labelKey: "nav.meetings", icon: NotebookPen, module: "meetings", group: "project" },
+  { href: "/tasks", labelKey: "nav.tasks", icon: ListTodo, module: "tasks", group: "project" },
   { href: "/photos", labelKey: "nav.photos", icon: Images, module: "photos", group: "project" },
   { href: "/documents", labelKey: "nav.documents", icon: FolderOpen, module: "documents", group: "project" },
   { href: "/budget", labelKey: "nav.budget", icon: Wallet, module: "budget", group: "financials" },
@@ -57,7 +59,7 @@ export const navItems: readonly NavItem[] = [
   { href: "/platform", labelKey: "nav.platform", icon: ShieldCheck, module: "platformAdmin", group: "administration" }
 ];
 
-const ALL_PROJECT: ModuleKey[] = ["home", "drawings", "rfis", "submittals", "logs", "punch", "inspections", "photos", "documents", "directory", "inbox", "portfolio", "field"];
+const ALL_PROJECT: ModuleKey[] = ["home", "drawings", "rfis", "submittals", "logs", "punch", "inspections", "meetings", "tasks", "photos", "documents", "directory", "inbox", "portfolio", "field"];
 
 /**
  * What each project role (ProjectMember.role) may open, as in the demo app. Budget and change
@@ -70,9 +72,9 @@ const ROLE_MODULES: Record<string, ModuleKey[]> = {
   superintendent: [...ALL_PROJECT, "changeOrders", "reports"],
   "document-controller": [...ALL_PROJECT, "changeOrders", "reports", "audit"],
   // Subcontractors and designers hold report.view_relevant: they build from what they see and receive company-filtered reports.
-  "field-user": ["home", "drawings", "rfis", "submittals", "logs", "punch", "inspections", "photos", "documents", "reports", "directory", "inbox", "portfolio", "field"],
-  "design-reviewer": ["home", "drawings", "rfis", "submittals", "punch", "photos", "documents", "changeOrders", "reports", "directory", "inbox", "portfolio"],
-  "owner-viewer": ["home", "drawings", "rfis", "submittals", "logs", "punch", "inspections", "photos", "documents", "budget", "changeOrders", "reports", "directory", "inbox", "portfolio"]
+  "field-user": ["home", "drawings", "rfis", "submittals", "logs", "punch", "inspections", "meetings", "tasks", "photos", "documents", "reports", "directory", "inbox", "portfolio", "field"],
+  "design-reviewer": ["home", "drawings", "rfis", "submittals", "punch", "meetings", "tasks", "photos", "documents", "changeOrders", "reports", "directory", "inbox", "portfolio"],
+  "owner-viewer": ["home", "drawings", "rfis", "submittals", "logs", "punch", "inspections", "meetings", "tasks", "photos", "documents", "budget", "changeOrders", "reports", "directory", "inbox", "portfolio"]
 };
 const COMPANY_ADMIN: ModuleKey[] = ["portfolio", "companyAdmin", "inbox", "directory", "home"];
 const EVERYONE: ModuleKey[] = ["home", "portfolio", "inbox"];

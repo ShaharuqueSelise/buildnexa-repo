@@ -4,7 +4,7 @@
 // looking up the demo's sample data, and Drawer uses a <div> (the app's global `aside` rule is the
 // sidebar's).
 import * as RSelect from "@radix-ui/react-select";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Loader2 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { X } from "lucide-react";
@@ -146,13 +146,14 @@ export function Kpi({ label, value, hint, tone, onClick }: { label: string; valu
   );
 }
 
-export function Button({ children, onClick, variant = "primary", icon, disabled, title, type = "button", small }: {
+/** `busy`: the server is working on this button's action; it shows a spinner and can't be pressed again. */
+export function Button({ children, onClick, variant = "primary", icon, disabled, title, type = "button", small, busy }: {
   children?: ReactNode; onClick?: () => void; variant?: "primary" | "secondary" | "ghost" | "danger" | "success"; icon?: ReactNode;
-  disabled?: boolean; title?: string; type?: "button" | "submit"; small?: boolean;
+  disabled?: boolean; title?: string; type?: "button" | "submit"; small?: boolean; busy?: boolean;
 }) {
   return (
-    <button type={type} className={cx("m-btn", `m-btn-${variant}`, small && "m-btn-sm")} onClick={onClick} disabled={disabled} title={title}>
-      {icon}{children}
+    <button type={type} className={cx("m-btn", `m-btn-${variant}`, small && "m-btn-sm", busy && "m-btn-busy")} onClick={onClick} disabled={disabled || busy} title={title} aria-busy={busy || undefined}>
+      {busy ? <Loader2 className="spin" size={small ? 13 : 14} /> : icon}{children}
     </button>
   );
 }

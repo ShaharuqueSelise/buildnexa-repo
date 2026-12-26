@@ -509,5 +509,30 @@ await test("unknown actions are refused", async () => {
   refused(await call("pm", { action: "explode" }), "BAD_ACTION", "unknown");
 });
 
+await test("spec files: the PM attaches the spec from Documents; the subcontractor sees and opens it; edit swaps it, others can't", async () => {
+  const { createHmac } = await import("node:crypto");
+  // What the documents Function's attachTickets answers: the version's file, signed like an upload.
+  const fromDocuments = (user, fileId, fileName) => {
+    files.push({ fileId, name: fileName });
+    const a = { fileId, thumbnailFileId: "", fileName, contentType: "application/pdf", sizeBytes: 4096, uploadedAt: new Date().toISOString() };
+    const parts = ["v1", a.fileId, "", user, T, P, a.fileName, a.contentType, a.sizeBytes, a.uploadedAt];
+    return { ...a, ticket: createHmac("sha256", "files:secret").update(parts.join("\n")).digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
+  };
+  const spec = fromDocuments("pm", "file-spec-v1", "Spec 08 11 13 Hollow metal doors v1.pdf");
+  const r = await create("pm", { specFiles: [spec] });
+  ok(r, "create with the spec");
+  expect(r.submittal.specFiles.length === 1 && r.submittal.specFiles[0].fileName === spec.fileName, JSON.stringify(r.submittal.specFiles));
+  const asSub = await act("sub", r.submittal.ItemId, "get");
+  ok(asSub, "sub get");
+  expect(asSub.submittal.specFiles.length === 1 && asSub.files["file-spec-v1"], "the subcontractor sees and opens the spec");
+  refused(await create("pm", { specFiles: [{ ...spec, ticket: "forged" }] }), "BAD_FILE_TICKET", "forged ticket");
+  const v2 = fromDocuments("pm", "file-spec-v2", "Spec 08 11 13 Hollow metal doors v2.pdf");
+  const e = await act("pm", r.submittal.ItemId, "edit", { version: r.submittal.version, changes: { specFiles: [v2] } });
+  ok(e, "edit swaps the spec");
+  expect(e.submittal.specFiles.map((a) => a.fileId).join() === "file-spec-v2", "now v2");
+  expect(e.history.some((h) => /spec files/.test(h.summary ?? "")), "history names the change");
+  refused(await act("sub", r.submittal.ItemId, "edit", { changes: { specFiles: [] } }), "NOT_ALLOWED", "the subcontractor can't change it");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

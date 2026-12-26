@@ -202,7 +202,7 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
           {late ? <Note tone="danger">{fmt(t("sub.act.lateNote"), { date: fmtDate(s.submitByDate) })}</Note> : null}
           {can.onBehalf ? <Note>{fmt(t("sub.act.onBehalfNote"), { company: s.responsibleCompanyName ?? "" })}</Note> : null}
           <Field label={fmt(t("sub.act.packageLabel"), { rev })} hint={t("sub.act.packageHint")}>
-            <AttachmentPicker value={pkg} onChange={setPkg} requestLinks={uploadLinks} onBusyChange={setPkgUploading} toast={toast} />
+            <AttachmentPicker projectId={project.ItemId} value={pkg} onChange={setPkg} requestLinks={uploadLinks} onBusyChange={setPkgUploading} toast={toast} />
           </Field>
           <Field label={t("sub.act.noteLabel")}>
             <textarea className="m-input" value={submitNote} maxLength={2000} onChange={(e) => setSubmitNote(e.target.value)} placeholder={t("sub.act.notePh")} style={{ minHeight: 50 }} />
@@ -240,7 +240,7 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
             <Segmented<SubmittalDecision> value={decision} onChange={setDecision} options={SUBMITTAL_DECISIONS.map((d) => ({ key: d, label: decisionLabel(t, d) }))} />
           </Field>
           <Field label={`${t("sub.act.markup")}${needMarkup ? " *" : ` (${t("sub.act.optional")})`}`} hint={t("sub.act.markupHint")}>
-            <AttachmentPicker value={markups} onChange={setMarkups} requestLinks={uploadLinks} onBusyChange={setMarkupUploading} toast={toast} compact />
+            <AttachmentPicker projectId={project.ItemId} value={markups} onChange={setMarkups} requestLinks={uploadLinks} onBusyChange={setMarkupUploading} toast={toast} compact />
           </Field>
           <Field label={`${t("sub.act.comments")}${needWhy ? " *" : ""}`}>
             <textarea className="m-input" value={decisionNote} maxLength={2000} onChange={(e) => setDecisionNote(e.target.value)} placeholder={t("sub.act.commentsPh")} style={{ minHeight: 60 }} />
@@ -303,6 +303,12 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
           {can.void ? <Button variant="danger" icon={<Ban size={15} />} onClick={() => setDialog("void")}>{t("sub.void")}</Button> : null}
         </div>
       </div>
+
+      {s.specFiles?.length ? (
+        <Panel title={<>{t("sub.specFiles")} <span className="m-muted m-small">{s.specFiles.length}</span></>}>
+          <AttachmentList items={s.specFiles} links={links} />
+        </Panel>
+      ) : null}
 
       <Panel title={t("sub.chain.title")}>
         {s.status === "draft" ? <div style={{ marginBottom: 12 }}><Note>{t("sub.chain.draft")}</Note></div> : null}
@@ -372,7 +378,7 @@ function Loaded({ ctx, data, back }: { ctx: Ctx; data: SubmittalDetail; back: Re
             {can.comment ? (
               <div className="m-subs-composer" style={{ marginTop: comments.length ? 12 : 0 }}>
                 <MentionBox t={t} value={comment} onChange={setComment} picked={mentioned} onPick={setMentioned} people={data.people ?? []} placeholder={t("sub.commentPh")} disabled={busy} />
-                <AttachmentPicker value={commentFiles} onChange={setCommentFiles} requestLinks={uploadLinks} onBusyChange={setCommentUploading} toast={toast} compact />
+                <AttachmentPicker projectId={project.ItemId} value={commentFiles} onChange={setCommentFiles} requestLinks={uploadLinks} onBusyChange={setCommentUploading} toast={toast} compact />
                 <div className="m-row m-row-wrap">
                   <span style={{ flex: 1 }} />
                   <Button small icon={spin("comment", <Send size={13} />)} onClick={postComment} disabled={busy || commentUploading || !comment.trim()}>{t("sub.commentPost")}</Button>
